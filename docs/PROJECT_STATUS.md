@@ -6,6 +6,20 @@
 
 ## 0. Current Handoff（2026-11-29，冷启动）
 
+### 2026-11-29 恢复可靠性、工具预览与研究效率
+
+- 已合入 `main@14aa296c`（PR #724，CI run `46180171807` 五项全绿；backend **7046 passed / 17 skipped**）。前置：`f7471c7a`（PR #723，CI run `46178559240`）、`538c918e`（PR #725，源码专题）。
+- **恢复编号稳定**：`_record_read` 支持保留原 `read_id`；恢复时不再重排 `R##`。去重以 read id 为准；旧 trace 无 id 时按“有效请求 + max_chars + 正文摘要”区分，浅读与深读不会互相覆盖。
+- **不再静默截断**：`merge_calls` 删除 80 条上限；恢复列表按 read id / 请求身份去重，不丢有效正文。连续三次恢复测试保持 R01–R04 稳定。
+- **逐轮 checkpoint 完整**：每轮保存“继承旧读取 + 本轮新增读取”，不再只存本轮 rows；恢复时优先读取同一 turn 的最新 run checkpoint，即使上一次恢复在提交 turn 快照前崩溃，也能找回正文。
+- **任务边界核查**：trace 携带原始问题；恢复时比较 canonical query，不同问题时旧读取只作 recall 线索、不进入本轮证据；续跑提示列出上一轮 platform `site_key` 范围。
+- **工具结果预览**：`web_read` 返回给模型的正文默认截到 `WEB_TOOL_PREVIEW_CHARS=6000`（1000–12000 可配），带 `preview/full_chars/recall_hint`；完整正文仍写入读取记录，逐轮 checkpoint 与最终 trace 在持久化前用 `hydrate_calls` 回填，不影响答案证据。
+- **提示词与缺口**：自主研究提示词要求“做完/承认缺口/不发明规则”；`WebToolTrace.continuity_gap` 持久化可观察缺口，续跑提示带 `Last unresolved gap`。
+- **效率源码专题**：`docs/research_quality/AGENT_EFFECTIVENESS_SOURCE_STUDY_20261129.md`（系统提示词、工具描述、动态工具加载、压缩模板、Prompt Cache、主动验证、子代理）。
+- 验证：#723 影响集 **101 passed**；#724 **53 passed**；Ruff 干净；mypy baseline **112/125**；无付费调用。
+- 已知限制：连续恢复是进程内/单元级验证，未做真实进程 kill；跨会话仍未开放；cached token 观测、`tool_search` 式动态加载、独立 reviewer、子代理均未实现，按优先级暂缓。
+- `priority=P0/P1`、`loop=static`、`owner=research/continuity`、`dynamic_evidence=none`、`budget_authorization=unchanged`、`decision=resume_identity_preview_and_prompt_merged`。
+
 ### 2026-11-29 研究连续性：读取记录、任务账本与同任务续跑
 
 - 已合入 `main@f3edcb57`（PR #721，CI run `46174716184` 五项全绿；backend **7037 passed / 17 skipped**）。同批前置：`ef952f37`（PR #719，读取记录与 Deep 窗口）、`533527b2`（PR #720，源码对照）。

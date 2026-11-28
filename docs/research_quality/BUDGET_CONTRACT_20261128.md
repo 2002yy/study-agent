@@ -75,6 +75,9 @@ deadline，不要求旧记录升级；新 envelope 默认 `deep-v2`。可用
 - 同任务续跑：同一对话的 `continuation_of_turn_id` 或 `继续/再查查` 复用上一
   trace 的 `S##/R##` 与任务账本；续跑使用新的尝试计数，不重置原 run 记录。
   恢复的读取仍可作为本轮答案证据，但不计入“本轮新增读取数”。
+- 工具结果预览：`WEB_TOOL_PREVIEW_CHARS` 默认 6000（1000–12000）。它只限制
+  模型在工具循环内看到的正文；完整正文仍写入读取记录，逐轮 checkpoint 与
+  最终 trace 在持久化前回填全文，不影响答案证据或 `research_recall`。
 
 ### 2.5 通用 web tool fallback
 
