@@ -507,18 +507,21 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
                 {"content": "read official docs", "status": "in_progress"}
             ],
             "stop_reason": "deadline",
+            "last_gap": "the upgrade section is still unread",
         },
     )
 
     assert "[Continue the interrupted research task]" in captured["prompt"]
     assert "Previous attempt stopped: deadline" in captured["prompt"]
     assert "S01 Official guide (R01)" in captured["prompt"]
+    assert "the upgrade section is still unread" in captured["prompt"]
     assert captured["recalled"]["ok"] is True
     assert "stored body" in captured["recalled"]["content"]
     assert captured["recalled"]["read_id"] == "R01"
     assert captured["later"]["source_id"] == "S01"
     assert captured["later"]["read_id"] == "R02"
     assert captured["record"]["continuity"]["sources"][0]["source_id"] == "S01"
+    assert captured["record"]["continuity"]["question"] == "Research durable runs"
     assert trace.to_dict()["research_tasks"][0]["status"] == "in_progress"
     assert trace.to_dict()["resume_calls"][0]["result"]["read_id"] == "R01"
     # The earlier read still supports the answer, but it is not counted as a

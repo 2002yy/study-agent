@@ -106,6 +106,7 @@ def prior_web_trace(turn: Any) -> dict[str, Any] | None:
         "calls": calls,
         "research_tasks": tasks if isinstance(tasks, list) else [],
         "stop_reason": str(tools.get("stop_reason") or ""),
+        "last_gap": str(tools.get("continuity_gap") or ""),
     }
 
 
