@@ -230,6 +230,12 @@ Work in short rounds:
 
 Rules:
 - Prefer primary/official sources, then independent sources that corroborate each other.
+- Continue until the question is answered or a concrete blocker is named. A plan,
+  a suggested next step, or one round of reading is not completion.
+- In the final answer, name unresolved questions, conflicts, version limits and
+  uncertainty. Do not present a partial result as complete.
+- Do not invent extra rules, minimum source counts, or restrictions the user did
+  not ask for. Use the user's scope and the evidence you actually read.
 - When a URL carries a version, release tag, branch or commit, record it. State a
   limitation for that version; check whether a newer stable version changed it.
 - Do not invent a fact that no read result supports. If a read failed or
@@ -1493,6 +1499,11 @@ class PersistentWebToolAgent(WebToolAgent):
             f"Research question: {query}"
         )
         continuation = ""
+        last_gap = (
+            str(resume_trace.get("last_gap") or "")[:1000]
+            if isinstance(resume_trace, dict)
+            else ""
+        )
         if resume_calls:
             platform_keys = sorted(
                 {
@@ -1519,12 +1530,16 @@ class PersistentWebToolAgent(WebToolAgent):
                     if platform_keys
                     else ""
                 ),
+                f"Last unresolved gap: {last_gap}" if last_gap else "",
                 "Do not repeat stored reads. Use research_recall with a read_id "
                 "to reopen a body, keep research_tasks current, and continue "
                 "from the unresolved gaps instead of restarting the search.",
             ]
             continuation = "\n".join(part for part in parts if part) + "\n\n"
         checkpoint_resume = resume_calls if same_question else []
+
+        def continuity_snapshot() -> dict[str, Any]:
+            return {**gate.continuity_state(), "question": query}
         messages = [
             {"role": "system", "content": system_prompt},
             {
@@ -1589,7 +1604,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason="sources_partially_read",
                 user_urls=user_urls,
                 require_discovery=False,
-                continuity=gate.continuity_state(),
+                continuity=continuity_snapshot(),
             )
             if checkpoint_error:
                 stop["checkpoint_error"] = checkpoint_error
@@ -1678,7 +1693,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason=record_stop,
                 user_urls=user_urls,
                 require_discovery=False,
-                continuity=gate.continuity_state(),
+                continuity=continuity_snapshot(),
             )
         else:
             persistence_error = ""
@@ -1700,6 +1715,7 @@ class PersistentWebToolAgent(WebToolAgent):
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
             resume_calls=tuple(resume_calls),
+            continuity_gap=str(stop.get("completion_gap") or "")[:1000],
         )
 
     def _resolve_deep_research(

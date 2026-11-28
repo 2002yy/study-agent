@@ -629,6 +629,8 @@ class WebToolTrace:
     #: Reads restored from an earlier attempt. Kept so a second resume still
     #: sees them; never counted as evidence or as this attempt's reads.
     resume_calls: tuple[dict[str, Any], ...] = ()
+    #: The last observable completion gap, so a resume can name what is left.
+    continuity_gap: str = ""
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
@@ -736,6 +738,7 @@ class WebToolTrace:
             "resume_calls": [
                 dict(call) for call in self.resume_calls if isinstance(call, dict)
             ][:80],
+            "continuity_gap": self.continuity_gap,
             "recovery": recovery_summary(list(self.calls)),
             "query": self.query,
             "semantics": next((dict(call["result"]) for call in reversed(self.calls)
