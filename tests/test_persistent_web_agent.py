@@ -594,3 +594,304 @@ def test_deep_resume_reuses_the_prior_run(monkeypatch):
     assert service.created == []
     assert trace.run_id == "web_lookup_old"
     assert not trace.error
+
+
+def _read_call(read_id, url, content, *, max_chars=8000, source_id="S01"):
+    return {
+        "name": "web_read",
+        "arguments": {"url": url, "max_chars": max_chars},
+        "result": {
+            "ok": True,
+            "url": url,
+            "title": "Stored source",
+            "content": content,
+            "read_id": read_id,
+            "source_id": source_id,
+        },
+    }
+
+
+class _ResumeService:
+    def __init__(self, *, latest=None):
+        self.created: list[str] = []
+        self.records: list[dict] = []
+        self.latest = latest
+
+    def create(self, _query, **_kwargs):
+        run_id = f"web_lookup_resume_{len(self.created) + 1}"
+        self.created.append(run_id)
+        return SimpleNamespace(id=run_id)
+
+    def begin_tool_trace(self, _run_id):
+        return "operation-resume"
+
+    def record_tool_trace(self, _run_id, **kwargs):
+        self.records.append(kwargs)
+
+    def tool_trace_cancel_requested(self, _run_id, _operation_id):
+        return False
+
+    def latest_owned_by_turn(self, _turn_id):
+        return self.latest
+
+
+def test_resume_preserves_read_ids_and_distinct_depths(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    captured: dict = {}
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        captured["r01"] = execute_tool("research_recall", {"read_id": "R01"})
+        captured["r02"] = execute_tool("research_recall", {"read_id": "R02"})
+        captured["r03"] = execute_tool("research_recall", {"read_id": "R03"})
+        captured["next"] = execute_tool(
+            "web_read", {"url": "https://docs.example/guide#extra"}
+        )
+        return []
+
+    class Gateway(FakeGateway):
+        def read(self, url, **kwargs):
+            return {
+                "ok": True,
+                "url": url,
+                "content": "extra section body " * 100,
+                "method": "test_read",
+            }
+
+    agent = PersistentWebToolAgent(
+        gateway=Gateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=_ResumeService(),  # type: ignore[arg-type]
+    )
+    agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        resume_trace={
+            "query": "Research durable runs",
+            "calls": [
+                _read_call("R01", "https://docs.example/guide#install", "shallow " * 200),
+                _read_call(
+                    "R02",
+                    "https://docs.example/guide#install",
+                    "deeper " * 800,
+                    max_chars=20000,
+                ),
+                _read_call("R03", "https://docs.example/other", "other " * 200),
+            ],
+            "research_tasks": [],
+            "stop_reason": "deadline",
+        },
+    )
+
+    assert captured["r01"]["read_id"] == "R01"
+    assert "shallow" in captured["r01"]["content"]
+    assert captured["r02"]["read_id"] == "R02"
+    assert "deeper" in captured["r02"]["content"]
+    assert captured["r03"]["read_id"] == "R03"
+    # A new read continues the original numbering instead of colliding.
+    assert captured["next"]["read_id"] == "R04"
+
+
+def test_round_checkpoint_keeps_inherited_and_new_reads(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    inherited = _read_call(
+        "R01", "https://docs.example/guide#install", "inherited body " * 120
+    )
+    new = _read_call("R02", "https://docs.example/guide#upgrade", "new body " * 120)
+
+    def run_loop(_messages, *, on_round, **_kwargs):
+        on_round([new])
+        raise RuntimeError("simulated crash")
+
+    service = _ResumeService()
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=service,  # type: ignore[arg-type]
+    )
+    agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        resume_trace={
+            "query": "Research durable runs",
+            "calls": [inherited],
+            "research_tasks": [],
+            "stop_reason": "deadline",
+        },
+    )
+
+    ids = [
+        call["result"]["read_id"]
+        for call in service.records[0]["calls"]
+        if call.get("name") == "web_read"
+    ]
+    assert "R01" in ids
+    assert "R02" in ids
+
+
+def test_a_crashed_attempt_can_be_recovered_from_its_run_checkpoint(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    inherited = _read_call(
+        "R01", "https://docs.example/guide#install", "inherited body " * 120
+    )
+    recovered = _read_call(
+        "R02", "https://docs.example/guide#upgrade", "recovered body " * 120
+    )
+    captured: dict = {}
+
+    class CrashedRun:
+        id = "web_lookup_crashed"
+        research_context = {
+            "tool_trace": {"calls": [inherited, recovered]},
+        }
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        captured["r02"] = execute_tool("research_recall", {"read_id": "R02"})
+        return []
+
+    service = _ResumeService(latest=CrashedRun())
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=service,  # type: ignore[arg-type]
+    )
+    agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        owner_turn_id="turn-crashed",
+        resume_trace={
+            "query": "Research durable runs",
+            "calls": [inherited],
+            "research_tasks": [],
+            "stop_reason": "interrupted",
+        },
+    )
+
+    assert captured["r02"]["read_id"] == "R02"
+    assert "recovered body" in captured["r02"]["content"]
+
+
+def test_a_different_question_keeps_old_reads_as_recall_only(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    captured: dict = {}
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        captured["recalled"] = execute_tool("research_recall", {"read_id": "R01"})
+        return []
+
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=_ResumeService(),  # type: ignore[arg-type]
+    )
+    trace = agent.resolve(
+        "A different question",
+        research_intent=True,
+        resume_trace={
+            "query": "The old question",
+            "calls": [
+                _read_call(
+                    "R01", "https://docs.example/old", "old task body " * 120
+                )
+            ],
+            "research_tasks": [],
+            "stop_reason": "deadline",
+        },
+    )
+
+    assert captured["recalled"]["read_id"] == "R01"
+    assert trace.used is False
+    assert trace.to_dict()["research_tasks"] == []
+
+
+def test_three_consecutive_resumes_keep_every_read_id(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    calls = [
+        _read_call(
+            f"R{index:02d}",
+            f"https://docs.example/{index}",
+            f"body-{index} " * 200,
+        )
+        for index in range(1, 5)
+    ]
+    current: dict = {
+        "query": "Research durable runs",
+        "calls": [calls[0]],
+        "research_tasks": [],
+        "stop_reason": "deadline",
+    }
+    seen: dict = {}
+
+    for step in range(1, 4):
+        def run_loop(_messages, *, execute_tool, _step=step, **_kwargs):
+            for index in range(_step):
+                read_id = f"R{index + 1:02d}"
+                seen[(step, read_id)] = execute_tool(
+                    "research_recall", {"read_id": read_id}
+                )
+            return [calls[_step]]
+
+        agent = PersistentWebToolAgent(
+            gateway=FakeGateway(),  # type: ignore[arg-type]
+            run_loop=run_loop,
+            research_service=_ResumeService(),  # type: ignore[arg-type]
+        )
+        trace = agent.resolve(
+            "Research durable runs",
+            research_intent=True,
+            resume_trace=current,
+        )
+        current = trace.to_dict()
+
+    for step in range(1, 4):
+        for index in range(step):
+            read_id = f"R{index + 1:02d}"
+            result = seen[(step, read_id)]
+            assert result["ok"] is True
+            assert result["read_id"] == read_id
+            assert f"body-{index + 1}" in result["content"]
+
+
+def test_large_read_returns_a_preview_while_trace_and_recall_keep_the_body(
+    monkeypatch,
+):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    monkeypatch.setenv("WEB_TOOL_PREVIEW_CHARS", "2000")
+    full = "full-body " * 1000
+    captured: dict = {}
+
+    class Gateway(FakeGateway):
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": full, "method": "test_read"}
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        read = execute_tool("web_read", {"url": "https://docs.example/big"})
+        captured["read"] = read
+        captured["recall"] = execute_tool(
+            "research_recall",
+            {"read_id": read["read_id"], "max_chars": 30000},
+        )
+        return [
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/big"},
+                "result": read,
+            }
+        ]
+
+    service = _ResumeService()
+    agent = PersistentWebToolAgent(
+        gateway=Gateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=service,  # type: ignore[arg-type]
+    )
+    trace = agent.resolve("Research a big document", research_intent=True)
+
+    assert captured["read"]["preview"] is True
+    assert len(captured["read"]["content"]) == 2000
+    assert captured["read"]["full_chars"] == len(full)
+    assert "research_recall" in captured["read"]["recall_hint"]
+    assert len(captured["recall"]["content"]) == len(full)
+
+    # The durable checkpoint and the final answer trace keep the full body.
+    assert len(service.records[0]["calls"][0]["result"]["content"]) == len(full)
+    assert len(trace.calls[0]["result"]["content"]) == len(full)

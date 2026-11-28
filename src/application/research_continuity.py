@@ -9,31 +9,63 @@ re-searching from zero.
 from __future__ import annotations
 
 import inspect
+import json
 from typing import Any
 
 
-def _call_key(call: dict[str, Any]) -> tuple[str, str]:
+_KEY_FIELDS = (
+    "url",
+    "query",
+    "site_key",
+    "mode",
+    "start_seconds",
+    "video_seconds",
+    "include_ocr",
+    "comment_page",
+    "include_discussion",
+    "max_comments",
+    "audio_seconds",
+    "max_chars",
+)
+
+
+def _call_key(call: dict[str, Any]) -> str:
+    """A stable identity for one stored call.
+
+    A persisted read id is authoritative. Legacy calls have none, so the
+    effective request (URL, section, mode, video window, OCR, comment page and
+    read depth) is the key; a shallow and a deep read of one document must not
+    collapse into one entry.
+    """
+
     raw_result = call.get("result")
     result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
     read_id = str(result.get("read_id") or "")
     if read_id:
-        return ("read", read_id)
+        return f"read:{read_id}"
     raw_arguments = call.get("arguments")
     arguments: dict[str, Any] = (
         raw_arguments if isinstance(raw_arguments, dict) else {}
     )
+    important = {name: arguments.get(name) for name in _KEY_FIELDS}
     return (
-        str(call.get("name") or ""),
-        str(result.get("url") or arguments.get("url") or ""),
+        f"{str(call.get('name') or '')}:"
+        + json.dumps(important, sort_keys=True, ensure_ascii=False, default=str)
     )
 
 
 def merge_calls(
     older: list[Any], newer: list[Any]
 ) -> list[dict[str, Any]]:
-    """Older resume layers first, newer calls last, one entry per identity."""
+    """Older resume layers first, newer calls last, one entry per identity.
 
-    seen: set[tuple[str, str]] = set()
+    There is deliberately no count cap: every accumulated read is part of the
+    task's evidence. Deduplication by read id keeps repeated resumes from
+    growing the list; a second attempt's new reads append after the restored
+    ones.
+    """
+
+    seen: set[str] = set()
     merged: list[dict[str, Any]] = []
     for call in [*older, *newer]:
         if not isinstance(call, dict):
@@ -43,7 +75,7 @@ def merge_calls(
             continue
         seen.add(key)
         merged.append(call)
-    return merged[:80]
+    return merged
 
 
 def prior_web_trace(turn: Any) -> dict[str, Any] | None:
@@ -70,6 +102,7 @@ def prior_web_trace(turn: Any) -> dict[str, Any] | None:
     tasks = tools.get("research_tasks")
     return {
         "run_id": str(tools.get("run_id") or ""),
+        "query": str(tools.get("query") or ""),
         "calls": calls,
         "research_tasks": tasks if isinstance(tasks, list) else [],
         "stop_reason": str(tools.get("stop_reason") or ""),

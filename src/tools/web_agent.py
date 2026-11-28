@@ -737,6 +737,7 @@ class WebToolTrace:
                 dict(call) for call in self.resume_calls if isinstance(call, dict)
             ][:80],
             "recovery": recovery_summary(list(self.calls)),
+            "query": self.query,
             "semantics": next((dict(call["result"]) for call in reversed(self.calls)
                                if call.get("name") == "research_semantics"), None),
         }
