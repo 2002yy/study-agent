@@ -854,3 +854,111 @@ def test_the_explicit_deep_prefix_gets_the_larger_answer_ceiling():
     )
 
     assert service._answer_max_tokens(prepared) == 16384
+
+
+def test_continuation_passes_the_prior_research_trace_to_the_resolver(tmp_path):
+    service, _ = _service(tmp_path)
+    trace = WebToolTrace(
+        calls=(
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/guide"},
+                "result": {
+                    "ok": True,
+                    "url": "https://docs.example/guide",
+                    "content": "stored body " * 120,
+                    "source_id": "S01",
+                    "read_id": "R01",
+                },
+            },
+        ),
+        research_tasks=(
+            {"content": "read official docs", "status": "in_progress"},
+        ),
+        stop_reason="deadline",
+        require_discovery=False,
+    )
+    seen: dict = {}
+
+    def resolver(*_args, **kwargs):
+        seen.update(kwargs)
+        return trace
+
+    service = ChatService(
+        service.repository,
+        replace(service.dependencies, resolve_web_tools=resolver),
+    )
+    first = service.start_turn(
+        ChatCommand(user_input="Find current FastAPI information", thread_id="chat_resume")
+    )
+    interrupted = service.interrupt_turn(first, "partial ")
+
+    service.start_turn(
+        ChatCommand(
+            user_input="Find current FastAPI information",
+            thread_id="chat_resume",
+            continuation_of_turn_id=first.turn.id,
+            turn_id=first.turn.id,
+            partial_reply="partial ",
+        )
+    )
+
+    resume = seen["resume_trace"]
+    assert interrupted.status == "interrupted"
+    assert resume["stop_reason"] == "deadline"
+    assert resume["calls"][0]["result"]["read_id"] == "R01"
+    assert resume["research_tasks"][0]["status"] == "in_progress"
+
+
+def test_a_keep_researching_turn_reuses_the_latest_trace_in_the_thread(tmp_path):
+    service, _ = _service(tmp_path)
+    trace = WebToolTrace(
+        calls=(
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/guide"},
+                "result": {
+                    "ok": True,
+                    "url": "https://docs.example/guide",
+                    "content": "stored body " * 120,
+                    "source_id": "S01",
+                    "read_id": "R01",
+                },
+            },
+        ),
+        research_tasks=(
+            {"content": "finish the comparison", "status": "pending"},
+        ),
+        stop_reason="deadline",
+        require_discovery=False,
+    )
+    seen: dict = {}
+
+    def resolver(*_args, **kwargs):
+        seen.update(kwargs)
+        return trace
+
+    service = ChatService(
+        service.repository,
+        replace(service.dependencies, resolve_web_tools=resolver),
+    )
+    first = service.start_turn(
+        ChatCommand(
+            user_input="Find current FastAPI information", thread_id="chat_keep"
+        )
+    )
+    service.interrupt_turn(first, "partial ")
+
+    service.start_turn(
+        ChatCommand(
+            user_input="继续",
+            thread_id="chat_keep",
+            chat_history=[
+                {"role": "user", "content": "研究：FastAPI 官方文档"}
+            ],
+        )
+    )
+
+    resume = seen["resume_trace"]
+    assert resume["calls"][0]["result"]["read_id"] == "R01"
+    assert resume["research_tasks"][0]["status"] == "pending"

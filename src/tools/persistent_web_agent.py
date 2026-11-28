@@ -137,6 +137,50 @@ _RESEARCH_RECALL_TOOL = {
     },
 }
 
+_RESEARCH_TASKS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "research_tasks",
+        "description": (
+            "Replace the research task list for this run. Send the whole list "
+            "when the plan changes; progress is shown to the user and carried "
+            "across a resume. The list is a progress aid, not evidence and not "
+            "permission to stop before the evidence is enough."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "maxItems": 12,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {
+                                "type": "string",
+                                "description": "Short imperative task line.",
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "pending",
+                                    "in_progress",
+                                    "completed",
+                                    "cancelled",
+                                ],
+                            },
+                        },
+                        "required": ["content", "status"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["tasks"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def _web_tool_total_budget() -> int:
     """Whole-loop budget; a page read stays short inside it, media can fit."""
@@ -195,6 +239,9 @@ Rules:
   research_state (S01, S02...) to fetch the stored body again; pass a read_id
   (R01, R02...) when one section or video window is what you need. Recall is
   local: it does not consume the page-read quota or create a new source.
+- Keep research_tasks current for a multi-step task: send the whole list when
+  the plan changes. It is a progress aid, not evidence, and it never authorizes
+  stopping before the evidence is enough.
 - Before you have read at least one page, every reply must call a tool. State the
   subquestions in the same message as your first search, never as a text-only reply.
 - When the tool budget is exhausted, stop calling tools and summarize what you have,
@@ -338,6 +385,7 @@ class AutonomousToolBudget:
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._read_counter = 0
         self._skipped_reads: list[dict[str, Any]] = []
+        self._tasks: list[dict[str, str]] = []
 
     @staticmethod
     def _query_key(arguments: dict[str, Any]) -> str:
@@ -437,6 +485,11 @@ class AutonomousToolBudget:
                 self._source_counter += 1
                 source_id = f"S{self._source_counter:02d}"
                 self._source_by_url[key] = source_id
+            else:
+                # A seeded read carries its old source id; the URL map still
+                # has to learn it, or the next read of the same document would
+                # look like a new source.
+                self._source_by_url.setdefault(key, source_id)
             try:
                 anchor = urlsplit(url).fragment
             except ValueError:
@@ -495,6 +548,167 @@ class AutonomousToolBudget:
         return lowered in str(read.get("content") or "").casefold() or lowered in str(
             read.get("anchor") or ""
         ).casefold()
+
+    def seed_from_calls(self, calls: list[dict[str, Any]]) -> int:
+        """Rebuild the source/read table from a previous attempt's trace.
+
+        The trace already stores every admitted read body, so a resumed run
+        needs no new storage. Cached duplicates are skipped: the original read
+        is in the trace and counting both would inflate the source table.
+        Returns how many reads were restored.
+        """
+
+        from src.web.research.read_adequacy import classify_reader_result
+
+        restored = 0
+        seen: set[tuple[Any, ...]] = set()
+        for call in calls:
+            if not isinstance(call, dict) or call.get("name") != "web_read":
+                continue
+            arguments = call.get("arguments")
+            arguments = dict(arguments) if isinstance(arguments, dict) else {}
+            result = call.get("result")
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                continue
+            if result.get("cached"):
+                continue
+            identity = self._read_identity(arguments)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            body = str(result.get("content") or result.get("readme") or "")
+            kind = str(result.get("kind") or "web_page")
+            if not body or (
+                kind == "web_page" and not classify_reader_result(result).adequate
+            ):
+                continue
+            seeded = dict(result)
+            self._record_read(seeded, arguments, usable=True)
+            try:
+                requested = int(arguments.get("max_chars", 8000) or 8000)
+            except (TypeError, ValueError):
+                requested = 8000
+            with self._lock:
+                self._read_cache[identity] = (seeded, requested)
+            restored += 1
+        with self._lock:
+            for source_id in self._sources:
+                if source_id.startswith("S") and source_id[1:].isdigit():
+                    self._source_counter = max(
+                        self._source_counter, int(source_id[1:])
+                    )
+        return restored
+
+    @staticmethod
+    def _normalize_tasks(raw: Any) -> list[dict[str, str]]:
+        allowed = {"pending", "in_progress", "completed", "cancelled"}
+        tasks: list[dict[str, str]] = []
+        for item in (raw if isinstance(raw, list) else [])[:12]:
+            if not isinstance(item, dict):
+                continue
+            content = " ".join(str(item.get("content") or "").split())[:200]
+            status = str(item.get("status") or "").strip().lower()
+            if not content or status not in allowed:
+                continue
+            tasks.append({"content": content, "status": status})
+        return tasks
+
+    def seed_tasks(self, tasks: Any) -> None:
+        normalized = self._normalize_tasks(tasks)
+        if normalized:
+            with self._lock:
+                self._tasks = normalized
+
+    def _update_tasks(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        raw = arguments.get("tasks")
+        if not isinstance(raw, list):
+            return {
+                "ok": False,
+                "kind": "tasks",
+                "error": "tasks must be a list of {content, status}",
+            }
+        tasks = self._normalize_tasks(raw)
+        with self._lock:
+            self._tasks = tasks
+        done = sum(task["status"] == "completed" for task in tasks)
+        active = [task["content"] for task in tasks if task["status"] == "in_progress"]
+        summary = f"Tasks updated: {done}/{len(tasks)} completed"
+        if active:
+            summary += ". In progress: " + "; ".join(active[:3])
+        return {
+            "ok": True,
+            "kind": "tasks",
+            "tasks": [dict(task) for task in tasks],
+            "summary": summary,
+        }
+
+    def tasks_snapshot(self) -> list[dict[str, str]]:
+        with self._lock:
+            return [dict(task) for task in self._tasks]
+
+    def task_state_line(self) -> str:
+        with self._lock:
+            tasks = [dict(task) for task in self._tasks]
+        if not tasks:
+            return ""
+        counts: dict[str, int] = {}
+        for task in tasks:
+            counts[task["status"]] = counts.get(task["status"], 0) + 1
+        parts = [
+            f"{count} {status.replace('_', ' ')}"
+            for status, count in counts.items()
+            if count
+        ]
+        active = [task["content"] for task in tasks if task["status"] == "in_progress"]
+        line = f"tasks: {len(tasks)} total ({', '.join(parts)})"
+        if active:
+            line += "; in_progress: " + "; ".join(active[:3])
+        return line
+
+    def source_state_line(self, limit: int = 12) -> str:
+        with self._lock:
+            rows = []
+            for source_id, entry in list(self._sources.items())[:limit]:
+                read_ids = [
+                    read_id
+                    for read_id in entry.get("reads") or []
+                    if read_id in self._reads_by_id
+                ]
+                title = str(entry.get("title") or entry.get("url") or "")[:60]
+                rows.append(
+                    f"{source_id} {title} ({','.join(read_ids) or 'no reads'})"
+                )
+        return "stored_sources: " + "; ".join(rows) if rows else ""
+
+    def continuity_state(self) -> dict[str, Any]:
+        """A small, body-free snapshot persisted with each round checkpoint."""
+
+        with self._lock:
+            sources = []
+            for source_id, entry in list(self._sources.items())[:20]:
+                sources.append(
+                    {
+                        "source_id": source_id,
+                        "url": entry.get("url") or "",
+                        "title": entry.get("title") or "",
+                        "reads": [
+                            {
+                                "read_id": read_id,
+                                "anchor": self._reads_by_id[read_id].get("anchor") or "",
+                                "mode": self._reads_by_id[read_id].get("mode") or "auto",
+                                "chars": self._reads_by_id[read_id].get("chars") or 0,
+                            }
+                            for read_id in entry.get("reads") or []
+                            if read_id in self._reads_by_id
+                        ],
+                    }
+                )
+            return {
+                "tasks": [dict(task) for task in self._tasks],
+                "sources": sources,
+                "read_ids": list(self._reads_by_id)[-60:],
+                "unusable_reads": len(self._skipped_reads),
+            }
 
     def _recall(self, arguments: dict[str, Any]) -> dict[str, Any]:
         source_id = str(arguments.get("source_id") or "").strip().upper()
@@ -612,7 +826,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name == "research_recall":
+        if name in {"research_recall", "research_tasks"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -625,7 +839,9 @@ class AutonomousToolBudget:
                     "error": f"research_budget_exhausted:{reason}",
                     "budget": self.snapshot(),
                 }
-            return self._recall(arguments)
+            if name == "research_recall":
+                return self._recall(arguments)
+            return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
         try:
@@ -780,6 +996,7 @@ class PersistentWebToolAgent(WebToolAgent):
         history_allowed: bool = False,
         attachment_material: list[dict[str, Any]] | None = None,
         deep_requested: bool = False,
+        resume_trace: dict[str, Any] | None = None,
     ) -> WebToolTrace:
         if not _env_flag("WEB_TOOL_ENABLED", default=True):
             return WebToolTrace(enabled=False)
@@ -803,6 +1020,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_thread_id=owner_thread_id,
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
+                resume_trace=resume_trace,
             )
         if deep_requested and self.research_service is not None:
             return self._resolve_deep_research(
@@ -810,6 +1028,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_thread_id=owner_thread_id,
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
+                resume_trace=resume_trace,
             )
 
         known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
@@ -830,6 +1049,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_thread_id=owner_thread_id,
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
+                resume_trace=resume_trace,
             )
         if (
             self.semantic_completion is not None
@@ -851,6 +1071,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_thread_id=owner_thread_id,
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
+                resume_trace=resume_trace,
             )
         focused_query = conversation_search_query(user_input, conversation_context)
         run = None
@@ -1083,6 +1304,7 @@ class PersistentWebToolAgent(WebToolAgent):
         owner_thread_id: str | None = None,
         owner_turn_id: str | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
+        resume_trace: dict[str, Any] | None = None,
     ) -> WebToolTrace:
         """One model-directed research run over the existing tool gateway.
 
@@ -1135,6 +1357,21 @@ class PersistentWebToolAgent(WebToolAgent):
                 arguments, deadline=wall_deadline
             ),
         )
+        resume_calls: list[dict[str, Any]] = []
+        resume_stop = ""
+        if isinstance(resume_trace, dict):
+            raw_calls = resume_trace.get("calls")
+            resume_calls = [
+                call for call in raw_calls if isinstance(call, dict)
+            ] if isinstance(raw_calls, list) else []
+            resume_stop = str(resume_trace.get("stop_reason") or "")
+            try:
+                gate.seed_from_calls(resume_calls)
+                gate.seed_tasks(resume_trace.get("research_tasks") or [])
+            except Exception:
+                # A malformed old trace must not block a new attempt; the
+                # model simply starts without the rebuilt source table.
+                pass
         system_prompt = (
             f"{_TOOL_SYSTEM_PROMPT}\n"
             f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
@@ -1147,12 +1384,25 @@ class PersistentWebToolAgent(WebToolAgent):
             f"Current UTC date: {normalize_web_query(stripped).as_of_date}.\n"
             f"Research question: {query}"
         )
+        continuation = ""
+        if resume_calls:
+            parts = [
+                "[Continue the interrupted research task]",
+                f"Previous attempt stopped: {resume_stop or 'interrupted'}.",
+                gate.task_state_line(),
+                gate.source_state_line(),
+                "Do not repeat stored reads. Use research_recall with a read_id "
+                "to reopen a body, keep research_tasks current, and continue "
+                "from the unresolved gaps instead of restarting the search.",
+            ]
+            continuation = "\n".join(part for part in parts if part) + "\n\n"
         messages = [
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": (
                     f"Conversation context:\n{conversation_context[-3000:]}\n\n"
+                    f"{continuation}"
                     f"User request:\n{user_input}"
                 ),
             },
@@ -1171,7 +1421,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 f"{gate.usage_line()}, "
                 f"model calls {stop.get('model_calls', 0)}/{budget.max_model_calls}"
             )
-            return f"{state}\n{usage}" if state else usage
+            tasks = gate.task_state_line()
+            return "\n".join(part for part in (state, tasks, usage) if part)
 
         def should_cancel() -> bool:
             if service is None or run is None:
@@ -1205,6 +1456,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason="sources_partially_read",
                 user_urls=user_urls,
                 require_discovery=False,
+                continuity=gate.continuity_state(),
             )
             if checkpoint_error:
                 stop["checkpoint_error"] = checkpoint_error
@@ -1223,7 +1475,7 @@ class PersistentWebToolAgent(WebToolAgent):
             ):
                 calls = self.run_loop(
                     messages,
-                    tools=[*WEB_TOOLS, _RESEARCH_RECALL_TOOL],
+                    tools=[*WEB_TOOLS, _RESEARCH_RECALL_TOOL, _RESEARCH_TASKS_TOOL],
                     execute_tool=gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
@@ -1291,6 +1543,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason=record_stop,
                 user_urls=user_urls,
                 require_discovery=False,
+                continuity=gate.continuity_state(),
             )
         else:
             persistence_error = ""
@@ -1310,6 +1563,7 @@ class PersistentWebToolAgent(WebToolAgent):
             evidence_calls=tuple(admitted),
             rejected_evidence=tuple(rejected),
             require_discovery=False,
+            research_tasks=tuple(gate.tasks_snapshot()),
         )
 
     def _resolve_deep_research(
@@ -1319,6 +1573,7 @@ class PersistentWebToolAgent(WebToolAgent):
         owner_thread_id: str | None = None,
         owner_turn_id: str | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
+        resume_trace: dict[str, Any] | None = None,
     ) -> WebToolTrace:
         """G18 deep-research pipeline (decisions 1-16).
 
@@ -1339,25 +1594,37 @@ class PersistentWebToolAgent(WebToolAgent):
         run = None
         assert self.research_service is not None
         research_service = self.research_service
+        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
         try:
-            if attachment_material:
-                run = research_service.create(
-                    query,
-                    owner_thread_id=owner_thread_id,
-                    owner_turn_id=owner_turn_id,
-                    run_kind="deep_research",
-                    research_mode="deep",
-                    attachment_material=attachment_material,
-                )
-            else:
-                run = research_service.create(
-                    query,
-                    owner_thread_id=owner_thread_id,
-                    owner_turn_id=owner_turn_id,
-                    run_kind="deep_research",
-                    research_mode="deep",
-                )
-            completed = research_service.execute(run.id)
+            completed = None
+            if resumed_run_id:
+                # A deep run persists its plan, notes and rounds. Re-execute
+                # that same run instead of starting a fresh one and paying for
+                # the same searches again.
+                try:
+                    completed = research_service.execute(resumed_run_id)
+                except Exception:
+                    completed = None
+            if completed is None:
+                if attachment_material:
+                    run = research_service.create(
+                        query,
+                        owner_thread_id=owner_thread_id,
+                        owner_turn_id=owner_turn_id,
+                        run_kind="deep_research",
+                        research_mode="deep",
+                        attachment_material=attachment_material,
+                    )
+                else:
+                    run = research_service.create(
+                        query,
+                        owner_thread_id=owner_thread_id,
+                        owner_turn_id=owner_turn_id,
+                        run_kind="deep_research",
+                        research_mode="deep",
+                    )
+                completed = research_service.execute(run.id)
+            run = completed
             deep = completed.research_context.get("deep") or {}
             calls.append({"name": "research_steering", "arguments": {}, "result": {
                 "run_id": completed.id,
@@ -1707,6 +1974,7 @@ class PersistentWebToolAgent(WebToolAgent):
         stop_reason: str = "",
         user_urls: Sequence[str] = (),
         require_discovery: bool = True,
+        continuity: dict[str, Any] | None = None,
     ) -> str:
         if self.research_service is None:
             return ""
@@ -1721,6 +1989,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason=stop_reason,
                 user_urls=user_urls,
                 require_discovery=require_discovery,
+                continuity=continuity,
             )
         except Exception as exc:
             return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"

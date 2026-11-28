@@ -649,6 +649,7 @@ class WebLookupService:
         stop_reason: str = "",
         user_urls: Sequence[str] = (),
         require_discovery: bool = True,
+        continuity: dict[str, Any] | None = None,
     ) -> WebLookupRun:
         explicit_operation = operation_id is not None
         operation_id = operation_id or new_id("web_tool")
@@ -741,6 +742,10 @@ class WebLookupService:
             },
             "run_attempt": int(run.research_context.get("run_attempt") or 0) + 1,
         }
+        if continuity is not None:
+            # Body-free progress state for a resume: task ledger and source /
+            # read identities. The read bodies stay in `tool_trace.calls`.
+            context["continuity"] = continuity
         if semantic_episode is not None:
             from dataclasses import replace
             from src.web.semantic_recovery import ResearchEpisode
