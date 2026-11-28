@@ -6,6 +6,17 @@
 
 ## 0. Current Handoff（2026-11-24，冷启动）
 
+### 2026-11-28 已读来源按编号取回，实际 Deep 入口对齐
+
+- 已合入 `main@d032f33f`（PR #717，CI run `46157751352` 五项全绿；backend **7022 passed / 17 skipped**）。
+- **缓存先于阅读额度**：缓存命中不再检查 `read_quota`，但仍受 wall clock 和工具总次数约束；`web_page` 只有 `classify_reader_result` 判定 adequate 才缓存，短壳页/JS 壳/反爬页不缓存，仍可 `mode="browse"` 重试。
+- **不虚增计数**：`WebToolTrace.read_count` 排除 `cached: true`；`admit_tool_evidence` 在原始未缓存读取存在时丢弃同 URL 缓存重复项。缓存命中只增加工具调用次数，不增加成功读取数或独立来源数。
+- **实际 Deep 入口**：显式 Deep 经 `WebLookupService._execute_deep` 时，此前仍是 4 轮/16 reads/100k；现为 12 轮/60 reads/240k chars/1800 秒硬上限，和 rqce `deep-v2` 外部资源对齐。新增 `deadline` 停止原因并同步后端/前端目录。
+- **已读来源按编号取回**：成功读取分配稳定 `source_id`（S01、S02…），`research_state` 显示 `S01 domain N chars`；自主路径新增本地 `research_recall`，支持按 `source_id` / URL / 章节 / 关键词取回正文，不联网、不消耗阅读额度、不创建新来源。`source_id` 随结果写入 trace。
+- 验证：聚焦测试 **97 passed / 1 skipped**；Ruff 干净；mypy baseline 112/125 通过；无付费调用。
+- 已知限制：recall 的来源表目前在同一 autonomous turn 内；跨轮/跨会话重建、轻量研究任务账本、中断续跑尚未实现，按顺序放在下一批。
+- `priority=P0/P1`、`loop=static`、`owner=research/continuity`、`dynamic_evidence=none`、`budget_authorization=unchanged`、`decision=recall_and_deep_entry_merged`。
+
 ### 2026-11-28 RQCE Deep v2：与自主 Deep 对齐外部资源
 
 - 已合入 `main@9fc81b0c`（PR #714，CI run `46146538589` 五项全绿；backend **7016 passed / 17 skipped**）。

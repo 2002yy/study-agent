@@ -64,7 +64,9 @@ Standard 的 `finalization_reserve` 是 15s：搜索/读取在答案窗口前停
 Deep 的外部资源条件对齐。旧的 `deep-v1`（40/12/450s/600s/80k）保留：
 `validate_execution_envelope` 按 envelope 自己记录的 `budget_profile` 校验
 deadline，不要求旧记录升级；新 envelope 默认 `deep-v2`。可用
-`RESEARCH_DEEP_BUDGET_PROFILE=deep-v1` 回到旧 profile。
+`RESEARCH_DEEP_BUDGET_PROFILE=deep-v1` 回到旧 profile。显式 Deep 若走
+`WebLookupService._execute_deep`，同样使用 12 轮 / 60 reads / 240k chars /
+1800 秒硬上限；两个入口的外部资源条件一致，内部步骤不同。
 
 ### 2.5 通用 web tool fallback
 
