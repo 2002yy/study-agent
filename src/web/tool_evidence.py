@@ -471,6 +471,31 @@ def admit_tool_evidence(
     )
     admitted_indexes = _admitted_call_indexes(pairs)
     admitted = [call for index, call in pairs if index in admitted_indexes]
+    # A cached re-read is a retrieval convenience, not a second independent
+    # source. If the original un-cached read is still present, keep that one
+    # only so evidence counts cannot be inflated by cache hits.
+    non_cached_urls = {
+        _public_url(
+            (call.get("result") or {}).get("url")
+            or (call.get("arguments") or {}).get("url")
+        )
+        for call in admitted
+        if call.get("name") == "web_read"
+        and not (call.get("result") or {}).get("cached")
+    }
+    admitted = [
+        call
+        for call in admitted
+        if not (
+            call.get("name") == "web_read"
+            and (call.get("result") or {}).get("cached")
+            and _public_url(
+                (call.get("result") or {}).get("url")
+                or (call.get("arguments") or {}).get("url")
+            )
+            in non_cached_urls
+        )
+    ]
     rejected: list[dict[str, str]] = []
     for index, call in enumerate(calls):
         if not isinstance(call, dict) or call.get("name") != "web_read":

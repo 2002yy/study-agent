@@ -64,7 +64,7 @@ def build_research_state(
     """
 
     searches: list[tuple[str, int]] = []
-    read_ok: dict[str, tuple[str, int]] = {}
+    read_ok: dict[str, tuple[str, int, str]] = {}
     read_failed: dict[str, tuple[str, str]] = {}
     seen: dict[str, tuple[str, str]] = {}
     duplicates = 0
@@ -99,7 +99,11 @@ def build_research_state(
                 read_failed.pop(key, None)
                 read_ok.setdefault(
                     key,
-                    (_state_domain(url), len(str(result.get("content") or ""))),
+                    (
+                        _state_domain(url),
+                        len(str(result.get("content") or "")),
+                        str(result.get("source_id") or ""),
+                    ),
                 )
             else:
                 read_failed.setdefault(
@@ -134,8 +138,8 @@ def build_research_state(
         lines.append(
             "read_ok: "
             + ", ".join(
-                f"{domain or 'unknown'} {chars} chars"
-                for domain, chars in read_ok.values()
+                f"{source_id + ' ' if source_id else ''}{domain or 'unknown'} {chars} chars"
+                for domain, chars, source_id in read_ok.values()
             )
         )
     if read_failed:
@@ -682,7 +686,10 @@ class WebToolTrace:
             ),
             "candidate_count": candidate_count,
             "read_count": sum(
-                1 for call in evidence_calls if call.get("name") == "web_read"
+                1
+                for call in evidence_calls
+                if call.get("name") == "web_read"
+                and not (call.get("result") or {}).get("cached")
             ),
             "used_sources": [
                 {
