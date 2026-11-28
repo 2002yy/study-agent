@@ -385,3 +385,212 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
         tool["function"]["name"] == "research_recall"
         for tool in captured["tools"]
     )
+
+
+def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    captured: dict = {}
+
+    class FakeResearchService:
+        def create(self, _query, **_kwargs):
+            return SimpleNamespace(id="web_lookup_tasks_1")
+
+        def begin_tool_trace(self, _run_id):
+            return "operation-tasks"
+
+        def record_tool_trace(self, _run_id, **kwargs):
+            captured["record"] = kwargs
+
+        def tool_trace_cancel_requested(self, _run_id, _operation_id):
+            return False
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        first = execute_tool("research_tasks", {"tasks": [
+            {"content": "read official docs", "status": "in_progress"},
+            {"content": "compare versions", "status": "pending"},
+        ]})
+        second = execute_tool("research_tasks", {"tasks": [
+            {"content": "read official docs", "status": "completed"},
+        ]})
+        captured["first"] = first
+        captured["second"] = second
+        return []
+
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=FakeResearchService(),  # type: ignore[arg-type]
+    )
+    trace = agent.resolve("Research durable runs", research_intent=True)
+
+    assert captured["first"]["ok"] is True
+    assert captured["first"]["summary"].startswith("Tasks updated: 0/2 completed")
+    assert captured["second"]["tasks"] == [
+        {"content": "read official docs", "status": "completed"}
+    ]
+    assert trace.to_dict()["research_tasks"] == [
+        {"content": "read official docs", "status": "completed"}
+    ]
+    assert captured["record"]["continuity"]["tasks"] == [
+        {"content": "read official docs", "status": "completed"}
+    ]
+
+
+def _prior_read_call(content: str = "stored body " * 120) -> dict:
+    return {
+        "name": "web_read",
+        "arguments": {"url": "https://docs.example/guide#install"},
+        "result": {
+            "ok": True,
+            "url": "https://docs.example/guide#install",
+            "title": "Official guide",
+            "content": content,
+            "source_id": "S01",
+            "read_id": "R01",
+        },
+    }
+
+
+def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    captured: dict = {}
+
+    class FakeResearchService:
+        def create(self, _query, **_kwargs):
+            return SimpleNamespace(id="web_lookup_resume_1")
+
+        def begin_tool_trace(self, _run_id):
+            return "operation-resume"
+
+        def record_tool_trace(self, _run_id, **kwargs):
+            captured["record"] = kwargs
+
+        def tool_trace_cancel_requested(self, _run_id, _operation_id):
+            return False
+
+    class LongReadGateway(FakeGateway):
+        def read(self, url, **kwargs):
+            return {
+                "ok": True,
+                "url": url,
+                "content": "new section body " * 100,
+                "method": "test_read",
+            }
+
+    def run_loop(messages, *, execute_tool, **_kwargs):
+        captured["prompt"] = messages[1]["content"]
+        recalled = execute_tool("research_recall", {"source_id": "S01"})
+        later = execute_tool(
+            "web_read", {"url": "https://docs.example/guide#upgrade"}
+        )
+        captured["recalled"] = recalled
+        captured["later"] = later
+        return [
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/guide#upgrade"},
+                "result": later,
+            }
+        ]
+
+    agent = PersistentWebToolAgent(
+        gateway=LongReadGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=FakeResearchService(),  # type: ignore[arg-type]
+    )
+    trace = agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        resume_trace={
+            "calls": [_prior_read_call()],
+            "research_tasks": [
+                {"content": "read official docs", "status": "in_progress"}
+            ],
+            "stop_reason": "deadline",
+        },
+    )
+
+    assert "[Continue the interrupted research task]" in captured["prompt"]
+    assert "Previous attempt stopped: deadline" in captured["prompt"]
+    assert "S01 Official guide (R01)" in captured["prompt"]
+    assert captured["recalled"]["ok"] is True
+    assert "stored body" in captured["recalled"]["content"]
+    assert captured["recalled"]["read_id"] == "R01"
+    assert captured["later"]["source_id"] == "S01"
+    assert captured["later"]["read_id"] == "R02"
+    assert captured["record"]["continuity"]["sources"][0]["source_id"] == "S01"
+    assert trace.to_dict()["research_tasks"][0]["status"] == "in_progress"
+    assert trace.to_dict()["resume_calls"][0]["result"]["read_id"] == "R01"
+    # The earlier read still supports the answer, but it is not counted as a
+    # new read of this attempt.
+    assert trace.used is True
+    assert trace.to_dict()["read_count"] == 1
+    assert any(
+        item["url"] == "https://docs.example/guide#install"
+        for item in trace.to_dict()["used_sources"]
+    )
+
+    def second_loop(_messages, *, execute_tool, **_kwargs):
+        captured["second_recalled"] = execute_tool(
+            "research_recall", {"read_id": "R01"}
+        )
+        return []
+
+    second_agent = PersistentWebToolAgent(
+        gateway=LongReadGateway(),  # type: ignore[arg-type]
+        run_loop=second_loop,
+        research_service=FakeResearchService(),  # type: ignore[arg-type]
+    )
+    second_agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        resume_trace={
+            "calls": list(trace.to_dict()["calls"]),
+            "resume_calls": list(trace.to_dict()["resume_calls"]),
+            "research_tasks": list(trace.to_dict()["research_tasks"]),
+            "stop_reason": "deadline",
+        },
+    )
+    assert "stored body" in captured["second_recalled"]["content"]
+
+
+def test_deep_resume_reuses_the_prior_run(monkeypatch):
+    monkeypatch.delenv("WEB_AUTONOMOUS_DEEP", raising=False)
+
+    class ResearchService:
+        def __init__(self):
+            self.created: list[tuple] = []
+            self.executed: list[str] = []
+
+        def create(self, *args, **kwargs):
+            self.created.append((args, kwargs))
+            return SimpleNamespace(id="web_lookup_new")
+
+        def execute(self, run_id):
+            self.executed.append(run_id)
+            return SimpleNamespace(
+                id=run_id,
+                research_context={"deep": {"notes": []}},
+                query_attempts=[],
+            )
+
+    service = ResearchService()
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        research_service=service,  # type: ignore[arg-type]
+    )
+
+    trace = agent.resolve(
+        "请深度研究：FastAPI",
+        resume_trace={
+            "run_id": "web_lookup_old",
+            "calls": [],
+            "research_tasks": [],
+            "stop_reason": "deadline",
+        },
+    )
+
+    assert service.executed == ["web_lookup_old"]
+    assert service.created == []
+    assert trace.run_id == "web_lookup_old"
+    assert not trace.error

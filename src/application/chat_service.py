@@ -836,6 +836,17 @@ class ChatService:
                 research_resume=_research_resume_requested(command),
             )
             if web_use.run_tools:
+                from src.application.research_continuity import (
+                    resume_kwargs,
+                    resume_trace_for_turn,
+                )
+
+                resume_trace = resume_trace_for_turn(
+                    existing,
+                    repository=self.repository,
+                    thread_id=thread.id,
+                    resume_requested=_research_resume_requested(command),
+                ) if (is_continuation or _research_resume_requested(command)) else None
                 web_tools = self.dependencies.resolve_web_tools(
                     command.user_input,
                     model_profile=route["model_profile"],
@@ -847,6 +858,9 @@ class ChatService:
                         (route.get("task_contract") or {}).get("task_intent") == "research"
                     ),
                     deep_requested=False,  # Memory scope is not a research instruction.
+                    **resume_kwargs(
+                        self.dependencies.resolve_web_tools, resume_trace
+                    ),
                 )
             else:
                 web_tools = WebToolTrace(enabled=False)
