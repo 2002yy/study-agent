@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from typing import Any, Callable
@@ -631,6 +631,10 @@ class WebToolTrace:
     resume_calls: tuple[dict[str, Any], ...] = ()
     #: The last observable completion gap, so a resume can name what is left.
     continuity_gap: str = ""
+    #: Provider-reported usage for this run (see `src.llm_usage`).
+    usage: dict[str, Any] = field(default_factory=dict)
+    #: Wall-clock research time, excluding final answer generation.
+    research_seconds: float = 0.0
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
@@ -737,8 +741,10 @@ class WebToolTrace:
             ],
             "resume_calls": [
                 dict(call) for call in self.resume_calls if isinstance(call, dict)
-            ][:80],
+            ],
             "continuity_gap": self.continuity_gap,
+            "usage": dict(self.usage),
+            "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),
             "query": self.query,
             "semantics": next((dict(call["result"]) for call in reversed(self.calls)

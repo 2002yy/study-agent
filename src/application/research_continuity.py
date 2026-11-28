@@ -110,10 +110,28 @@ def prior_web_trace(turn: Any) -> dict[str, Any] | None:
     }
 
 
-def resume_kwargs(resolve: Any, trace: dict[str, Any] | None) -> dict[str, Any]:
-    """Pass ``resume_trace`` only to a resolver that declares it."""
+def resume_kwargs(
+    resolve: Any,
+    trace: dict[str, Any] | None,
+    *,
+    requested: bool = False,
+) -> dict[str, Any]:
+    """Pass the resume signal to a resolver that declares it.
 
-    if not trace:
+    A resume can be requested before the first attempt ever committed a chat
+    snapshot. In that case there is no trace yet, but the resolver must still
+    be told to look for the crashed attempt's run checkpoint.
+    """
+
+    value = trace
+    if not value and requested:
+        value = {
+            "calls": [],
+            "resume_calls": [],
+            "research_tasks": [],
+            "stop_reason": "",
+        }
+    if not value:
         return {}
     try:
         parameters = dict(inspect.signature(resolve).parameters)
@@ -123,7 +141,12 @@ def resume_kwargs(resolve: Any, trace: dict[str, Any] | None) -> dict[str, Any]:
         parameter.kind is inspect.Parameter.VAR_KEYWORD
         for parameter in parameters.values()
     ):
-        return {"resume_trace": trace}
+        return {"resume_trace": value}
+    if "resume_requested" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return {"resume_requested": True}
     return {}
 
 

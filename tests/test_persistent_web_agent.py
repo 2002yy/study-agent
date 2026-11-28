@@ -898,3 +898,54 @@ def test_large_read_returns_a_preview_while_trace_and_recall_keep_the_body(
     # The durable checkpoint and the final answer trace keep the full body.
     assert len(service.records[0]["calls"][0]["result"]["content"]) == len(full)
     assert len(trace.calls[0]["result"]["content"]) == len(full)
+
+
+def test_resume_without_a_turn_snapshot_uses_the_latest_run(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    captured: dict = {}
+
+    class CrashedRun:
+        id = "web_lookup_first_attempt"
+        query = "Research durable runs"
+        stop_reason = "sources_partially_read"
+        status = "failed"
+        research_context = {
+            "tool_trace": {
+                "calls": [
+                    _read_call(
+                        "R01",
+                        "https://docs.example/guide",
+                        "first attempt body " * 120,
+                    )
+                ]
+            },
+            "continuity": {
+                "question": "Research durable runs",
+                "tasks": [
+                    {"content": "read the official guide", "status": "in_progress"}
+                ],
+            },
+        }
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        captured["recall"] = execute_tool("research_recall", {"read_id": "R01"})
+        return []
+
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=_ResumeService(latest=CrashedRun()),  # type: ignore[arg-type]
+    )
+    trace = agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        owner_turn_id="turn-crashed-before-snapshot",
+        resume_requested=True,
+    )
+
+    assert captured["recall"]["ok"] is True
+    assert "first attempt body" in captured["recall"]["content"]
+    assert captured["recall"]["read_id"] == "R01"
+    assert trace.to_dict()["research_tasks"] == [
+        {"content": "read the official guide", "status": "in_progress"}
+    ]

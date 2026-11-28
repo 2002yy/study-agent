@@ -116,6 +116,7 @@ __all__ = [
     "spend_identity",
     "spend_scope",
     "spent_cny",
+    "usage_cost_cny",
 ]
 
 DEFAULT_OUTPUT_TOKENS = 4_096
@@ -882,6 +883,26 @@ def compose_request_key(
             resolved.invocation or "-",
             str(attempt or "1"),
         ]
+    )
+
+
+def usage_cost_cny(
+    prompt_tokens: int, completion_tokens: int
+) -> float | None:
+    """Price observed provider usage at the configured input/output rates.
+
+    Returns ``None`` when pricing is not configured. This is an upper bound for
+    prompt tokens: a cached-token discount needs a separate cached price that
+    the ledger does not currently carry.
+    """
+
+    try:
+        input_price, output_price = _pricing()
+    except Exception:
+        return None
+    return (
+        max(0, int(prompt_tokens)) / 1_000_000 * input_price
+        + max(0, int(completion_tokens)) / 1_000_000 * output_price
     )
 
 

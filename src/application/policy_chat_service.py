@@ -569,12 +569,19 @@ class ExternalDataPolicyChatService(ChatService):
                     resume_trace_for_turn,
                 )
 
-                resume_trace = resume_trace_for_turn(
-                    existing,
-                    repository=self.repository,
-                    thread_id=thread.id,
-                    resume_requested=_research_resume_requested(command),
-                ) if (is_continuation or _research_resume_requested(command)) else None
+                resume_requested = is_continuation or _research_resume_requested(
+                    command
+                )
+                resume_trace = (
+                    resume_trace_for_turn(
+                        existing,
+                        repository=self.repository,
+                        thread_id=thread.id,
+                        resume_requested=resume_requested,
+                    )
+                    if resume_requested
+                    else None
+                )
                 web_tools = self.dependencies.resolve_web_tools(
                     command.user_input,
                     model_profile=route["model_profile"],
@@ -590,7 +597,9 @@ class ExternalDataPolicyChatService(ChatService):
                     history_allowed=decision.history_allowed,
                     deep_requested=False,  # Explicit research is selected by the request text.
                     **resume_kwargs(
-                        self.dependencies.resolve_web_tools, resume_trace
+                        self.dependencies.resolve_web_tools,
+                        resume_trace,
+                        requested=resume_requested,
                     ),
                 )
             else:
