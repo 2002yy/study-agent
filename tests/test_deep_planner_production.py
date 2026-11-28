@@ -286,3 +286,29 @@ def test_every_supplied_supplement_can_be_covered_up_to_the_bound():
     assert [item["steering_id"] for item in cleaned] == supplied[:MAX_STEERING_UNDERSTANDINGS]
     # A duplicate id is not a second understanding.
     assert len(validate_steering_understandings(raw[:1] * 3, supplied_ids=supplied)) == 1
+
+
+def test_planner_forwards_a_timeout_only_to_a_completion_that_accepts_one():
+    seen: list[float | None] = []
+
+    def completion(instruction: str, payload: dict, *, timeout=None) -> str:
+        seen.append(timeout)
+        return json.dumps({"sub_questions": ["alpha"], "done": True})
+
+    planner = ModelDeepPlanner(completion=completion)
+    planner.plan("q", {})
+    planner.revise("memo", [], ["alpha"], context={}, timeout=30.0)
+
+    assert seen[0] is None
+    assert seen[1] == 30.0
+
+    legacy_seen: list[tuple] = []
+
+    def legacy(instruction: str, payload: dict) -> str:
+        legacy_seen.append((instruction, payload))
+        return json.dumps({"sub_questions": ["alpha"], "done": True})
+
+    old = ModelDeepPlanner(completion=legacy)
+    old.plan("q", {}, timeout=15.0)
+    old.revise("memo", [], ["alpha"], context={}, timeout=15.0)
+    assert len(legacy_seen) == 2

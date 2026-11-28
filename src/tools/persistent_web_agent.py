@@ -96,9 +96,11 @@ _RESEARCH_RECALL_TOOL = {
         "name": "research_recall",
         "description": (
             "Return the body of a source already read in this research run, "
-            "without a network read. Use source_id (S01, S02...) after context "
-            "compression; a URL, anchor or keyword may locate it. A cache hit "
-            "does not consume the page-read quota or create a new source."
+            "without a network read. Use source_id (S01, S02...) and read_id "
+            "(R01, R02...) after context compression; a URL, anchor or keyword "
+            "may locate it. One source can hold several reads: a full page, a "
+            "section, a video window or a comment page. A cache hit does not "
+            "consume the page-read quota or create a new source."
         ),
         "parameters": {
             "type": "object",
@@ -106,6 +108,10 @@ _RESEARCH_RECALL_TOOL = {
                 "source_id": {
                     "type": "string",
                     "description": "Stable source id shown in research_state, e.g. S03.",
+                },
+                "read_id": {
+                    "type": "string",
+                    "description": "One stored read of that source, e.g. R02.",
                 },
                 "url": {
                     "type": "string",
@@ -186,8 +192,9 @@ Rules:
   read another candidate; a failed tool is not a failed research task. If every
   route fails, name the source and the access problem that blocked it.
 - After context compression, use research_recall with the source_id shown in
-  research_state (S01, S02...) to fetch the stored body again. Recall is local:
-  it does not consume the page-read quota or create a new source.
+  research_state (S01, S02...) to fetch the stored body again; pass a read_id
+  (R01, R02...) when one section or video window is what you need. Recall is
+  local: it does not consume the page-read quota or create a new source.
 - Before you have read at least one page, every reply must call a tool. State the
   subquestions in the same message as your first search, never as a text-only reply.
 - When the tool budget is exhausted, stop calling tools and summarize what you have,
@@ -328,6 +335,9 @@ class AutonomousToolBudget:
         self._sources: dict[str, dict[str, Any]] = {}
         self._source_by_url: dict[str, str] = {}
         self._source_counter = 0
+        self._reads_by_id: dict[str, dict[str, Any]] = {}
+        self._read_counter = 0
+        self._skipped_reads: list[dict[str, Any]] = []
 
     @staticmethod
     def _query_key(arguments: dict[str, Any]) -> str:
@@ -382,14 +392,44 @@ class AutonomousToolBudget:
             integer("audio_seconds", 240),
         )
 
-    def _assign_source(
-        self, result: dict[str, Any], arguments: dict[str, Any]
+    def _record_read(
+        self,
+        result: dict[str, Any],
+        arguments: dict[str, Any],
+        *,
+        usable: bool,
     ) -> None:
+        """Record one concrete read request under its source.
+
+        A source is one public page or video (S01). A read is one request
+        against it: the full page, a section anchor, a video window, an OCR
+        pass or a comment page (R01, R02...). Every usable read keeps its own
+        body, so recalling a source never silently returns only the newest
+        section. A short shell/JS/challenge body is an attempted read, not a
+        source, and never enters the source table.
+        """
+
         url = str(result.get("url") or arguments.get("url") or "").strip()
         key = self._url_key(arguments)
+        content = str(result.get("content") or result.get("readme") or "")
         if not url or not key:
             return
         with self._lock:
+            if not usable or not content:
+                self._skipped_reads.append(
+                    {
+                        "url": url,
+                        "chars": len(content),
+                        "reason": str(
+                            result.get("error_code")
+                            or result.get("error")
+                            or "inadequate_content"
+                        )[:80],
+                    }
+                )
+                self._skipped_reads = self._skipped_reads[-20:]
+                result["read_usable"] = False
+                return
             source_id = str(result.get("source_id") or "").strip()
             if not source_id:
                 source_id = self._source_by_url.get(key, "")
@@ -397,11 +437,10 @@ class AutonomousToolBudget:
                 self._source_counter += 1
                 source_id = f"S{self._source_counter:02d}"
                 self._source_by_url[key] = source_id
-            anchor = ""
             try:
                 anchor = urlsplit(url).fragment
             except ValueError:
-                pass
+                anchor = ""
             entry = self._sources.setdefault(
                 source_id,
                 {
@@ -409,52 +448,114 @@ class AutonomousToolBudget:
                     "url": url,
                     "title": str(result.get("title") or url),
                     "content": "",
-                    "sections": [],
+                    "latest_read_id": "",
+                    "reads": [],
                 },
             )
-            content = str(result.get("content") or result.get("readme") or "")
-            if content:
-                entry["content"] = content
-            if anchor or content:
-                entry["sections"].append(
-                    {"anchor": anchor, "content": content[:30000]}
-                )
-                entry["sections"] = entry["sections"][-20:]
+            if str(entry.get("title") or "") in {"", url} and result.get("title"):
+                entry["title"] = str(result.get("title"))
+            self._read_counter += 1
+            read_id = f"R{self._read_counter:02d}"
+            self._reads_by_id[read_id] = {
+                "read_id": read_id,
+                "source_id": source_id,
+                "url": url,
+                "anchor": anchor,
+                "mode": str(arguments.get("mode") or "auto").strip().lower(),
+                "start_seconds": arguments.get("start_seconds"),
+                "video_seconds": arguments.get("video_seconds"),
+                "include_ocr": bool(arguments.get("include_ocr", False)),
+                "comment_page": arguments.get("comment_page"),
+                "chars": len(content),
+                "content": content[:30000],
+            }
+            entry["reads"].append(read_id)
+            entry["reads"] = entry["reads"][-40:]
+            entry["latest_read_id"] = read_id
+            # Kept for older readers/state blocks; recall uses per-read bodies.
+            entry["content"] = content
             result["source_id"] = source_id
+            result["read_id"] = read_id
+            result["read_usable"] = True
+
+    def _recall_reads(self, entry: dict[str, Any] | None) -> list[dict[str, Any]]:
+        if entry is None:
+            return []
+        return [
+            self._reads_by_id[read_id]
+            for read_id in entry.get("reads") or []
+            if read_id in self._reads_by_id
+        ]
+
+    @staticmethod
+    def _read_match(read: dict[str, Any], needle: str) -> bool:
+        if not needle:
+            return False
+        lowered = needle.casefold()
+        return lowered in str(read.get("content") or "").casefold() or lowered in str(
+            read.get("anchor") or ""
+        ).casefold()
 
     def _recall(self, arguments: dict[str, Any]) -> dict[str, Any]:
         source_id = str(arguments.get("source_id") or "").strip().upper()
+        read_id = str(arguments.get("read_id") or "").strip().upper()
         url_key = self._url_key(arguments)
         query = str(arguments.get("query") or "").strip()
         anchor = str(arguments.get("anchor") or "").strip()
-        max_chars = max(500, min(int(arguments.get("max_chars") or 8000), 30000))
+        try:
+            max_chars = max(500, min(int(arguments.get("max_chars") or 8000), 30000))
+        except (TypeError, ValueError):
+            max_chars = 8000
         with self._lock:
             entry = self._sources.get(source_id) if source_id else None
             if entry is None and url_key:
                 entry = self._sources.get(self._source_by_url.get(url_key, ""))
+            chosen = self._reads_by_id.get(read_id) if read_id else None
+            if chosen is not None:
+                entry = self._sources.get(str(chosen.get("source_id") or "")) or entry
+            reads = self._recall_reads(entry)
             if entry is None and query:
                 needle = query.casefold()
                 for candidate in self._sources.values():
                     haystack = " ".join(
                         [str(candidate.get("title") or ""), str(candidate.get("content") or "")]
                     ).casefold()
-                    if needle in haystack:
+                    if needle in haystack or any(
+                        self._read_match(read, query)
+                        for read in self._recall_reads(candidate)
+                    ):
                         entry = candidate
+                        reads = self._recall_reads(candidate)
                         break
-            if entry is None:
+            # A keyword is resolved against every stored read of the source,
+            # not only the newest body, then narrowed to the section anchor.
+            if chosen is None and query:
+                for candidate in reads:
+                    if self._read_match(candidate, query):
+                        chosen = candidate
+                        break
+            if chosen is None and anchor:
+                for candidate in reads:
+                    if anchor.casefold() in str(candidate.get("anchor") or "").casefold():
+                        chosen = candidate
+                        break
+            if chosen is None and reads:
+                chosen = reads[-1]
+            if chosen is None or entry is None:
                 return {
                     "ok": False,
                     "error": "source_not_found",
+                    "skipped": list(self._skipped_reads[-5:]),
                     "available": [
-                        {"source_id": item["source_id"], "url": item["url"]}
+                        {
+                            "source_id": item["source_id"],
+                            "url": item["url"],
+                            "reads": [read["read_id"] for read in self._recall_reads(item)],
+                        }
                         for item in self._sources.values()
                     ][:20],
                 }
-            body = str(entry.get("content") or "")
-            for section in entry.get("sections") or []:
-                if anchor and anchor.casefold() in str(section.get("anchor") or "").casefold():
-                    body = str(section.get("content") or body)
-                    break
+            body = str(chosen.get("content") or "")
             needle = anchor or query
             if needle and body:
                 position = body.casefold().find(needle.casefold())
@@ -466,9 +567,19 @@ class AutonomousToolBudget:
                 "kind": "recall",
                 "method": "research_recall",
                 "source_id": entry["source_id"],
+                "read_id": chosen["read_id"],
                 "url": entry["url"],
                 "title": entry["title"],
                 "content": body[:max_chars],
+                "reads": [
+                    {
+                        "read_id": read["read_id"],
+                        "anchor": read.get("anchor") or "",
+                        "mode": read.get("mode") or "auto",
+                        "chars": read.get("chars") or 0,
+                    }
+                    for read in reads
+                ],
                 "cached": True,
             }
 
@@ -479,6 +590,7 @@ class AutonomousToolBudget:
                 "max_tool_calls": self._budget.max_tool_calls,
                 "searches": self._searches,
                 "reads": self._reads,
+                "unusable_reads": len(self._skipped_reads),
                 "max_searches": self._budget.max_searches,
                 "max_reads": self._budget.max_reads,
                 "remaining_seconds": max(0, int(self._deadline - self._clock())),
@@ -579,12 +691,13 @@ class AutonomousToolBudget:
             if identity and result.get("ok") is True:
                 from src.web.research.read_adequacy import classify_reader_result
 
-                self._assign_source(result, arguments)
                 kind = str(result.get("kind") or "web_page")
-                cacheable = kind != "web_page" or classify_reader_result(
-                    result
-                ).adequate
-                if cacheable:
+                body = str(result.get("content") or result.get("readme") or "")
+                usable = bool(body) and (
+                    kind != "web_page" or classify_reader_result(result).adequate
+                )
+                self._record_read(result, arguments, usable=usable)
+                if usable:
                     with self._lock:
                         self._read_cache[identity] = (dict(result), requested_chars)
         return result

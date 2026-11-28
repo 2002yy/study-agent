@@ -3,6 +3,7 @@
 from __future__ import annotations
 from collections.abc import Callable, Mapping
 
+import inspect
 import re
 import time
 from typing import Any, Protocol, Sequence
@@ -83,6 +84,29 @@ class _SearchGateway(Protocol):
     """The part of a research gateway this module calls directly."""
 
     def search(self, query: str, *, max_items: int) -> list[dict[str, Any]]: ...
+
+
+def _accepts_keyword(function: Any, name: str) -> bool:
+    """Whether a callable accepts one optional keyword.
+
+    Legacy gateways and scripted test doubles keep their old signatures; only
+    the ones that actually declare the parameter receive a deadline/timeout.
+    """
+
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+def _remaining_call_timeout(deadline: float, cap: float = 120.0) -> float:
+    """A bounded timeout for one model call inside the Deep window."""
+
+    return max(1.0, min(cap, deadline - time.monotonic()))
 
 
 def _gateway_search(
@@ -1703,10 +1727,10 @@ class WebLookupService:
         notes: list[dict[str, Any]],
         remaining: list[str],
         revise_context: dict[str, Any],
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Call revise with the bounded context when the planner accepts it."""
-
-        import inspect
 
         parameters: dict[str, Any]
         try:
@@ -1717,9 +1741,12 @@ class WebLookupService:
             parameter.kind is inspect.Parameter.VAR_KEYWORD
             for parameter in parameters.values()
         )
+        kwargs: dict[str, Any] = {}
         if accepts_context:
-            return revise(memo, notes, remaining, context=revise_context) or {}
-        return revise(memo, notes, remaining) or {}
+            kwargs["context"] = revise_context
+        if timeout is not None and _accepts_keyword(revise, "timeout"):
+            kwargs["timeout"] = timeout
+        return revise(memo, notes, remaining, **kwargs) or {}
 
     def _deep_consume_steering(
         self, context: dict[str, Any], deep: dict[str, Any], round_index: int, run_id: str
@@ -2086,16 +2113,27 @@ class WebLookupService:
         return tasks
 
     def _deep_planner_plan_with_opening(
-        self, query: str, context: dict[str, Any]
+        self,
+        query: str,
+        context: dict[str, Any],
+        *,
+        timeout: float | None = None,
     ) -> tuple[list[dict[str, Any]] | None, str]:
         """The plan and the planner's optional general opening (one call)."""
 
         opening_planner = getattr(self.planner, "plan_with_opening", None)
         plan_callable = getattr(self.planner, "plan", None)
         if callable(opening_planner):
-            result, opening = opening_planner(query, context)
+            if timeout is not None and _accepts_keyword(opening_planner, "timeout"):
+                result, opening = opening_planner(query, context, timeout=timeout)
+            else:
+                result, opening = opening_planner(query, context)
         elif callable(plan_callable):
-            result, opening = plan_callable(query, context), ""
+            if timeout is not None and _accepts_keyword(plan_callable, "timeout"):
+                result = plan_callable(query, context, timeout=timeout)
+            else:
+                result = plan_callable(query, context)
+            opening = ""
         else:
             return None, ""
         return self._deep_plan_tasks(result), str(opening or "")
@@ -2183,6 +2221,10 @@ class WebLookupService:
         deep_started = budget_clock
         deep_hard_seconds = _env_int(
             "WEB_RESEARCH_DEEP_HARD_SECONDS", 1800, minimum=60, maximum=3600
+        )
+        deep_deadline = deep_started + deep_hard_seconds
+        read_timeout_seconds = _env_int(
+            "WEB_RESEARCH_DEEP_READ_TIMEOUT_SECONDS", 60, minimum=5, maximum=600
         )
         plan = [dict(task) for task in deep.get("plan", []) if isinstance(task, dict)]
         notes = [dict(n) for n in deep.get("notes", []) if isinstance(n, dict)]
@@ -2290,7 +2332,11 @@ class WebLookupService:
                     if incremental_remaining(deep, "model_calls") == 0:
                         raise ValueError("Initial planning budget is exhausted")
                     consume_incremental_budget(deep, "model_calls")
-                planned, opening = self._deep_planner_plan_with_opening(run.query, context)
+                planned, opening = self._deep_planner_plan_with_opening(
+                    run.query,
+                    context,
+                    timeout=_remaining_call_timeout(deep_deadline),
+                )
                 plan = planned or self._deep_default_plan(run.query, context)
                 deep["plan"] = plan
             self._deep_publish_opening(context, run_id, opening)
@@ -2299,12 +2345,18 @@ class WebLookupService:
 
             search_method = getattr(self.gateway, "search", None)
             read_method = getattr(self.gateway, "read", None)
+            search_accepts_deadline = callable(search_method) and _accepts_keyword(
+                search_method, "deadline"
+            )
+            read_accepts_timeout = callable(read_method) and _accepts_keyword(
+                read_method, "timeout"
+            )
 
             while round_index < max_rounds or (
                 isinstance(deep.get("incremental_budget"), dict) and round_index < 12
                 and any(isinstance(entry, dict) and entry.get("incorporated_in_round") is None for entry in deep.get("steering", []))
             ):
-                if time.monotonic() - deep_started >= deep_hard_seconds:
+                if time.monotonic() >= deep_deadline:
                     reason = "deadline"
                     self._deep_log(
                         deep, "budget", "Deep 研究达到 1800 秒硬上限，保留已完成的研究。"
@@ -2407,9 +2459,14 @@ class WebLookupService:
                             for entry in deep.get("steering", []):
                                 if str(entry.get("id") or entry.get("received_at")) in task.get("steering_ids", []):
                                     entry["executed_in_round"] = round_index
-                            results = search_method(
-                                candidate_query, max_items=run.max_items
-                            )
+                            search_kwargs: dict[str, Any] = {
+                                "max_items": run.max_items
+                            }
+                            if search_accepts_deadline:
+                                # The provider pool must stop inside the global
+                                # research window, not only between rounds.
+                                search_kwargs["deadline"] = deep_deadline
+                            results = search_method(candidate_query, **search_kwargs)
                         except Exception as exc:
                             warnings.append(
                                 f"deep search failed ({candidate_query}): {exc}"
@@ -2514,7 +2571,20 @@ class WebLookupService:
                             )
                             try:
                                 consume_incremental_budget(deep, "reads")
-                                raw_result = read_method(url, max_chars=source_limit)
+                                read_kwargs: dict[str, Any] = {
+                                    "max_chars": source_limit
+                                }
+                                if read_accepts_timeout:
+                                    # A single read must not outlive the global
+                                    # Deep window; the per-read cap keeps one
+                                    # hung fetch from spending the whole run.
+                                    remaining_hard = deep_deadline - time.monotonic()
+                                    if remaining_hard <= 0:
+                                        break
+                                    read_kwargs["timeout"] = min(
+                                        float(read_timeout_seconds), remaining_hard
+                                    )
+                                raw_result = read_method(url, **read_kwargs)
                                 read_result, _ = _bounded_read_result(
                                     dict(raw_result or {}), max_chars=source_limit
                                 )
@@ -2619,6 +2689,7 @@ class WebLookupService:
                             if isinstance(task, dict) and task.get("status") == "pending"
                         ],
                         self._deep_revise_context(deep, context, round_index),
+                        timeout=_remaining_call_timeout(deep_deadline),
                     )
                     analysis = validate_interim_analysis(verdict.get("interim_analysis"), analysis_sources(notes))
                     if analysis is not None:

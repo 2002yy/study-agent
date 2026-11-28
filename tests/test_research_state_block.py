@@ -207,3 +207,37 @@ def test_state_block_is_injected_before_the_next_model_call(monkeypatch):
     last = requests[1]["messages"][-1]
     assert last["role"] == "user"
     assert "[research_state]" in last["content"]
+
+
+def test_several_reads_of_one_source_stay_separate_in_the_state_block():
+    evidence = [
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://docs.example/page#install"},
+            "result": {
+                "ok": True,
+                "url": "https://docs.example/page#install",
+                "source_id": "S01",
+                "read_id": "R01",
+                "content": "first section",
+            },
+        },
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://docs.example/page#upgrade"},
+            "result": {
+                "ok": True,
+                "url": "https://docs.example/page#upgrade",
+                "source_id": "S01",
+                "read_id": "R02",
+                "content": "second section",
+            },
+        },
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=4)
+
+    read_line = next(line for line in block.splitlines() if line.startswith("read_ok:"))
+    assert "S01 R01 docs.example" in read_line
+    assert "S01 R02 docs.example" in read_line
+    assert "seen_unread" not in block

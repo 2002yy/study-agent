@@ -613,3 +613,86 @@ def test_research_recall_survives_an_exhausted_read_quota():
 
     assert recalled["ok"] is True
     assert recalled["cached"] is True
+
+
+def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
+    contents = {
+        "https://docs.example/page#install": "install section: run the installer. " * 60,
+        "https://docs.example/page#upgrade": "upgrade section: migrate the database. " * 60,
+    }
+    executed: list[str] = []
+
+    def execute(_name, arguments):
+        url = str(arguments.get("url"))
+        executed.append(url)
+        return {
+            "ok": True,
+            "url": url,
+            "title": "Official docs",
+            "content": contents[url],
+        }
+
+    gate = AutonomousToolBudget(
+        execute,
+        AutonomousBudget(30, 10, 10, 30, 50, 600),
+        time.monotonic() + 300,
+        read_execute=lambda arguments, _remaining: execute("web_read", arguments),
+    )
+    install = gate("web_read", {"url": "https://docs.example/page#install"})
+    upgrade = gate("web_read", {"url": "https://docs.example/page#upgrade"})
+
+    assert install["source_id"] == upgrade["source_id"] == "S01"
+    assert install["read_id"] == "R01"
+    assert upgrade["read_id"] == "R02"
+    assert len(executed) == 2
+
+    # The newest body must not hide the earlier section.
+    by_query = gate("research_recall", {"source_id": "S01", "query": "installer"})
+    assert by_query["read_id"] == "R01"
+    assert "install section" in by_query["content"]
+
+    exact = gate("research_recall", {"read_id": "R02"})
+    assert exact["read_id"] == "R02"
+    assert "upgrade section" in exact["content"]
+
+    listed = gate("research_recall", {"source_id": "S01"})
+    assert [read["read_id"] for read in listed["reads"]] == ["R01", "R02"]
+    assert listed["read_id"] == "R02"
+
+
+def test_a_short_shell_is_not_a_source_and_cannot_be_recalled():
+    def execute(_name, arguments):
+        if arguments.get("mode") == "browse":
+            return {
+                "ok": True,
+                "url": arguments.get("url"),
+                "title": "App",
+                "content": "real rendered body " * 120,
+            }
+        return {
+            "ok": True,
+            "url": arguments.get("url"),
+            "content": "Please enable JavaScript",
+        }
+
+    gate = AutonomousToolBudget(
+        execute,
+        AutonomousBudget(30, 10, 10, 30, 50, 600),
+        time.monotonic() + 300,
+        read_execute=lambda arguments, _remaining: execute("web_read", arguments),
+    )
+    shell = gate("web_read", {"url": "https://example.org/app"})
+
+    assert shell["ok"] is True
+    assert shell["read_usable"] is False
+    assert "source_id" not in shell
+    missing = gate("research_recall", {"source_id": "S01"})
+    assert missing["ok"] is False
+    assert missing["available"] == []
+    assert missing["skipped"][0]["reason"] == "inadequate_content"
+    assert gate.snapshot()["unusable_reads"] == 1
+
+    adequate = gate("web_read", {"url": "https://example.org/app", "mode": "browse"})
+    assert adequate["source_id"] == "S01"
+    assert adequate["read_id"] == "R01"
+    assert gate.snapshot()["reads"] == 2

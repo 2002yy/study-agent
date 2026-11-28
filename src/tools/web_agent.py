@@ -64,7 +64,8 @@ def build_research_state(
     """
 
     searches: list[tuple[str, int]] = []
-    read_ok: dict[str, tuple[str, int, str]] = {}
+    read_ok: dict[str, tuple[str, int, str, str]] = {}
+    read_urls: set[str] = set()
     read_failed: dict[str, tuple[str, str]] = {}
     seen: dict[str, tuple[str, str]] = {}
     duplicates = 0
@@ -97,12 +98,18 @@ def build_research_state(
             key = _state_url_key(url)
             if result.get("ok") is True:
                 read_failed.pop(key, None)
+                read_urls.add(key)
+                read_id = str(result.get("read_id") or "")
+                # One source can hold several reads (a section, a video window,
+                # a comment page). Keying by read keeps them all visible; a
+                # plain URL read still collapses to a single entry.
                 read_ok.setdefault(
-                    key,
+                    read_id or key,
                     (
                         _state_domain(url),
                         len(str(result.get("content") or "")),
                         str(result.get("source_id") or ""),
+                        read_id,
                     ),
                 )
             else:
@@ -122,7 +129,7 @@ def build_research_state(
     unread = [
         (title, domain)
         for key, (title, domain) in seen.items()
-        if key not in read_ok
+        if key not in read_urls
     ]
     if not searches and not read_ok and not read_failed and not seen:
         return ""
@@ -138,8 +145,10 @@ def build_research_state(
         lines.append(
             "read_ok: "
             + ", ".join(
-                f"{source_id + ' ' if source_id else ''}{domain or 'unknown'} {chars} chars"
-                for domain, chars, source_id in read_ok.values()
+                f"{source_id + ' ' if source_id else ''}"
+                f"{read_id + ' ' if read_id else ''}"
+                f"{domain or 'unknown'} {chars} chars"
+                for domain, chars, source_id, read_id in read_ok.values()
             )
         )
     if read_failed:

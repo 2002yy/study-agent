@@ -8,6 +8,7 @@ SearXNG/DuckDuckGo/GitHub-aware boundary.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from src.web.github_reader import parse_github_url
@@ -31,14 +32,39 @@ class ResearchWebGateway:
     def __init__(self, gateway: GeneralWebGateway | None = None) -> None:
         self.gateway = gateway or GeneralWebGateway()
         self._warnings: list[dict[str, str]] = []
+        # Scripted/legacy gateways keep the old ``search_exact(query,
+        # max_results=...)`` signature; only a gateway that declares a deadline
+        # receives one, so a research window never breaks an existing double.
+        try:
+            parameters = dict(
+                inspect.signature(self.gateway.search_exact).parameters
+            )
+        except (TypeError, ValueError):
+            parameters = {}
+        self._search_accepts_deadline = "deadline" in parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
 
-    def search(self, query: str, *, max_items: int = 10) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_items: int = 10,
+        deadline: float | None = None,
+    ) -> list[dict[str, Any]]:
         """Compatibility list API used by callers that do not need evidence."""
 
-        return self.search_with_trace(query, max_items=max_items)[0]
+        return self.search_with_trace(
+            query, max_items=max_items, deadline=deadline
+        )[0]
 
     def search_with_trace(
-        self, query: str, *, max_items: int = 10
+        self,
+        query: str,
+        *,
+        max_items: int = 10,
+        deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Search once and return the results with the trace of *that* search.
 
@@ -55,7 +81,12 @@ class ResearchWebGateway:
             label = direct_target.path or direct_target.repository
             return [self._direct_github_result(query, label)], {}
 
-        result = self.gateway.search_exact(query, max_results=max_items)
+        if self._search_accepts_deadline:
+            result = self.gateway.search_exact(
+                query, max_results=max_items, deadline=deadline
+            )
+        else:
+            result = self.gateway.search_exact(query, max_results=max_items)
         trace = merge_trace(result)
         self._warnings = [
             {
