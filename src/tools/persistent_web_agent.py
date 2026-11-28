@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import threading
@@ -446,6 +447,7 @@ class AutonomousToolBudget:
         arguments: dict[str, Any],
         *,
         usable: bool,
+        read_id: str | None = None,
     ) -> None:
         """Record one concrete read request under its source.
 
@@ -455,6 +457,10 @@ class AutonomousToolBudget:
         body, so recalling a source never silently returns only the newest
         section. A short shell/JS/challenge body is an attempted read, not a
         source, and never enters the source table.
+
+        ``read_id`` is supplied only when rebuilding a persisted trace; the
+        original id must survive so a model's earlier note still points at the
+        same body.
         """
 
         url = str(result.get("url") or arguments.get("url") or "").strip()
@@ -507,8 +513,11 @@ class AutonomousToolBudget:
             )
             if str(entry.get("title") or "") in {"", url} and result.get("title"):
                 entry["title"] = str(result.get("title"))
-            self._read_counter += 1
-            read_id = f"R{self._read_counter:02d}"
+            if read_id:
+                read_id = str(read_id).strip().upper()
+            if not read_id or read_id in self._reads_by_id:
+                self._read_counter += 1
+                read_id = f"R{self._read_counter:02d}"
             self._reads_by_id[read_id] = {
                 "read_id": read_id,
                 "source_id": source_id,
@@ -522,14 +531,17 @@ class AutonomousToolBudget:
                 "chars": len(content),
                 "content": content[:30000],
             }
-            entry["reads"].append(read_id)
-            entry["reads"] = entry["reads"][-40:]
+            if read_id not in entry["reads"]:
+                entry["reads"].append(read_id)
+            entry["reads"] = entry["reads"][-60:]
             entry["latest_read_id"] = read_id
             # Kept for older readers/state blocks; recall uses per-read bodies.
             entry["content"] = content
             result["source_id"] = source_id
             result["read_id"] = read_id
             result["read_usable"] = True
+            if read_id.startswith("R") and read_id[1:].isdigit():
+                self._read_counter = max(self._read_counter, int(read_id[1:]))
 
     def _recall_reads(self, entry: dict[str, Any] | None) -> list[dict[str, Any]]:
         if entry is None:
@@ -573,23 +585,45 @@ class AutonomousToolBudget:
             if result.get("cached"):
                 continue
             identity = self._read_identity(arguments)
-            if identity in seen:
-                continue
-            seen.add(identity)
+            old_read_id = str(result.get("read_id") or "").strip().upper()
             body = str(result.get("content") or result.get("readme") or "")
+            try:
+                requested = int(arguments.get("max_chars", 8000) or 8000)
+            except (TypeError, ValueError):
+                requested = 8000
+            if old_read_id:
+                # A persisted read id is the identity. Two depths of the same
+                # document have different ids and must both survive.
+                dedupe: tuple[Any, ...] = ("read", old_read_id)
+            else:
+                # Legacy traces have no id. Keep the depth and a body digest so
+                # a 6k read and a 20k read of the same URL are not collapsed.
+                dedupe = (
+                    "legacy",
+                    identity,
+                    requested,
+                    hashlib.sha256(body.encode("utf-8", "ignore")).hexdigest()[:12],
+                )
+            if dedupe in seen:
+                continue
+            seen.add(dedupe)
             kind = str(result.get("kind") or "web_page")
             if not body or (
                 kind == "web_page" and not classify_reader_result(result).adequate
             ):
                 continue
             seeded = dict(result)
-            self._record_read(seeded, arguments, usable=True)
-            try:
-                requested = int(arguments.get("max_chars", 8000) or 8000)
-            except (TypeError, ValueError):
-                requested = 8000
+            self._record_read(
+                seeded,
+                arguments,
+                usable=True,
+                read_id=old_read_id or None,
+            )
             with self._lock:
-                self._read_cache[identity] = (seeded, requested)
+                previous = self._read_cache.get(identity)
+                # Keep the deepest cached body for this request identity.
+                if previous is None or requested >= previous[1]:
+                    self._read_cache[identity] = (seeded, requested)
             restored += 1
         with self._lock:
             for source_id in self._sources:
@@ -679,6 +713,49 @@ class AutonomousToolBudget:
                     f"{source_id} {title} ({','.join(read_ids) or 'no reads'})"
                 )
         return "stored_sources: " + "; ".join(rows) if rows else ""
+
+    def preview_read(self, result: dict[str, Any], read_id: str) -> None:
+        """Bound what the model sees; the stored read keeps the full body."""
+
+        content = str(result.get("content") or "")
+        limit = _env_int(
+            "WEB_TOOL_PREVIEW_CHARS", 6000, minimum=1000, maximum=12000
+        )
+        if len(content) <= limit:
+            return
+        result["content"] = content[:limit]
+        result["preview"] = True
+        result["full_chars"] = len(content)
+        result["recall_hint"] = (
+            f"Preview only. Use research_recall(read_id={read_id}) for the "
+            "full stored body."
+        )
+
+    def hydrate_calls(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Replace previews with stored full bodies for durable traces/answers."""
+
+        hydrated: list[dict[str, Any]] = []
+        with self._lock:
+            records = dict(self._reads_by_id)
+        for call in calls:
+            if not isinstance(call, dict) or call.get("name") != "web_read":
+                hydrated.append(call)
+                continue
+            result = call.get("result")
+            result = result if isinstance(result, dict) else {}
+            record = records.get(str(result.get("read_id") or ""))
+            if record is None:
+                hydrated.append(call)
+                continue
+            copy = dict(call)
+            copy["result"] = {
+                **result,
+                "content": str(record.get("content") or ""),
+            }
+            copy["result"].pop("preview", None)
+            copy["result"].pop("recall_hint", None)
+            hydrated.append(copy)
+        return hydrated
 
     def continuity_state(self) -> dict[str, Any]:
         """A small, body-free snapshot persisted with each round checkpoint."""
@@ -915,7 +992,12 @@ class AutonomousToolBudget:
                 self._record_read(result, arguments, usable=usable)
                 if usable:
                     with self._lock:
+                        # The cache keeps the full body; only the copy returned
+                        # to the model is shortened to a preview.
                         self._read_cache[identity] = (dict(result), requested_chars)
+                    read_id = str(result.get("read_id") or "")
+                    if read_id:
+                        self.preview_read(result, read_id)
         return result
 
     def usage_line(self) -> str:
@@ -1326,6 +1408,12 @@ class PersistentWebToolAgent(WebToolAgent):
         operation_id = ""
         trace_error = ""
         persistence_error = ""
+        prior_run_calls: list[dict[str, Any]] = []
+        if isinstance(resume_trace, dict) and owner_turn_id:
+            # A crashed attempt has no committed turn snapshot, but its run
+            # checkpoints do. The newest run for this turn is the freshest
+            # source of inherited bodies; merge it after the turn snapshot.
+            prior_run_calls = self._latest_run_calls(owner_turn_id)
         if service is not None:
             try:
                 kwargs: dict[str, Any] = {
@@ -1359,6 +1447,7 @@ class PersistentWebToolAgent(WebToolAgent):
         )
         resume_calls: list[dict[str, Any]] = []
         resume_stop = ""
+        same_question = True
         if isinstance(resume_trace, dict):
             from src.application.research_continuity import merge_calls
 
@@ -1368,12 +1457,20 @@ class PersistentWebToolAgent(WebToolAgent):
                 raw_resume if isinstance(raw_resume, list) else [],
                 raw_calls if isinstance(raw_calls, list) else [],
             )
+            resume_calls = merge_calls(resume_calls, prior_run_calls)
             resume_stop = str(resume_trace.get("stop_reason") or "")
+            resume_query = str(resume_trace.get("query") or "")
+            if resume_query:
+                same_question = (
+                    normalize_web_query(resume_query).canonical_query
+                    == normalize_web_query(query).canonical_query
+                )
             from copy import deepcopy
 
             resume_calls = [deepcopy(call) for call in resume_calls]
             for call in resume_calls:
                 call["resumed"] = True
+                call["cross_task"] = not same_question
                 if isinstance(call.get("result"), dict):
                     call["result"]["resumed"] = True
             try:
@@ -1397,16 +1494,37 @@ class PersistentWebToolAgent(WebToolAgent):
         )
         continuation = ""
         if resume_calls:
+            platform_keys = sorted(
+                {
+                    str((call.get("arguments") or {}).get("site_key") or "").strip()
+                    for call in resume_calls
+                    if isinstance(call.get("arguments"), dict)
+                }
+                - {""}
+            )
             parts = [
                 "[Continue the interrupted research task]",
                 f"Previous attempt stopped: {resume_stop or 'interrupted'}.",
                 gate.task_state_line(),
                 gate.source_state_line(),
+                (
+                    "The stored reads are leads from the same task; do not cite "
+                    "them as this attempt's new evidence unless they still answer "
+                    "the question."
+                    if not same_question
+                    else "Stored reads belong to this task; reopen them by read_id."
+                ),
+                (
+                    "Previous platform scope: " + ", ".join(platform_keys)
+                    if platform_keys
+                    else ""
+                ),
                 "Do not repeat stored reads. Use research_recall with a read_id "
                 "to reopen a body, keep research_tasks current, and continue "
                 "from the unresolved gaps instead of restarting the search.",
             ]
             continuation = "\n".join(part for part in parts if part) + "\n\n"
+        checkpoint_resume = resume_calls if same_question else []
         messages = [
             {"role": "system", "content": system_prompt},
             {
@@ -1448,19 +1566,23 @@ class PersistentWebToolAgent(WebToolAgent):
         def persist_round(rows: list[dict[str, Any]]) -> None:
             if run is None:
                 return
+            from src.application.research_continuity import merge_calls
+
+            checkpoint_calls = merge_calls(checkpoint_resume, rows)
+            checkpoint_calls = gate.hydrate_calls(checkpoint_calls)
             admitted, _rejected = admit_tool_evidence(
-                rows, user_urls=user_urls, require_discovery=False
+                checkpoint_calls, user_urls=user_urls, require_discovery=False
             )
             preview = WebToolTrace(
                 query=user_input,
-                calls=tuple(rows),
+                calls=tuple(checkpoint_calls),
                 run_id=run.id,
                 evidence_calls=tuple(admitted),
                 require_discovery=False,
             )
             checkpoint_error = self._record_trace(
                 run.id,
-                calls=rows,
+                calls=checkpoint_calls,
                 source_block=preview.context_block(),
                 operation_id=operation_id,
                 final=False,
@@ -1533,7 +1655,8 @@ class PersistentWebToolAgent(WebToolAgent):
         }:
             record_stop = "sources_partially_read" if calls else "no_tool_calls"
 
-        all_calls = [*resume_calls, *calls]
+        hydrated_calls = gate.hydrate_calls(calls)
+        all_calls = gate.hydrate_calls([*checkpoint_resume, *calls])
         admitted, rejected = admit_tool_evidence(
             all_calls, user_urls=user_urls, require_discovery=False
         )
@@ -1563,7 +1686,7 @@ class PersistentWebToolAgent(WebToolAgent):
         error = trace_error or persistence_error or checkpoint_error
         return WebToolTrace(
             query=user_input,
-            calls=tuple(calls),
+            calls=tuple(hydrated_calls),
             run_id=(run.id if run is not None else ""),
             error=error,
             final_text=str(stop.get("final_text") or ""),
@@ -1974,6 +2097,33 @@ class PersistentWebToolAgent(WebToolAgent):
             # write and verify the answer it just researched.
             answer_deadline=answer_deadline + ANSWER_GENERATION_RESERVE_SECONDS,
         )
+
+    def _latest_run_calls(self, turn_id: str) -> list[dict[str, Any]]:
+        """Bodies from the newest research run owned by this turn.
+
+        Used when a resumed attempt crashed before it could commit a new turn
+        snapshot. The run's per-round checkpoint still holds the inherited and
+        newly read calls, so recovery does not depend on the chat row alone.
+        """
+
+        service = self.research_service
+        loader = getattr(service, "latest_owned_by_turn", None)
+        if not callable(loader):
+            return []
+        try:
+            latest = loader(turn_id)
+        except Exception:
+            return []
+        context = getattr(latest, "research_context", None)
+        if not isinstance(context, dict):
+            return []
+        trace = context.get("tool_trace")
+        if not isinstance(trace, dict):
+            return []
+        calls = trace.get("calls")
+        if not isinstance(calls, list):
+            return []
+        return [dict(call) for call in calls if isinstance(call, dict)]
 
     def _record_trace(
         self,
