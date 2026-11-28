@@ -11,6 +11,7 @@ configuration, timeouts, bounded retries and the pre-request spend cap.
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any
 
@@ -88,19 +89,58 @@ _REVISE_INSTRUCTION = (
 )
 
 
+def _accepts_timeout(function: Any) -> bool:
+    """Whether a completion accepts a per-call timeout keyword."""
+
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    return "timeout" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
 class ModelDeepPlanner:
     """Production ``planner`` for :class:`WebLookupService` Deep runs."""
 
     def __init__(self, *, completion: Any = None) -> None:
         self._completion = completion or _default_completion
 
+    def _complete(
+        self, instruction: str, payload: dict[str, Any], timeout: float | None
+    ) -> str:
+        """One planner request; a caller window is forwarded when supported.
+
+        The completion is resolved per call: tests and factory wiring replace
+        ``_completion`` after construction, so a cached signature could send an
+        unsupported ``timeout`` to a two-argument callable.
+        """
+
+        if timeout is not None and _accepts_timeout(self._completion):
+            return str(
+                self._completion(instruction, payload, timeout=timeout) or ""
+            )
+        return str(self._completion(instruction, payload) or "")
+
     # -- plan -------------------------------------------------------------
-    def plan(self, query: str, context: dict[str, Any] | None = None) -> list[str]:
-        questions, _ = self.plan_with_opening(query, context)
+    def plan(
+        self,
+        query: str,
+        context: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> list[str]:
+        questions, _ = self.plan_with_opening(query, context, timeout=timeout)
         return questions
 
     def plan_with_opening(
-        self, query: str, context: dict[str, Any] | None = None
+        self,
+        query: str,
+        context: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> tuple[list[str], str]:
         """The sub-questions plus an optional general opening.
 
@@ -116,7 +156,7 @@ class ModelDeepPlanner:
                 if isinstance(item, dict)
             ],
         }
-        raw = self._completion(_PLAN_INSTRUCTION, payload)
+        raw = self._complete(_PLAN_INSTRUCTION, payload, timeout)
         data = _json_object(raw)
         questions = data.get("sub_questions") if isinstance(data, dict) else None
         cleaned: list[str] = []
@@ -140,6 +180,7 @@ class ModelDeepPlanner:
         remaining: list[str],
         *,
         context: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         ctx = context or {}
         sources = analysis_sources(notes or [])
@@ -163,7 +204,7 @@ class ModelDeepPlanner:
                 for source in sources
             ],
         }
-        raw = self._completion(_REVISE_INSTRUCTION, payload)
+        raw = self._complete(_REVISE_INSTRUCTION, payload, timeout)
         data = _json_object(raw)
         if not isinstance(data, dict):
             # Fail safe: no new work is invented and the loop keeps its bounds.
@@ -265,7 +306,9 @@ def validate_steering_understandings(
     return cleaned
 
 
-def _default_completion(instruction: str, payload: dict[str, Any]) -> str:
+def _default_completion(
+    instruction: str, payload: dict[str, Any], *, timeout: float | None = None
+) -> str:
     from src.llm_client import chat
 
     return chat(
@@ -278,6 +321,7 @@ def _default_completion(instruction: str, payload: dict[str, Any]) -> str:
         max_tokens=700,
         response_format="json_object",
         task_name="deep_planner",
+        timeout=timeout,
     )
 
 

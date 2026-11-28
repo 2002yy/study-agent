@@ -693,3 +693,65 @@ def test_legacy_deep_entry_uses_the_widened_external_defaults():
     assert WebLookupService._DEEP_MAX_ROUNDS_DEFAULT == 12
     assert WebLookupService._DEEP_MAX_READS_DEFAULT == 60
     assert WebLookupService._DEEP_MAX_TOTAL_CHARS_DEFAULT == 240_000
+
+
+class WindowAwareGateway(ScriptedGateway):
+    """Records the Deep window forwarded into search/read calls."""
+
+    def __init__(self, search_map, fail_reads=None):
+        super().__init__(search_map, fail_reads)
+        self.search_deadlines: list[float | None] = []
+        self.read_timeouts: list[float | None] = []
+
+    def search(self, query, *, max_items=10, deadline=None):
+        self.search_deadlines.append(deadline)
+        return super().search(query, max_items=max_items)
+
+    def read(self, url, *, max_chars=6000, timeout=None):
+        self.read_timeouts.append(timeout)
+        return super().read(url, max_chars=max_chars)
+
+
+def test_deep_forwards_its_hard_window_to_search_and_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("WEB_RESEARCH_DEEP_HARD_SECONDS", "120")
+    monkeypatch.setenv("WEB_RESEARCH_DEEP_READ_TIMEOUT_SECONDS", "20")
+    gateway = WindowAwareGateway(
+        {"alpha": [_result("https://example.org/alpha", "alpha")]}
+    )
+    service = _service(tmp_path, gateway, ScriptedPlanner(["alpha"]))
+    run = service.create("compare alpha", research_mode="deep")
+
+    completed = service.execute(run.id)
+
+    assert completed.status == "completed"
+    assert gateway.search_deadlines and all(
+        deadline is not None for deadline in gateway.search_deadlines
+    )
+    assert gateway.read_timeouts and all(
+        timeout is not None and 0 < timeout <= 20 for timeout in gateway.read_timeouts
+    )
+
+
+def test_deep_forwards_the_window_to_planning_and_revision(tmp_path):
+    seen: dict[str, float | None] = {}
+
+    class WindowPlanner(ScriptedPlanner):
+        def plan(self, query, context, *, timeout=None):
+            seen["plan"] = timeout
+            return list(self.initial)
+
+        def revise(self, memo, notes, remaining, *, timeout=None):
+            seen["revise"] = timeout
+            return {"done": True, "additional": []}
+
+    gateway = ScriptedGateway(
+        {"alpha": [_result("https://example.org/alpha", "alpha")]}
+    )
+    service = _service(tmp_path, gateway, WindowPlanner(["alpha"]))
+    run = service.create("compare alpha", research_mode="deep")
+
+    completed = service.execute(run.id)
+
+    assert completed.status == "completed"
+    assert seen["plan"] is not None and 0 < seen["plan"] <= 120
+    assert seen["revise"] is not None and 0 < seen["revise"] <= 120
