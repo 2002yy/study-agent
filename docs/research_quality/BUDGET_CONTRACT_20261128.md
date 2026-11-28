@@ -68,6 +68,14 @@ deadline，不要求旧记录升级；新 envelope 默认 `deep-v2`。可用
 `WebLookupService._execute_deep`，同样使用 12 轮 / 60 reads / 240k chars /
 1800 秒硬上限；两个入口的外部资源条件一致，内部步骤不同。
 
+- 实际请求窗口：`_execute_deep` 把绝对截止传给搜索；阅读使用
+  `min(剩余, WEB_RESEARCH_DEEP_READ_TIMEOUT_SECONDS=60)`（5–600 可配）；
+  规划/修订模型调用使用 `min(120s, 剩余)`。单次搜索、读取或模型请求
+  不会越过 1800 秒硬窗口。
+- 同任务续跑：同一对话的 `continuation_of_turn_id` 或 `继续/再查查` 复用上一
+  trace 的 `S##/R##` 与任务账本；续跑使用新的尝试计数，不重置原 run 记录。
+  恢复的读取仍可作为本轮答案证据，但不计入“本轮新增读取数”。
+
 ### 2.5 通用 web tool fallback
 
 `_web_tool_total_budget()` 仍为 120s、`WEB_TOOL_MAX_ROUNDS` 3 轮。它是
