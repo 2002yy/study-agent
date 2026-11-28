@@ -4,7 +4,21 @@
 >
 > **产品目标**：体验接近 ChatGPT 的通用聊天与研究 Agent，覆盖自然聊天、自主研究、持续交互、智能 UI、多模态和工具执行；教学是专业场景。**部署仍限可信环境的单用户**；多用户身份/数据/费用隔离未实现。
 
-## 0. Current Handoff（2026-11-24，冷启动）
+## 0. Current Handoff（2026-11-29，冷启动）
+
+### 2026-11-29 研究连续性：读取记录、任务账本与同任务续跑
+
+- 已合入 `main@f3edcb57`（PR #721，CI run `46174716184` 五项全绿；backend **7037 passed / 17 skipped**）。同批前置：`ef952f37`（PR #719，读取记录与 Deep 窗口）、`533527b2`（PR #720，源码对照）。
+- **来源/读取分离**：一个来源 `S01` 持有多次读取 `R01/R02…`；章节、视频段、OCR、评论页各有独立正文与身份。`research_recall` 支持 `read_id`，关键词检索遍历该来源的全部读取，不再只看最近一次正文。`research_state` 显示 `S01 R01 domain N chars`。
+- **无效正文不入来源表**：`web_page` 只有 adequate 正文才创建来源/读取记录；短壳/JS/反爬页 `read_usable=false`，不缓存、不可 recall，可 `mode="browse"` 重试。`snapshot()["unusable_reads"]` 与 recall 的 `skipped` 记录保留尝试事实。
+- **Deep 全局窗口下传**：`_execute_deep` 的搜索拿到绝对截止，阅读拿到 `min(剩余, WEB_RESEARCH_DEEP_READ_TIMEOUT_SECONDS=60)`，规划/修订模型调用拿到 `min(120s, 剩余)`；单次请求不再越过 1800 秒硬窗口。
+- **任务账本**：本地工具 `research_tasks`，模型整表替换，状态 `pending/in_progress/completed/cancelled`，最多 12 条；只作进度提示，不耗搜索/阅读额度、不作发布门禁、不进入证据。每轮写入 `research_context["continuity"]` 与 turn 的 `rag_snapshot.web_tools.research_tasks`。
+- **同任务续跑**：`continuation_of_turn_id` 或同一对话内的 `继续/再查查` 会复用上一 turn 的 trace；自主路径从旧 trace 重建 `S##/R##` 与读取缓存，新读取接续编号；旧读取仍作为本轮答案证据，但不计入“本轮新增读取数”。显式 Deep 续跑直接 `execute(prior_run_id)`，复用 plan/notes/memo/rounds。
+- 连续两次续跑不会丢第一层来源：恢复的读取以 `resume_calls` 随 trace 传递，并按 read id 去重。
+- 验证：#721 本地影响集 **200 passed**；Ruff 干净；mypy baseline **112/125**；CI backend **7037 passed / 17 skipped**。无付费调用，账本未变化。
+- 已知限制：来源与任务只在同一对话内恢复；跨会话（不同 thread）仍未开放。恢复只重建“有效读取”，不重新判定旧读取的证据资格；旧读取仍受本轮发布门禁的引用检查。Deep 续跑要求 prior run 仍可执行，completed+found 会回退为新 run。
+- 源码对照：`docs/research_quality/AGENT_TASK_CONTINUITY_SOURCE_STUDY_20261129.md`（Codex `065e18b0` / OpenCode `eeeeaa0d` / DSH `4b399c39`）。
+- `priority=P0/P1`、`loop=static`、`owner=research/continuity`、`dynamic_evidence=none`、`budget_authorization=unchanged`、`decision=continuity_and_task_ledger_merged`。
 
 ### 2026-11-28 已读来源按编号取回，实际 Deep 入口对齐
 
