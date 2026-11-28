@@ -1506,9 +1506,9 @@ class WebLookupService:
     # G18 deep research: multi-round iterative pipeline (decisions 1-16)
     # ------------------------------------------------------------------
 
-    _DEEP_MAX_ROUNDS_DEFAULT = 4
-    _DEEP_MAX_READS_DEFAULT = 16
-    _DEEP_MAX_TOTAL_CHARS_DEFAULT = 100_000
+    _DEEP_MAX_ROUNDS_DEFAULT = 12
+    _DEEP_MAX_READS_DEFAULT = 60
+    _DEEP_MAX_TOTAL_CHARS_DEFAULT = 240_000
     _DEEP_TASKS_PER_ROUND = 2
     _DEEP_PLAN_CAP = 12
     _DEEP_MEMO_CHARS = 8_000
@@ -2161,13 +2161,13 @@ class WebLookupService:
             "WEB_RESEARCH_MAX_DEEP_ROUNDS",
             self._DEEP_MAX_ROUNDS_DEFAULT,
             minimum=1,
-            maximum=5,
+            maximum=12,
         )
         deep_reads = _env_int(
             "WEB_RESEARCH_DEEP_MAX_READS",
             self._DEEP_MAX_READS_DEFAULT,
             minimum=1,
-            maximum=40,
+            maximum=80,
         )
         deep_total_chars = _env_int(
             "WEB_RESEARCH_DEEP_MAX_TOTAL_CHARS",
@@ -2180,6 +2180,10 @@ class WebLookupService:
         deep["original_query"] = run.query
         context["deep"] = deep
         budget_clock = time.monotonic()
+        deep_started = budget_clock
+        deep_hard_seconds = _env_int(
+            "WEB_RESEARCH_DEEP_HARD_SECONDS", 1800, minimum=60, maximum=3600
+        )
         plan = [dict(task) for task in deep.get("plan", []) if isinstance(task, dict)]
         notes = [dict(n) for n in deep.get("notes", []) if isinstance(n, dict)]
         memo = str(deep.get("memo") or "")
@@ -2297,20 +2301,44 @@ class WebLookupService:
             read_method = getattr(self.gateway, "read", None)
 
             while round_index < max_rounds or (
-                isinstance(deep.get("incremental_budget"), dict) and round_index < 5
+                isinstance(deep.get("incremental_budget"), dict) and round_index < 12
                 and any(isinstance(entry, dict) and entry.get("incorporated_in_round") is None for entry in deep.get("steering", []))
             ):
+                if time.monotonic() - deep_started >= deep_hard_seconds:
+                    reason = "deadline"
+                    self._deep_log(
+                        deep, "budget", "Deep 研究达到 1800 秒硬上限，保留已完成的研究。"
+                    )
+                    break
                 ensure_active()
                 steered_this_round = self._deep_consume_steering(
                     context, deep, round_index + 1, run_id
                 )
                 ledger = deep.get("incremental_budget")
                 if isinstance(ledger, dict):
-                    deep_reads = min(40, int(total_authorized(ledger, "reads")))
+                    deep_reads = min(
+                        self._DEEP_MAX_READS_DEFAULT,
+                        int(total_authorized(ledger, "reads")),
+                    )
                     deep_total_chars = min(400_000, deep_reads * budget.max_chars_per_source)
                     # Extensions buy only the next task batches, within the
-                    # existing global five-round ceiling. No round is reset.
-                    max_rounds = min(5, max(max_rounds, round_index + (sum(task.get("status") == "pending" for task in plan) + self._DEEP_TASKS_PER_ROUND - 1) // self._DEEP_TASKS_PER_ROUND))
+                    # existing global round ceiling. No round is reset.
+                    max_rounds = min(
+                        self._DEEP_MAX_ROUNDS_DEFAULT,
+                        max(
+                            max_rounds,
+                            round_index
+                            + (
+                                sum(
+                                    task.get("status") == "pending"
+                                    for task in plan
+                                )
+                                + self._DEEP_TASKS_PER_ROUND
+                                - 1
+                            )
+                            // self._DEEP_TASKS_PER_ROUND,
+                        ),
+                    )
                     if incremental_remaining(deep, "wall_seconds") == 0:
                         self._deep_log(deep, "budget", "本轮时间预算不足，新增要求尚未执行；可排队到下一轮。")
                         break

@@ -686,3 +686,10 @@ def test_planning_stage_recorded_in_stage_history(tmp_path):
     kinds = [step["kind"] for step in steps]
     assert "planning" in kinds
     assert "round" in kinds
+
+def test_legacy_deep_entry_uses_the_widened_external_defaults():
+    from src.application.web_lookup_service import WebLookupService
+
+    assert WebLookupService._DEEP_MAX_ROUNDS_DEFAULT == 12
+    assert WebLookupService._DEEP_MAX_READS_DEFAULT == 60
+    assert WebLookupService._DEEP_MAX_TOTAL_CHARS_DEFAULT == 240_000

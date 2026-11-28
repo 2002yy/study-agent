@@ -416,3 +416,15 @@ def test_duckduckgo_challenge_is_structured_as_provider_failure(monkeypatch):
 
     assert results == []
     assert error == "duckduckgo_html:challenge"
+
+def test_cached_read_does_not_inflate_read_count():
+    from src.tools.web_agent import WebToolTrace
+
+    calls = (
+        {"name": "web_read", "arguments": {"url": "https://a.example"},
+         "result": {"ok": True, "url": "https://a.example", "content": "body"}},
+        {"name": "web_read", "arguments": {"url": "https://a.example"},
+         "result": {"ok": True, "url": "https://a.example", "content": "body", "cached": True}},
+    )
+    trace = WebToolTrace(calls=calls, evidence_calls=calls, require_discovery=False)
+    assert trace.to_dict()["read_count"] == 1

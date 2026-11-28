@@ -418,7 +418,7 @@ def test_duplicate_successful_read_reuses_the_existing_body():
 
     def execute(_name, arguments):
         executed.append(str(arguments.get("url")))
-        return {"ok": True, "url": arguments.get("url"), "content": "body"}
+        return {"ok": True, "url": arguments.get("url"), "content": "body " * 300}
 
     budget = _budget_for(execute)
     first = budget("web_read", {"url": "https://example.org/a/"})
@@ -427,7 +427,7 @@ def test_duplicate_successful_read_reuses_the_existing_body():
     assert first["ok"] is True
     assert second["ok"] is True
     assert second["cached"] is True and second["duplicate"] is True
-    assert second["content"] == "body"
+    assert second["content"] == "body " * 300
     assert executed == ["https://example.org/a/"]
     assert budget.snapshot()["reads"] == 1
 
@@ -473,7 +473,7 @@ def test_a_section_anchor_is_a_different_read_identity():
 
     def execute(_name, arguments):
         executed.append(str(arguments.get("url")))
-        return {"ok": True, "url": arguments.get("url"), "content": "section body"}
+        return {"ok": True, "url": arguments.get("url"), "content": "section body " * 100}
 
     budget = _budget_for(execute)
     budget("web_read", {"url": "https://docs.example/page#install"})
@@ -489,7 +489,7 @@ def test_video_window_ocr_and_comment_page_are_different_reads():
 
     def execute(_name, arguments):
         executed.append(dict(arguments))
-        return {"ok": True, "url": arguments.get("url"), "content": "body"}
+        return {"ok": True, "url": arguments.get("url"), "content": "body " * 300}
 
     budget = _budget_for(execute)
     url = "https://video.example/watch?v=1"
@@ -508,7 +508,7 @@ def test_a_deeper_max_chars_is_allowed_and_a_shallower_one_is_cached():
 
     def execute(_name, arguments):
         executed.append(int(arguments.get("max_chars") or 8000))
-        return {"ok": True, "url": arguments.get("url"), "content": "body"}
+        return {"ok": True, "url": arguments.get("url"), "content": "body " * 300}
 
     budget = _budget_for(execute)
     url = "https://example.org/article"
@@ -520,3 +520,96 @@ def test_a_deeper_max_chars_is_allowed_and_a_shallower_one_is_cached():
     assert deeper.get("cached") is None
     assert shallower["cached"] is True
     assert executed == [4000, 8000]
+
+def test_a_cached_read_survives_an_exhausted_network_read_quota():
+    executed: list[str] = []
+
+    def execute(_name, arguments):
+        executed.append(str(arguments.get("url")))
+        return {"ok": True, "url": arguments.get("url"), "content": "body " * 300}
+
+    budget = AutonomousToolBudget(
+        execute,
+        AutonomousBudget(30, 10, 1, 30, 50, 600),
+        time.monotonic() + 300,
+        read_execute=lambda arguments, _remaining: execute("web_read", arguments),
+    )
+    url = "https://example.org/a"
+    first = budget("web_read", {"url": url})
+    cached = budget("web_read", {"url": url})
+    blocked = budget("web_read", {"url": "https://example.org/b"})
+
+    assert first.get("cached") is None
+    assert cached["cached"] is True
+    assert blocked["reason"] == "read_quota"
+    assert executed == [url]
+
+
+def test_a_short_shell_read_is_not_cached_as_a_body():
+    executed: list[str] = []
+
+    def execute(_name, arguments):
+        executed.append(str(arguments.get("url")))
+        return {"ok": True, "url": arguments.get("url"), "content": "Please enable JavaScript"}
+
+    budget = _budget_for(execute)
+    url = "https://example.org/app"
+    budget("web_read", {"url": url})
+    budget("web_read", {"url": url})
+
+    assert len(executed) == 2
+
+def test_a_read_gets_a_stable_source_id_and_can_be_recalled_without_a_read():
+    executed: list[str] = []
+
+    def execute(_name, arguments):
+        executed.append(str(arguments.get("url")))
+        return {
+            "ok": True,
+            "url": arguments.get("url"),
+            "title": "Official docs",
+            "content": "release notes body " * 80,
+        }
+
+    budget = AutonomousBudget(30, 10, 1, 30, 50, 600)
+    gate = AutonomousToolBudget(
+        execute,
+        budget,
+        time.monotonic() + 300,
+        read_execute=lambda arguments, _remaining: execute("web_read", arguments),
+    )
+    read = gate("web_read", {"url": "https://docs.example/release"})
+    recalled = gate("research_recall", {"source_id": read["source_id"]})
+    by_url = gate("research_recall", {"url": "https://docs.example/release"})
+    by_query = gate("research_recall", {"query": "release notes"})
+
+    assert read["source_id"] == "S01"
+    assert recalled["cached"] is True
+    assert "release notes body" in recalled["content"]
+    assert by_url["source_id"] == "S01"
+    assert by_query["source_id"] == "S01"
+    assert executed == ["https://docs.example/release"]
+    assert gate.snapshot()["reads"] == 1
+
+
+def test_research_recall_survives_an_exhausted_read_quota():
+    def execute(_name, arguments):
+        return {
+            "ok": True,
+            "url": arguments.get("url"),
+            "title": "T",
+            "content": "body " * 300,
+        }
+
+    gate = AutonomousToolBudget(
+        execute,
+        AutonomousBudget(30, 10, 1, 30, 50, 600),
+        time.monotonic() + 300,
+        read_execute=lambda arguments, _remaining: execute("web_read", arguments),
+    )
+    read = gate("web_read", {"url": "https://example.org/a"})
+    gate("web_read", {"url": "https://example.org/b"})
+    recalled = gate("research_recall", {"source_id": read["source_id"]})
+
+    assert recalled["ok"] is True
+    assert recalled["cached"] is True

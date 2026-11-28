@@ -15,6 +15,7 @@ const EXPECTED_CANONICAL_REASONS = [
   "claim_plan_unavailable",
   "active_runtime_unavailable",
   "user_cancelled",
+  "deadline",
   "providers_failed",
   "providers_returned_no_results",
   "direct_results_found",
