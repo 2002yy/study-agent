@@ -626,6 +626,9 @@ class WebToolTrace:
     #: Model-maintained todo list for a long research task. It is a progress
     #: hint, never a publication gate and never answer evidence.
     research_tasks: tuple[dict[str, Any], ...] = ()
+    #: Reads restored from an earlier attempt. Kept so a second resume still
+    #: sees them; never counted as evidence or as this attempt's reads.
+    resume_calls: tuple[dict[str, Any], ...] = ()
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
@@ -702,6 +705,7 @@ class WebToolTrace:
                 for call in evidence_calls
                 if call.get("name") == "web_read"
                 and not (call.get("result") or {}).get("cached")
+                and not (call.get("result") or {}).get("resumed")
             ),
             "used_sources": [
                 {
@@ -729,6 +733,9 @@ class WebToolTrace:
             "research_tasks": [
                 dict(task) for task in self.research_tasks if isinstance(task, dict)
             ],
+            "resume_calls": [
+                dict(call) for call in self.resume_calls if isinstance(call, dict)
+            ][:80],
             "recovery": recovery_summary(list(self.calls)),
             "semantics": next((dict(call["result"]) for call in reversed(self.calls)
                                if call.get("name") == "research_semantics"), None),

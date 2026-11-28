@@ -485,7 +485,13 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
         )
         captured["recalled"] = recalled
         captured["later"] = later
-        return []
+        return [
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/guide#upgrade"},
+                "result": later,
+            }
+        ]
 
     agent = PersistentWebToolAgent(
         gateway=LongReadGateway(),  # type: ignore[arg-type]
@@ -514,6 +520,38 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     assert captured["later"]["read_id"] == "R02"
     assert captured["record"]["continuity"]["sources"][0]["source_id"] == "S01"
     assert trace.to_dict()["research_tasks"][0]["status"] == "in_progress"
+    assert trace.to_dict()["resume_calls"][0]["result"]["read_id"] == "R01"
+    # The earlier read still supports the answer, but it is not counted as a
+    # new read of this attempt.
+    assert trace.used is True
+    assert trace.to_dict()["read_count"] == 1
+    assert any(
+        item["url"] == "https://docs.example/guide#install"
+        for item in trace.to_dict()["used_sources"]
+    )
+
+    def second_loop(_messages, *, execute_tool, **_kwargs):
+        captured["second_recalled"] = execute_tool(
+            "research_recall", {"read_id": "R01"}
+        )
+        return []
+
+    second_agent = PersistentWebToolAgent(
+        gateway=LongReadGateway(),  # type: ignore[arg-type]
+        run_loop=second_loop,
+        research_service=FakeResearchService(),  # type: ignore[arg-type]
+    )
+    second_agent.resolve(
+        "Research durable runs",
+        research_intent=True,
+        resume_trace={
+            "calls": list(trace.to_dict()["calls"]),
+            "resume_calls": list(trace.to_dict()["resume_calls"]),
+            "research_tasks": list(trace.to_dict()["research_tasks"]),
+            "stop_reason": "deadline",
+        },
+    )
+    assert "stored body" in captured["second_recalled"]["content"]
 
 
 def test_deep_resume_reuses_the_prior_run(monkeypatch):

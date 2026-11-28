@@ -1360,11 +1360,22 @@ class PersistentWebToolAgent(WebToolAgent):
         resume_calls: list[dict[str, Any]] = []
         resume_stop = ""
         if isinstance(resume_trace, dict):
+            from src.application.research_continuity import merge_calls
+
             raw_calls = resume_trace.get("calls")
-            resume_calls = [
-                call for call in raw_calls if isinstance(call, dict)
-            ] if isinstance(raw_calls, list) else []
+            raw_resume = resume_trace.get("resume_calls")
+            resume_calls = merge_calls(
+                raw_resume if isinstance(raw_resume, list) else [],
+                raw_calls if isinstance(raw_calls, list) else [],
+            )
             resume_stop = str(resume_trace.get("stop_reason") or "")
+            from copy import deepcopy
+
+            resume_calls = [deepcopy(call) for call in resume_calls]
+            for call in resume_calls:
+                call["resumed"] = True
+                if isinstance(call.get("result"), dict):
+                    call["result"]["resumed"] = True
             try:
                 gate.seed_from_calls(resume_calls)
                 gate.seed_tasks(resume_trace.get("research_tasks") or [])
@@ -1522,20 +1533,21 @@ class PersistentWebToolAgent(WebToolAgent):
         }:
             record_stop = "sources_partially_read" if calls else "no_tool_calls"
 
+        all_calls = [*resume_calls, *calls]
         admitted, rejected = admit_tool_evidence(
-            calls, user_urls=user_urls, require_discovery=False
+            all_calls, user_urls=user_urls, require_discovery=False
         )
         if run is not None:
             preview = WebToolTrace(
                 query=user_input,
-                calls=tuple(calls),
+                calls=tuple(all_calls),
                 run_id=run.id,
                 evidence_calls=tuple(admitted),
                 require_discovery=False,
             )
             persistence_error = self._record_trace(
                 run.id,
-                calls=calls,
+                calls=all_calls,
                 source_block=preview.context_block(),
                 error=trace_error,
                 operation_id=operation_id,
@@ -1564,6 +1576,7 @@ class PersistentWebToolAgent(WebToolAgent):
             rejected_evidence=tuple(rejected),
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
+            resume_calls=tuple(resume_calls),
         )
 
     def _resolve_deep_research(

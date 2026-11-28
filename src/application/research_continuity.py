@@ -12,11 +12,46 @@ import inspect
 from typing import Any
 
 
+def _call_key(call: dict[str, Any]) -> tuple[str, str]:
+    raw_result = call.get("result")
+    result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+    read_id = str(result.get("read_id") or "")
+    if read_id:
+        return ("read", read_id)
+    raw_arguments = call.get("arguments")
+    arguments: dict[str, Any] = (
+        raw_arguments if isinstance(raw_arguments, dict) else {}
+    )
+    return (
+        str(call.get("name") or ""),
+        str(result.get("url") or arguments.get("url") or ""),
+    )
+
+
+def merge_calls(
+    older: list[Any], newer: list[Any]
+) -> list[dict[str, Any]]:
+    """Older resume layers first, newer calls last, one entry per identity."""
+
+    seen: set[tuple[str, str]] = set()
+    merged: list[dict[str, Any]] = []
+    for call in [*older, *newer]:
+        if not isinstance(call, dict):
+            continue
+        key = _call_key(call)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(call)
+    return merged[:80]
+
+
 def prior_web_trace(turn: Any) -> dict[str, Any] | None:
     """Return the resumable part of a turn's persisted web-tool trace.
 
     ``None`` when the turn never produced a read: there is nothing to recall,
-    so the caller must start a normal research attempt.
+    so the caller must start a normal research attempt. ``resume_calls`` is the
+    previous layer of restored reads, so a second resume still sees them.
     """
 
     snapshot = getattr(turn, "rag_snapshot", None)
@@ -25,8 +60,12 @@ def prior_web_trace(turn: Any) -> dict[str, Any] | None:
     tools = snapshot.get("web_tools")
     if not isinstance(tools, dict):
         return None
-    calls = tools.get("calls")
-    if not isinstance(calls, list) or not calls:
+    raw_resume = tools.get("resume_calls")
+    raw_calls = tools.get("calls")
+    resume_layer: list[Any] = raw_resume if isinstance(raw_resume, list) else []
+    current_layer: list[Any] = raw_calls if isinstance(raw_calls, list) else []
+    calls = merge_calls(resume_layer, current_layer)
+    if not calls:
         return None
     tasks = tools.get("research_tasks")
     return {
@@ -85,4 +124,4 @@ def resume_trace_for_turn(
     return None
 
 
-__all__ = ["prior_web_trace", "resume_kwargs", "resume_trace_for_turn"]
+__all__ = ["merge_calls", "prior_web_trace", "resume_kwargs", "resume_trace_for_turn"]
