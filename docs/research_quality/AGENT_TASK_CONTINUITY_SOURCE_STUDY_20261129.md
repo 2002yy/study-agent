@@ -293,6 +293,11 @@ Claude Code 的同模块结论（多级压缩、Todo、sidechain、续跑提示�
 没有采用：后台压缩服务、surface/seq 事件溯源、影子价格、provider 缓存断点矩阵、
 完整子代理树。跨会话复用仍未开放。
 
+后续 `main@14aa296c`（PR #723/#724）补上了本文指出的恢复缺陷：保留原始
+`read_id`、不同深度不误去重、去掉 80 条静默上限、逐轮 checkpoint 保存
+“继承 + 新增”读取、从最新 run checkpoint 恢复崩溃尝试，并加入大工具结果
+预览 + `read_id` 指针。仍未做真实进程 kill 验证、cached token 观测和动态工具加载。
+
 ## 8. 证据与限制
 
 - 已核对：三个仓库的固定 commit 存在，tree 与 raw 文件均可读取；本文引用行号来自
