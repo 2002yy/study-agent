@@ -21,6 +21,7 @@ _RECENT_LIMIT = 50
 @dataclass
 class UsageTotals:
     calls: int = 0
+    usage_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
@@ -33,6 +34,7 @@ class UsageTotals:
     def to_dict(self) -> dict[str, Any]:
         return {
             "calls": self.calls,
+            "usage_calls": self.usage_calls,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "cached_tokens": self.cached_tokens,
@@ -43,7 +45,9 @@ class UsageTotals:
             "by_task": {
                 name: dict(values) for name, values in self.by_task.items()
             },
-            "usage_source": "provider_response" if self.calls else "unavailable",
+            "usage_source": (
+                "provider_response" if self.usage_calls else "unavailable"
+            ),
         }
 
 
@@ -121,6 +125,8 @@ def record_usage(
     with _LOCK:
         totals = _BY_RUN.setdefault(key, UsageTotals())
         totals.calls += 1
+        if fields:
+            totals.usage_calls += 1
         totals.seconds += max(0.0, float(seconds or 0.0))
         for name, value in fields.items():
             setattr(totals, name, getattr(totals, name) + value)
@@ -128,6 +134,7 @@ def record_usage(
             task,
             {
                 "calls": 0,
+                "usage_calls": 0,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "cached_tokens": 0,
@@ -161,6 +168,7 @@ def snapshot(run_id: str | None = None) -> dict[str, Any]:
         if totals is None:
             return {
                 "calls": 0,
+                "usage_calls": 0,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "cached_tokens": 0,

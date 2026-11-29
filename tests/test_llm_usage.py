@@ -96,3 +96,14 @@ def test_chat_records_provider_usage(monkeypatch):
     assert snap["prompt_tokens"] == 100
     assert snap["completion_tokens"] == 20
     assert snap["by_task"]["probe"]["prompt_tokens"] == 100
+
+
+def test_a_call_without_usage_is_not_reported_as_observed_usage():
+    reset()
+    record_usage(None, task_name="probe", seconds=0.2, run_id="run-none")
+
+    snap = snapshot("run-none")
+
+    assert snap["calls"] == 1
+    assert snap["usage_calls"] == 0
+    assert snap["usage_source"] == "unavailable"
