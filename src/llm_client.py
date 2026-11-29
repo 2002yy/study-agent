@@ -529,6 +529,7 @@ def stream_chat(
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
     on_completion: Callable[[str | None], None] | None = None,
+    usage_run_id: str | None = None,
 ) -> Iterator[str]:
     if not messages:
         return
@@ -596,6 +597,7 @@ def stream_chat(
             task_name=task_name or "",
             model=str(request_kwargs.get("model") or ""),
             seconds=time.monotonic() - started,
+            run_id=usage_run_id,
         )
         close = getattr(response, "close", None)
         if callable(close):
@@ -616,6 +618,7 @@ async def async_stream_chat(
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
     on_completion: Callable[[str | None], None] | None = None,
+    usage_run_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream provider output without blocking the server event loop."""
 
@@ -677,6 +680,7 @@ async def async_stream_chat(
             task_name=task_name or "",
             model=str(request_kwargs.get("model") or ""),
             seconds=time.monotonic() - started,
+            run_id=usage_run_id,
         )
         close = getattr(response, "close", None)
         if callable(close):
