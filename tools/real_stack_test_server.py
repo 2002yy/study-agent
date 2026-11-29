@@ -45,11 +45,6 @@ os.environ.setdefault(
 os.environ.setdefault("RAG_VECTOR_BACKEND", "local")
 os.environ.setdefault("RAG_EMBEDDING_PROFILE", "local_hash")
 os.environ.setdefault("RAG_EMBEDDING_PROVIDER", "local_hash")
-# Browser deep journeys still assert the legacy trace shape (rounds, deep.notes,
-# DEEP-OBSERVATION-42). Porting that fixture to a deterministic autonomous loop
-# is part of the engine-deletion batch; until then this test fixture pins the
-# frozen engine explicitly instead of following the product default.
-os.environ.setdefault("WEB_DEEP_BACKEND", "legacy")
 
 from fastapi import HTTPException  # noqa: E402
 from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402

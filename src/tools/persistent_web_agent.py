@@ -1460,21 +1460,29 @@ class PersistentWebToolAgent(WebToolAgent):
             # source of inherited bodies; merge it after the turn snapshot.
             prior_state = self._latest_run_state(owner_turn_id)
         prior_run_calls = list(prior_state.get("calls") or [])
+        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
         if service is not None:
             try:
-                kwargs: dict[str, Any] = {
-                    "owner_thread_id": owner_thread_id,
-                    "owner_turn_id": owner_turn_id,
-                    "run_kind": "autonomous_research",
-                    "research_mode": "deep" if deep else "standard",
-                }
-                if attachment_material:
-                    kwargs["attachment_material"] = attachment_material
-                run = service.create(query, **kwargs)
-                operation_id = service.begin_tool_trace(run.id)
+                if resumed_run_id:
+                    # Retry/continue the same run: the durable plan, ledger,
+                    # reads and unresolved gaps stay on this identity instead of
+                    # forking a second run that would pay for them again.
+                    run = service.get(resumed_run_id)
+                    operation_id = service.begin_tool_trace(run.id)
+                else:
+                    kwargs: dict[str, Any] = {
+                        "owner_thread_id": owner_thread_id,
+                        "owner_turn_id": owner_turn_id,
+                        "run_kind": "autonomous_research",
+                        "research_mode": "deep" if deep else "standard",
+                    }
+                    if attachment_material:
+                        kwargs["attachment_material"] = attachment_material
+                    run = service.create(query, **kwargs)
+                    operation_id = service.begin_tool_trace(run.id)
             except Exception as exc:
                 return WebToolTrace(
-                    error=f"ResearchRun create failed: {type(exc).__name__}: {exc}",
+                    error=f"ResearchRun resume failed: {type(exc).__name__}: {exc}",
                     answer_deadline=deadline + ANSWER_GENERATION_RESERVE_SECONDS,
                 )
 

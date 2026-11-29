@@ -63,7 +63,14 @@ def _real_stack_web_lookup_service() -> WebLookupService:
 class DeterministicDeepGateway:
     """Two-round fake search: the second page only exists after the first read."""
 
-    def search(self, query: str, *, max_items: int = 10) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_items: int = 10,
+        max_results: int | None = None,
+        **_kwargs: Any,
+    ) -> list[dict[str, Any]]:
         time.sleep(1.2)
         if "FOLLOWUP" in query:
             url = "https://example.test/deep-followup"
@@ -78,9 +85,11 @@ class DeterministicDeepGateway:
                 "source": "E2E deep source",
                 "snippet": f"Deterministic deep result for {query}",
             }
-        ][:max_items]
+        ][: (max_results or max_items)]
 
-    def read(self, url: str, *, max_chars: int = 6000) -> dict[str, Any]:
+    def read(
+        self, url: str, *, max_chars: int = 6000, **_kwargs: Any
+    ) -> dict[str, Any]:
         time.sleep(0.08)
         if "baseline" in url:
             content = (
@@ -92,7 +101,8 @@ class DeterministicDeepGateway:
                 "The follow-up page confirms the baseline table and adds the "
                 "independent check the first round asked for."
             )
-        return {"ok": True, "url": url, "content": content[:max_chars]}
+        title = "Baseline evidence" if "baseline" in url else "Follow-up evidence"
+        return {"ok": True, "url": url, "title": title, "content": content[:max_chars]}
 
     def warnings(self) -> list[dict[str, str]]:
         return []
@@ -158,6 +168,38 @@ class ModeAwareResearchService(WebLookupService):
         ).execute(run_id, raise_on_error=raise_on_error, **kwargs)
 
 
+def _deterministic_deep_run_loop(
+    messages: list[dict[str, Any]],
+    *,
+    execute_tool: Any = None,
+    should_cancel: Any = None,
+    **_kwargs: Any,
+) -> list[dict[str, Any]]:
+    """A real autonomous loop shape with no model: search, read, follow up, read."""
+
+    calls: list[dict[str, Any]] = []
+
+    def step(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        if should_cancel is not None and should_cancel():
+            return None
+        time.sleep(1.5)
+        result = execute_tool(name, arguments) if execute_tool is not None else {}
+        calls.append({"name": name, "arguments": dict(arguments), "result": result})
+        return result
+
+    if step("web_search", {"query": "OMEGA protocol latency baseline"}) is None:
+        return calls
+    if step("web_read", {"url": "https://example.test/deep-baseline", "max_chars": 4000}) is None:
+        return calls
+    if step(
+        "web_search",
+        {"query": f"FOLLOWUP {DEEP_OBSERVATION_MARKER} second round"},
+    ) is None:
+        return calls
+    step("web_read", {"url": "https://example.test/deep-followup", "max_chars": 4000})
+    return calls
+
+
 def _resolve_deterministic_deep_research(
     user_input: str,
     *,
@@ -169,6 +211,7 @@ def _resolve_deterministic_deep_research(
         gateway=DeterministicDeepGateway(),
         research_service=_real_stack_deep_lookup_service(),
         semantic_completion=None,
+        run_loop=_deterministic_deep_run_loop,
     )
     return agent.resolve(
         user_input,
