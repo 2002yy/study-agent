@@ -180,13 +180,17 @@ def snapshot(run_id: str | None = None) -> dict[str, Any]:
                 "usage_source": "unavailable",
             }
         payload = totals.to_dict()
-    try:
-        from src.llm_spend_guard import usage_cost_cny
+    if payload.get("usage_calls"):
+        try:
+            from src.llm_spend_guard import usage_cost_cny
 
-        cost = usage_cost_cny(
-            payload["prompt_tokens"], payload["completion_tokens"]
-        )
-    except Exception:
+            cost = usage_cost_cny(
+                payload["prompt_tokens"], payload["completion_tokens"]
+            )
+        except Exception:
+            cost = None
+    else:
+        # A call with no provider usage is not a zero-cost call.
         cost = None
     payload["cost_cny_upper"] = round(cost, 6) if cost is not None else None
     payload["cost_note"] = (

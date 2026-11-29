@@ -107,3 +107,4 @@ def test_a_call_without_usage_is_not_reported_as_observed_usage():
     assert snap["calls"] == 1
     assert snap["usage_calls"] == 0
     assert snap["usage_source"] == "unavailable"
+    assert snap["cost_cny_upper"] is None
