@@ -142,6 +142,8 @@ def record_usage(
             },
         )
         entry["calls"] += 1
+        if fields:
+            entry["usage_calls"] += 1
         entry["seconds"] = round(
             float(entry["seconds"]) + max(0.0, float(seconds or 0.0)), 3
         )

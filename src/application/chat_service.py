@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 
 import asyncio
@@ -1335,6 +1336,23 @@ class ChatService:
         cache[turn_id] = admission
         return admission
 
+    def _usage_run_kwargs(self, source, prepared: PreparedChatTurn) -> dict[str, str]:
+        """Name the turn for usage accounting when the transport supports it.
+
+        The SSE route drives the answer generator one token per task, so the
+        spend-scope ContextVar set inside the generator is not visible where the
+        transport records usage. Passing the turn id explicitly keeps the
+        numbers attributed instead of collapsing into the process bucket.
+        """
+
+        try:
+            parameters = inspect.signature(source).parameters
+        except (TypeError, ValueError):
+            return {}
+        if "usage_run_id" in parameters:
+            return {"usage_run_id": prepared.turn.id}
+        return {}
+
     def _scope_for(self, prepared: PreparedChatTurn):
         """The experiment scope of one turn's paid calls.
 
@@ -1441,9 +1459,10 @@ class ChatService:
             return
         try:
             with self._spend_scope(prepared):
+                source = self._stream_source(prepared)
                 yield from bounded_stream(
                     prepared.research_deadline,
-                    self._stream_source(prepared)(
+                    source(
                         self._messages_with_citation_scope(prepared),
                         model_profile=prepared.route["model_profile"],
                         max_tokens=max_tokens,
@@ -1452,6 +1471,7 @@ class ChatService:
                         on_completion=lambda reason: record_finish(prepared.route, reason),
                         request_max_retries=0,
                         extra_body=_answer_generation_extra_body(prepared),
+                        **self._usage_run_kwargs(source, prepared),
                         **request_options(prepared.research_deadline),
                     ),
                 )
@@ -1489,9 +1509,10 @@ class ChatService:
         # An async generator may be closed from another context, so the scope is
         # bound with an explicit token instead of a context manager.
         scope_token = push_scope(self._scope_for(prepared))
+        source = self._async_stream_source(prepared)
         try:
             async with asyncio.timeout(remaining_seconds(prepared.research_deadline)):
-                async for token in self._async_stream_source(prepared)(
+                async for token in source(
                     self._messages_with_citation_scope(prepared),
                     model_profile=prepared.route["model_profile"],
                     max_tokens=max_tokens,
@@ -1499,6 +1520,7 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
+                    **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),
                 ):
                     yield token
@@ -2327,6 +2349,18 @@ class ChatService:
             },
             "committed_learning_state": committed_state.to_dict(),
         }
+        # Persist the answer's own usage with the turn. The process counter is
+        # lost on restart and the SSE route's task hopping can leave the scope
+        # unbound, so the durable snapshot is the only record a later review can
+        # trust.
+        try:
+            from src.llm_usage import snapshot as _usage_snapshot
+
+            answer_usage = _usage_snapshot(prepared.turn.id)
+            if answer_usage.get("calls"):
+                published_rag["answer_usage"] = answer_usage
+        except Exception:
+            pass
         completed_truth = _normalized_turn_truth(
             turn=prepared.turn,
             fallback_turn_id=prepared.turn.id,
