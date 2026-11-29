@@ -7,6 +7,8 @@ sequence the client last saw. A resumed stream returns later steps exactly once.
 
 from __future__ import annotations
 
+import pytest
+
 import json
 import time
 
@@ -200,3 +202,9 @@ def test_an_idle_running_run_reports_running_not_completed(tmp_path, monkeypatch
     assert _step_frames(text) == []
     # Idle means "no new step", not "the research finished".
     assert _idle_payload(text) == {"run_id": run.id, "status": "running"}
+
+@pytest.fixture(autouse=True)
+def _legacy_deep_engine(monkeypatch):
+    """This module asserts the frozen RQCE engine until it is deleted."""
+
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")

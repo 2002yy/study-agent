@@ -298,14 +298,14 @@ def test_simple_research_removes_an_unread_citation_and_publishes(tmp_path, monk
     assert reply.startswith("【未完整核实的研究草稿】")
     assert "请看备份中的说明。" in reply
     assert "https://official.example/backup" not in reply
-    assert "已移除 1 处未读取来源的引用" in reply
+    assert "已移除 1 处引用" in reply
     scope = (turn.rag_snapshot or {})["answer_citation_scope"]
     assert scope["outside"] == [{
         "url": "https://official.example/backup",
         "kind": "read_host_page_not_read",
     }]
     assert scope["removed"] == ["https://official.example/backup"]
-    assert scope["policy"] == "removed_unread_citations"
+    assert scope["policy"] == "removed_unbound_citations"
     assert scope["downgraded"] is True
     assert turn.answer_claim_snapshot["status"] != "rejected"
 
@@ -328,7 +328,7 @@ def test_simple_research_keeps_a_valid_citation_after_local_removal(
     assert reply.startswith("【部分结论尚未核实】")
     assert "[官方](https://official.example/release)" in reply
     assert "https://official.example/backup" not in reply
-    assert "已移除 1 处未读取来源的引用" in reply
+    assert "已移除 1 处引用" in reply
     scope = (turn.rag_snapshot or {})["answer_citation_scope"]
     assert scope["downgraded"] is False
     assert scope["removed"] == ["https://official.example/backup"]

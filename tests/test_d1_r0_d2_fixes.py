@@ -11,6 +11,8 @@ cannot be produced by a base-class substitute.
 
 from __future__ import annotations
 
+import pytest
+
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -192,3 +194,9 @@ def test_malformed_decision_still_blocks_without_research_authorisation():
 
     assert "SemanticRecovery blocked" in (trace.error or "")
     assert not any(call["name"] == "web_search" for call in trace.calls)
+
+@pytest.fixture(autouse=True)
+def _legacy_deep_engine(monkeypatch):
+    """This module asserts the frozen RQCE engine until it is deleted."""
+
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")

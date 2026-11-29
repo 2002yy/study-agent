@@ -575,5 +575,5 @@ def test_simple_mode_stream_removes_an_unread_citation(
     )
     assert final["reply"] != RESEARCH_ANSWER_BLOCKED_COPY
     assert final["reply"].startswith("【未完整核实的研究草稿】")
-    assert "已移除 1 处未读取来源的引用" in final["reply"]
+    assert "已移除 1 处引用" in final["reply"]
     assert "/backup" not in final["reply"]
