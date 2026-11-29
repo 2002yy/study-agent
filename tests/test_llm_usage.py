@@ -75,8 +75,12 @@ def test_chat_records_provider_usage(monkeypatch):
         def create(self, **_kwargs):
             return response
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid/v1")
+    # The transport's provider settings read the environment; the usage hookup
+    # is what this test proves, so the request is built without them.
+    monkeypatch.setattr(
+        "src.llm_client.research_structured_output_capabilities",
+        lambda *_args, **_kwargs: ("", False),
+    )
     monkeypatch.setattr(
         "src.llm_client.get_client",
         lambda **_kwargs: SimpleNamespace(
@@ -84,8 +88,12 @@ def test_chat_records_provider_usage(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        "src.llm_client.get_model_name",
-        lambda *_args, **_kwargs: "test-model",
+        "src.llm_client._build_request_kwargs",
+        lambda **kwargs: {
+            "model": "test-model",
+            "messages": kwargs["messages"],
+            "stream": False,
+        },
     )
     reset()
 
