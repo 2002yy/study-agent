@@ -71,3 +71,24 @@
 - 自主引擎尚无真实 T1 质量证据；批次 1 只保证结构与回归，不代表研究质量。
 - 删除旧引擎会失去“旧 run 续跑”能力；这是有意取舍，历史查看与 answer-only 保留。
 - 付费实验独立授权，不在退役批次内。
+
+## 4. 批次 1 的耦合点（2026-11-30 补充核查）
+
+删除旧引擎前必须先处理三处**用户可见**的耦合，否则会出现功能回退：
+
+| 耦合点 | 现状 | 影响 |
+| --- | --- | --- |
+| "重试研究" 按钮 | POST /research-runs/{id}/retry → WebLookupService.retry → execute() 的 deep 分支 | 删 _execute_deep 后深度 run 的重试直接失效 |
+| 研究进度 | SSE 
+esearch 事件读 
+esearch_context.deep.steps（旧引擎写入） | 自主 run 不写 deep.steps，实时进度/阶段文案会消失 |
+| 已读资料摘录 | 前端读 web_tools/deep.notes 两种形状 | 自主 trace 只有 calls，旧的标题/轮次字段不存在 |
+
+因此批次 1 拆成两个 PR：
+
+- **1a（先做）**：把重试路由改为对自主 run 走 agent resume（或明确改为“继续研究”聊天轮），
+  并让进度/摘录只依赖通用字段（	ool_trace.calls、run 状态）。补一条离线测试锁住语义。
+- **1b（随后）**：删除 _execute_deep、deep_planner、_resolve_deep_research、旧深测与配置；
+  浏览器深测改为行为断言（完成、可停止、刷新可见、可恢复），不再断言 deep.notes/轮次。
+
+这也解释了为什么不能"先删代码再修测试"：重试与进度是产品功能，不是测试内部结构。
