@@ -274,8 +274,21 @@ def fetch_article_read_result(
     timeout: int = 8,
     max_bytes: int = MAX_BYTES_HTML,
     max_chars: int = 5000,
+    deadline: float | None = None,
 ) -> ArticleReadResult:
-    """Fetch article and return a structured result with failure diagnostics."""
+    """Fetch article and return a structured result with failure diagnostics.
+
+    `deadline` is a `time.monotonic()` instant shared with the caller's
+    read budget. The network timeout bounds the download; the deadline also
+    bounds PDF text extraction, which is CPU work the socket timeout cannot
+    interrupt.
+    """
+
+    read_deadline = (
+        float(deadline)
+        if deadline is not None
+        else time.monotonic() + max(1, int(timeout))
+    )
     requested = (url or "").strip()
     fragment = urlparse(requested).fragment
     # A section read and a full-page read are different bodies; sharing one
@@ -315,7 +328,9 @@ def fetch_article_read_result(
                     content_type=content_type,
                     reason=reason,
                 )
-            text = raw_content.pdf_text(data, max_chars=max_chars)
+            text = raw_content.pdf_text(
+                data, max_chars=max_chars, deadline=read_deadline
+            )
             if text:
                 _ARTICLE_CACHE[cache_key] = (now, text, "pdf_text", "", final_url or url, ())
                 return ArticleReadResult(
@@ -331,7 +346,11 @@ def fetch_article_read_result(
                 requested_url=url,
                 final_url=final_url,
                 content_type=content_type,
-                reason="pdf_unreadable",
+                reason=(
+                    "pdf_parse_timeout"
+                    if time.monotonic() >= read_deadline
+                    else "pdf_unreadable"
+                ),
             )
 
         payload, final_url, content_type, reason = _fetch_html_payload(
@@ -345,7 +364,9 @@ def fetch_article_read_result(
                     url, timeout=timeout, max_bytes=max_bytes
                 )
                 if not reason:
-                    text = raw_content.pdf_text(data, max_chars=max_chars)
+                    text = raw_content.pdf_text(
+                        data, max_chars=max_chars, deadline=read_deadline
+                    )
                     if text:
                         _ARTICLE_CACHE[cache_key] = (now, text, "pdf_text", "", final_url or url, ())
                         return ArticleReadResult(

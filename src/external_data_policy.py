@@ -166,6 +166,7 @@ def decide_web_use(
     web_allowed: bool = True,
     policy_reason: str = "allowed",
     research_resume: bool = False,
+    answer_only: bool = False,
 ) -> WebUseDecision:
     """Decide whether the web agent should run for this turn.
 
@@ -179,6 +180,10 @@ def decide_web_use(
         return WebUseDecision(False, "web_disabled_by_user")
     if not web_allowed:
         return WebUseDecision(False, policy_reason or "task_does_not_allow_web")
+    if answer_only:
+        # The caller already holds a finished ResearchRun and asked only for the
+        # answer: re-running the research would pay for the same sources twice.
+        return WebUseDecision(False, "answer_from_existing_research")
     snapshot = contract or {}
     intent = str(snapshot.get("task_intent", ""))
     source_policy = str(snapshot.get("source_policy", ""))

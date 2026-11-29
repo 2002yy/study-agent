@@ -816,6 +816,11 @@ def _chat_command(
                 "evidence_rows": research_binding_rows(run),
                 "allowed_attempts": 1,
             }
+    answer_only = bool(request.answer_only)
+    if answer_only and not web_context_run_id:
+        raise ValueError("answer_only requires web_context_run_id")
+    if answer_only and not web_context.strip():
+        raise ValueError("answer_only requires a ResearchRun with evidence")
     return PolicyChatCommand(
         user_input=request.user_input,
         review_prompt_turn_id=request.review_prompt_turn_id,
@@ -840,6 +845,7 @@ def _chat_command(
         rag_min_score=request.rag_min_score,
         web_context=web_context,
         web_context_run_id=web_context_run_id,
+        answer_only=answer_only,
         web_policy=request.web_policy,
         web_consent=request.web_consent,
         cloud_context_policy=request.cloud_context_policy,

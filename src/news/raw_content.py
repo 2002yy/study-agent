@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 import json
 import re
 import urllib.parse
@@ -403,8 +404,21 @@ def subtitle_text(payload: str, kind: str, max_chars: int = 20_000) -> str:
     return clamp(header + "\n" + "\n".join(lines), max_chars)
 
 
-def pdf_text(data: bytes, max_chars: int = 20_000, max_pages: int = 20) -> str:
-    """Extract plain text from a PDF; layout, tables and images are not kept."""
+def pdf_text(
+    data: bytes,
+    max_chars: int = 20_000,
+    max_pages: int = 20,
+    deadline: float | None = None,
+) -> str:
+    """Extract plain text from a PDF; layout, tables and images are not kept.
+
+    `deadline` is a `time.monotonic()` instant. Text extraction is CPU work
+    that runs after the download has already finished, so a fetch timeout cannot
+    bound it: a dense patent page can take close to a minute, and twenty of them
+    outlive any per-read budget. The loop therefore stops before the next page
+    once the deadline passes or `max_chars` is reached, and returns what it
+    already extracted (the header says it was truncated).
+    """
 
     try:
         from pypdf import PdfReader
@@ -416,7 +430,12 @@ def pdf_text(data: bytes, max_chars: int = 20_000, max_pages: int = 20) -> str:
         return ""
     total = len(reader.pages)
     pages: list[str] = []
+    collected = 0
+    truncated = False
     for index, page in enumerate(reader.pages[:max_pages], start=1):
+        if deadline is not None and time.monotonic() >= deadline:
+            truncated = True
+            break
         try:
             text = page.extract_text() or ""
         except Exception:  # noqa: BLE001 - one bad page must not drop the rest
@@ -424,14 +443,21 @@ def pdf_text(data: bytes, max_chars: int = 20_000, max_pages: int = 20) -> str:
         text = " ".join(text.split())
         if text:
             pages.append(f"[page {index}]\n{text}")
+            collected += len(text)
+        if collected >= max_chars:
+            truncated = True
+            break
     if not pages:
         return ""
     info = getattr(reader, "metadata", None) or {}
     title = str(getattr(info, "title", "") or "")
+    extracted = len(pages)
     header = (
-        f"[pdf] {total} pages; extracted {min(total, max_pages)} as plain text "
+        f"[pdf] {total} pages; extracted {extracted} as plain text "
         "(layout, tables and images are not preserved)"
     )
+    if truncated:
+        header += "; stopped at the read budget, later pages were not parsed"
     if title.strip():
         header += f"; title={title.strip()[:160]}"
     return clamp(header + "\n" + "\n\n".join(pages), max_chars)
