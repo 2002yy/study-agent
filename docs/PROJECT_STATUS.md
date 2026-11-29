@@ -6,6 +6,19 @@
 
 ## 0. Current Handoff（2026-11-29，冷启动）
 
+### 2026-11-29 崩溃恢复不依赖聊天快照、真实用量观测
+
+- 已合入 `main@352f5da0`（PR #727，CI run `46260406884` 五项全绿；backend **7052 passed / 17 skipped**）。
+- **首轮崩溃也能恢复**：`resume_requested=True` 时按 `owner_turn_id` 读取该 turn 最新的 run checkpoint，不再要求 turn 快照已经提交。真实子进程在写完 checkpoint 后 `os._exit(9)`，父进程重开 SQLite，通过 `resolve(..., resume_requested=True, owner_turn_id=...)` 取回 `R01` 正文与任务账本（`tests/test_research_process_recovery.py`，不是进程内模拟）。
+- **恢复列表不再截断**：`WebToolTrace.to_dict()["resume_calls"]` 删除残留的 80 条上限；恢复列表按 read id / 请求身份去重。
+- **用量观测**：新增 `src/llm_usage.py`，只记录 provider 真正返回的字段（prompt/completion/cached/miss/reasoning/total、耗时、按 task 汇总）；`llm_client` 的 `chat/stream_chat/async_stream_chat/run_tool_loop` 在响应后记账；没有 usage 字段时 `usage_source=unavailable`、`cost_cny_upper=null`，不写 0、不估算缓存折扣。
+- **成本口径**：`llm_spend_guard.usage_cost_cny()` 按已配置输入/输出价算上界；缓存价未配置，`cost_note` 明确说明未打折。
+- **观测缺口**：#727 只覆盖自主研究循环。Deep（「请深度研究：」）与语义路径的 trace `usage` 为空、`research_seconds=0`，而两条路径其实都有真实 usage —— 由 PR #728 补齐（待合并）。
+- 真实付费观测仍未做：三类任务 A/B 方案见 `docs/research_quality/REAL_TASK_AB_PLAN_20261129.md`，需用户预算授权后才执行。
+- 验证：#727 影响集 **162 passed**；Ruff 干净；mypy baseline **112/125**；CI backend **7052 passed / 17 skipped**；无付费调用。
+- 已知限制：若进程在**首个** checkpoint 写入之前被杀，仍只能从头开始（未做逐工具调用落盘）；跨会话复用、动态工具加载、独立 reviewer、子代理仍按用户要求暂停。
+- `priority=P0/P1`、`loop=static`、`owner=research/continuity`、`dynamic_evidence=none`、`budget_authorization=unchanged`、`decision=crash_recovery_and_usage_observation_merged`。
+
 ### 2026-11-29 恢复可靠性、工具预览与研究效率
 
 - 已合入 `main@14aa296c`（PR #724，CI run `46180171807` 五项全绿；backend **7046 passed / 17 skipped**）。前置：`f7471c7a`（PR #723，CI run `46178559240`）、`538c918e`（PR #725，源码专题）。
