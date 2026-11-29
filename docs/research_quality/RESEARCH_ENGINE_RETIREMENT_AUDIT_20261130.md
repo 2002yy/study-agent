@@ -1,0 +1,73 @@
+# 研究引擎退役审计（2026-11-30）
+
+目标：只保留一套自主研究引擎。旧 RQCE/G18 Deep 停止承接新任务，按批次删除，
+不等待真实实验全部结束；历史记录只保留读取与最小恢复能力。
+
+本轮已完成：新深度研究默认进入自主路径（PR #734）；旧引擎代码未删。
+
+## 1. 分类
+
+### A. 共享能力（保留并继续优化）
+
+| 能力 | 位置 |
+| --- | --- |
+| 搜索路由、平台检索、provider 兜底 | `src/web/search_router.py`、`src/web/tool_gateway.py` |
+| 读取器（HTTP/浏览器/视频/ASR/OCR/PDF） | `src/web/browse_read.py`、`src/news/*`、`src/web/audio_read.py` |
+| 证据行、来源表、引用绑定 | `src/web/research/*`、`src/domain/answer_links.py` |
+| 运行仓储、检查点、取消 | `src/repositories/*`、`src/domain/runtime_entities.py` |
+| 答案生成、发布门禁、引用治理 | `src/application/chat_service.py` |
+| 费用账本与用量 | `src/llm_spend_guard.py`、`src/llm_usage.py` |
+| 任务账本、Recall、上下文压缩（自主） | `src/tools/persistent_web_agent.py`、`src/llm_context.py` |
+
+### B. 旧引擎专属（停止服务新任务，随批次删除）
+
+| 模块 | 规模 | 调用方 | 处置 |
+| --- | --- | --- | --- |
+| `PersistentWebToolAgent._resolve_deep_research` | 162 行 | 仅 `resolve()` 的显式回退分支 | 批次 1 删除 |
+| `WebLookupService._execute_deep` | 691 行 | `execute()` 中 `research_mode=="deep"` | 批次 1 删除 |
+| `src/web/research/deep_planner.py` | 311 行 | 仅 `_execute_deep` | 批次 1 删除 |
+| `WEB_RESEARCH_DEEP_*` / `WEB_DEEP_*` | 2 + 8 个文件引用 | 旧引擎与启发式 | 随代码删除（`WEB_DEEP_RESEARCH_ENABLED` 判据保留到路由统一后） |
+| 旧深测 16 个文件（`deep.notes`/rounds 断言） | — | 仅旧引擎 | 批次 1 删除或改写为自主 trace |
+
+### C. 待审计：升级/续跑相关
+
+| 模块 | 现状 | 待定问题 |
+| --- | --- | --- |
+| `src/application/deep_trigger.py`（165 行）及 `DeepTriggerRunner` | app lifespan 启动 | 若只把旧 Deep 排队 → 批次 2 删除；若可调度自主研究 → 迁移为通用研究调度 |
+| `src/application/deep_continuation.py` + `DeepContinuationService` | `runtime_repository` 已装配 | 它续跑的是旧 run；引擎删除后要么改为自主续跑，要么只保留历史查看 |
+| `src/web/deep_research.py`（68 行） | 启发式 `should_use_deep_research` | 保留为“是否升级到深预算”的路由判断，不承载执行 |
+
+### D. 历史兼容（保留最小实现）
+
+- 读取旧 run/turn（`/research-runs`、`rag_snapshot.web_tools`）。
+- 用旧 run 的 `source_block` 只生成答案（`answer_only`），不重跑研究。
+- 进程崩溃后的 turn 恢复（`recover_stale_chat_operations`）。
+- **不保留**：继续执行旧 run（`_execute_deep` 删除后，旧 run 不再可续跑）。
+  若产品需要，改为“以旧 run 的已读来源为起点新建自主任务”。
+
+## 2. 批次计划
+
+### 批次 1（下一步，免费）
+
+1. 把 `frontend/e2e/real-stack-deep-journey.spec.ts` 的夹具从旧引擎迁到自主循环：
+   提供确定性 `run_loop`（搜索→读取→停止），把断言从 `research_context.deep.notes`
+   改为 `tool_trace.calls`（web_read 包含基线 URL），保留停止/重试场景。
+2. 删除 B 组代码与 16 个旧深测文件；`WEB_DEEP_BACKEND=legacy` 随之失效。
+3. 验证：后端全量 pytest + 两个浏览器套件 + Ruff + mypy baseline。
+
+### 批次 2（免费）
+
+4. 普通联网研究统一到自主引擎（小预算 12 次调用/300 秒），删除旧语义/确定性链中
+   不再被调用的分支；核查 `deep_trigger` 与 `deep_continuation` 的去留。
+
+### 批次 3
+
+5. 清理残留适配层、环境变量、文档与测试；确认 CI 只覆盖一套引擎。
+
+## 3. 风险与现状
+
+- 浏览器深测当前**显式钉在旧引擎**（`tools/real_stack_test_server.py` 设置
+  `WEB_DEEP_BACKEND=legacy`），这是批次 1 的已知债务，不是产品默认。
+- 自主引擎尚无真实 T1 质量证据；批次 1 只保证结构与回归，不代表研究质量。
+- 删除旧引擎会失去“旧 run 续跑”能力；这是有意取舍，历史查看与 answer-only 保留。
+- 付费实验独立授权，不在退役批次内。
