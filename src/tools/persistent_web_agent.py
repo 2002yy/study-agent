@@ -278,6 +278,22 @@ class AutonomousBudget:
         }
 
 
+def deep_backend() -> str:
+    """Which implementation serves a *new* deep research request.
+
+    `autonomous` is the default: the model plans and drives the accepted tool
+    set. `legacy` is the temporary rollback to the frozen RQCE/G18 pipeline;
+    existing legacy runs stay resumable either way.
+    """
+
+    raw = os.getenv("WEB_DEEP_BACKEND", "").strip().lower()
+    return raw if raw in {"autonomous", "legacy"} else "autonomous"
+
+
+def autonomous_deep_enabled() -> bool:
+    return _env_flag("WEB_AUTONOMOUS_DEEP_ENABLED", True)
+
+
 def autonomous_budget(deep: bool) -> AutonomousBudget:
     """Loose time and call bounds for the autonomous path.
 
@@ -1096,23 +1112,24 @@ class PersistentWebToolAgent(WebToolAgent):
         explicit_deep = deep_requested or user_input.strip().startswith(
             DEEP_RESEARCH_PREFIX
         )
-        if (
-            explicit_deep
-            and self.research_service is not None
-            and _env_flag(AUTONOMOUS_DEEP_FLAG, False)
-        ):
-            return self._resolve_autonomous(
-                user_input,
-                deep=True,
-                model_profile=model_profile,
-                conversation_context=conversation_context,
-                owner_thread_id=owner_thread_id,
-                owner_turn_id=owner_turn_id,
-                attachment_material=attachment_material,
+        if explicit_deep and self.research_service is not None:
+            if self._use_autonomous_deep(
                 resume_trace=resume_trace,
                 resume_requested=resume_requested,
-            )
-        if deep_requested and self.research_service is not None:
+                owner_turn_id=owner_turn_id,
+            ):
+                return self._resolve_autonomous(
+                    user_input,
+                    deep=True,
+                    model_profile=model_profile,
+                    conversation_context=conversation_context,
+                    owner_thread_id=owner_thread_id,
+                    owner_turn_id=owner_turn_id,
+                    attachment_material=attachment_material,
+                    resume_trace=resume_trace,
+                    resume_requested=resume_requested,
+                )
+            # Frozen legacy pipeline: rollback switch or a legacy run resume.
             return self._resolve_deep_research(
                 user_input,
                 owner_thread_id=owner_thread_id,
@@ -1158,6 +1175,22 @@ class PersistentWebToolAgent(WebToolAgent):
                 research_intent=research_intent,
             )
         if _requires_deep_research(user_input) and self.research_service is not None:
+            if self._use_autonomous_deep(
+                resume_trace=resume_trace,
+                resume_requested=resume_requested,
+                owner_turn_id=owner_turn_id,
+            ):
+                return self._resolve_autonomous(
+                    user_input,
+                    deep=True,
+                    model_profile=model_profile,
+                    conversation_context=conversation_context,
+                    owner_thread_id=owner_thread_id,
+                    owner_turn_id=owner_turn_id,
+                    attachment_material=attachment_material,
+                    resume_trace=resume_trace,
+                    resume_requested=resume_requested,
+                )
             return self._resolve_deep_research(
                 user_input,
                 owner_thread_id=owner_thread_id,
@@ -1533,6 +1566,21 @@ class PersistentWebToolAgent(WebToolAgent):
             f"Current UTC date: {normalize_web_query(stripped).as_of_date}.\n"
             f"Research question: {query}"
         )
+        # The user's own earlier turns and explicit constraints are task
+        # material, not evidence. Without this block a preference such as
+        # "Godot only" never reaches the planner and the model silently
+        # substitutes its own default stack.
+        context_block = str(conversation_context or "").strip()
+        if context_block:
+            system_prompt += (
+                "\n\nConversation context (the user's own earlier turns and "
+                "constraints; use it to shape the research, never as external "
+                "evidence):\n" + context_block[:4000]
+            )
+        if stripped != query:
+            system_prompt += (
+                f"\n\nOriginal request (verbatim): {stripped[:600]}"
+            )
         continuation = ""
         last_gap = (
             str(resume_trace.get("last_gap") or "")[:1000]
@@ -2200,6 +2248,46 @@ class PersistentWebToolAgent(WebToolAgent):
                 return {**usage, "attribution": f"turn:{owner_turn_id}"}
         return usage_snapshot(run_id) if run_id else usage_snapshot()
 
+    def _use_autonomous_deep(
+        self,
+        *,
+        resume_trace: dict[str, Any] | None,
+        resume_requested: bool,
+        owner_turn_id: str | None,
+    ) -> bool:
+        """True when a new/continued deep request belongs to the autonomous path.
+
+        A resume of a run created by the frozen RQCE pipeline stays on that
+        pipeline: its plan/notes/memo are in a different shape and must not be
+        replayed by the autonomous loop.
+        """
+
+        if self.run_loop is None or self.research_service is None:
+            return False
+        # The autonomous loop persists its own tool trace; a service without
+        # that surface cannot run it and must fall back to the frozen path.
+        if not hasattr(self.research_service, "begin_tool_trace"):
+            return False
+        if not autonomous_deep_enabled() or deep_backend() == "legacy":
+            return False
+        run_id = str((resume_trace or {}).get("run_id") or "")
+        if run_id:
+            return self._run_kind(run_id) == "autonomous_research"
+        if resume_requested and owner_turn_id:
+            state = self._latest_run_state(owner_turn_id)
+            return str(state.get("run_kind") or "") == "autonomous_research"
+        return True
+
+    def _run_kind(self, run_id: str) -> str:
+        try:
+            run = self.research_service.get(run_id) if self.research_service else None
+        except Exception:
+            return ""
+        context = getattr(run, "research_context", None)
+        if not isinstance(context, dict):
+            return ""
+        return str(context.get("run_kind") or "")
+
     def _latest_run_state(self, turn_id: str) -> dict[str, Any]:
         """Bodies and ledger from the newest research run owned by this turn.
 
@@ -2225,6 +2313,8 @@ class PersistentWebToolAgent(WebToolAgent):
         continuity = context.get("continuity")
         continuity = continuity if isinstance(continuity, dict) else {}
         return {
+            "run_id": str(getattr(latest, "id", "") or ""),
+            "run_kind": str(context.get("run_kind") or ""),
             "calls": [dict(call) for call in calls if isinstance(call, dict)]
             if isinstance(calls, list)
             else [],

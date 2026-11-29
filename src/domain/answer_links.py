@@ -10,7 +10,7 @@ the result, instead of discarding the whole answer.
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 _URL = re.compile(r"https?://[^\s<>()\[\]\"'，。；）】]+", re.IGNORECASE)
@@ -52,6 +52,34 @@ def normalize_link(url: str) -> str:
         if not key.casefold().startswith("utm_")
     ))
     return f"{host}{path}" + (f"?{query}" if query else "")
+
+
+def read_status_from_calls(calls: Iterable[object]) -> dict[str, str]:
+    """Map each read URL to `read_ok` or `read_failed`.
+
+    A source that was read but never bound to a claim is still a page this turn
+    really read; the citation gate must not describe it as unread.
+    """
+
+    status: dict[str, str] = {}
+    for call in calls or ():
+        if not isinstance(call, dict):
+            continue
+        if str(call.get("name") or "") != "web_read":
+            continue
+        arguments = call.get("arguments") or {}
+        result = call.get("result") or {}
+        url = normalize_link(
+            str(arguments.get("url") or result.get("url") or "")
+        )
+        if not url:
+            continue
+        body = result.get("content") or result.get("readme") or ""
+        ok = result.get("ok") is True and bool(str(body).strip())
+        if status.get(url) == "read_ok":
+            continue
+        status[url] = "read_ok" if ok else "read_failed"
+    return status
 
 
 def links_in_answer(answer: str) -> list[str]:
@@ -145,10 +173,49 @@ def classify_outside_links(
     return classified
 
 
+def citation_scope(
+    answer: str,
+    evidence_urls: Iterable[str],
+    calls: Iterable[object] = (),
+) -> dict[str, Any]:
+    """Which citations survive, and the true reason for each removal.
+
+    Allowed = evidence-bound sources plus pages this turn actually read with a
+    usable body. A page that was read but never bound to a claim is read-backed;
+    only failed or never-attempted pages are unread.
+    """
+
+    status = read_status_from_calls(calls)
+    evidence = [str(url) for url in evidence_urls if str(url or "").strip()]
+    read_ok = [url for url, state in status.items() if state == "read_ok"]
+    allowed = list(dict.fromkeys([*evidence, *read_ok]))
+    outside = classify_outside_links(answer, allowed)
+    removed = [item["url"] for item in outside]
+    reasons = {
+        url: status.get(normalize_link(url), "not_read") for url in removed
+    }
+    evidence_normalized = {normalize_link(url) for url in evidence}
+    return {
+        "allowed": allowed,
+        "outside": outside,
+        "removed": removed,
+        "reasons": reasons,
+        "evidence_bound": evidence,
+        "read_ok_not_bound": [
+            url for url in read_ok if url not in evidence_normalized
+        ],
+        "read_failed": [
+            url for url, state in status.items() if state == "read_failed"
+        ],
+    }
+
+
 __all__ = [
+    "citation_scope",
     "classify_outside_links",
     "links_in_answer",
     "normalize_link",
     "outside_evidence_links",
+    "read_status_from_calls",
     "strip_outside_links",
 ]

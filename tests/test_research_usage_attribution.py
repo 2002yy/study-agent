@@ -46,7 +46,8 @@ def _agent(service=None):
     )
 
 
-def test_deep_trace_reports_the_run_bucket_and_seconds():
+def test_deep_trace_reports_the_run_bucket_and_seconds(monkeypatch):
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
     reset("run-auto")
 
     trace = _agent(UsageRecordingService()).resolve(

@@ -1814,27 +1814,39 @@ class ChatService:
         # and the deletion is disclosed. Blocking the whole report because two
         # links were unread denied the user research that was otherwise valid.
         from src.domain.answer_links import (
-            classify_outside_links,
+            citation_scope,
             links_in_answer,
             normalize_link,
             strip_outside_links,
         )
 
-        allowed_urls = tuple(row.url for row in rows if row.url)
+        web_trace = (prepared.rag or {}).get("web_tools") if isinstance(prepared.rag, dict) else {}
+        calls = (web_trace or {}).get("calls") if isinstance(web_trace, dict) else ()
+        scope = citation_scope(answer, (row.url for row in rows if row.url), calls or ())
+        allowed_urls: tuple[str, ...] = tuple(scope["allowed"])
         allowed_set = {normalize_link(url) for url in allowed_urls if normalize_link(url)}
-        outside = classify_outside_links(answer, allowed_urls)
+        outside = scope["outside"]
         if outside:
             cleaned, removed = strip_outside_links(answer, allowed_urls)
-            remaining = classify_outside_links(cleaned, allowed_urls) if cleaned else []
+            remaining = citation_scope(cleaned, allowed_urls).get("outside") if cleaned else []
             if cleaned.strip() and removed and not remaining:
                 answer = cleaned
                 has_allowed_citation = any(
                     normalize_link(link) in allowed_set
                     for link in links_in_answer(answer)
                 )
+                reasons: dict[str, str] = dict(scope.get("reasons") or {})
+                failed = 0
+                for url in removed:
+                    status = reasons.get(url) or reasons.get(
+                        f"https://{normalize_link(url)}"
+                    )
+                    if status == "read_failed":
+                        failed += 1
+                unread = max(0, len(removed) - failed)
                 note = (
-                    f"已移除 {len(removed)} 处未读取来源的引用；"
-                    "相关结论未标注为已验证。"
+                    f"已移除 {len(removed)} 处引用（来源读取失败 {failed} 处、"
+                    f"从未读取 {unread} 处）；相关结论未标注为已验证。"
                 )
                 # One valid citation does not vouch for the claims whose
                 # citations were just removed. Any removal is announced at the
@@ -1851,7 +1863,10 @@ class ChatService:
                         "allowed": sorted(allowed_set),
                         "outside": outside[:10],
                         "removed": removed[:10],
-                        "policy": "removed_unread_citations",
+                        "read_ok_not_bound": list(scope.get("read_ok_not_bound") or [])[:10],
+                        "read_failed": list(scope.get("read_failed") or [])[:10],
+                        "reasons": dict(reasons),
+                        "policy": "removed_unbound_citations",
                         "downgraded": not has_allowed_citation,
                     }
             else:

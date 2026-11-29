@@ -128,26 +128,29 @@ def test_autonomous_is_off_by_default_and_skips_github_workflows(monkeypatch):
     assert loop2.kwargs and loop2.kwargs[0]["task_name"] != "autonomous_research"
 
 
-def test_explicit_deep_needs_the_deep_flag(monkeypatch):
+def test_explicit_deep_defaults_to_autonomous_and_keeps_a_rollback(monkeypatch):
     monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
-    monkeypatch.delenv(AUTONOMOUS_DEEP_FLAG, raising=False)
+    monkeypatch.delenv("WEB_DEEP_BACKEND", raising=False)
+    monkeypatch.delenv("WEB_AUTONOMOUS_DEEP_ENABLED", raising=False)
     service = FakeService()
     loop = FakeRunLoop()
     agent = _agent(loop, service)
     agent.resolve("deep topic", research_intent=True, deep_requested=True)
-    assert service.executed == ["run-auto"]
-    assert not loop.kwargs
+    # New deep requests run on the autonomous loop by default.
+    assert loop.kwargs[0]["task_name"] == "autonomous_research"
+    assert loop.kwargs[0]["max_rounds"] == 30
+    assert "at most 30 model calls" in loop.messages[0][0]["content"]
+    assert "30 searches" in loop.messages[0][0]["content"]
+    assert service.traces[0][0] == "run-auto"
 
-    monkeypatch.setenv(AUTONOMOUS_DEEP_FLAG, "1")
+    # The frozen pipeline is still reachable as an explicit rollback.
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
     service2 = FakeService()
     loop2 = FakeRunLoop()
     agent2 = _agent(loop2, service2)
     agent2.resolve("deep topic", research_intent=True, deep_requested=True)
-    assert loop2.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop2.kwargs[0]["max_rounds"] == 30
-    assert "at most 30 model calls" in loop2.messages[0][0]["content"]
-    assert "30 searches" in loop2.messages[0][0]["content"]
-    assert service2.traces[0][0] == "run-auto"
+    assert service2.executed == ["run-auto"]
+    assert not loop2.kwargs
 
 
 def test_budget_blocks_only_the_exhausted_kind():

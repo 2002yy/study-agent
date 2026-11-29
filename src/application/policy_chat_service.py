@@ -585,14 +585,24 @@ class ExternalDataPolicyChatService(ChatService):
                     if resume_requested
                     else None
                 )
+                research_context = (
+                    _tool_context(command.chat_history)
+                    if decision.history_allowed
+                    else ""
+                )
+                instruction = str(
+                    getattr(command, "conversation_instruction", "") or ""
+                ).strip()
+                if instruction:
+                    # The user's explicit constraint is task material, not a
+                    # model guess: hand it to the research planner verbatim.
+                    research_context = (
+                        f"{research_context}\n\nUser constraints (verbatim): {instruction}"
+                    ).strip()
                 web_tools = self.dependencies.resolve_web_tools(
                     command.user_input,
                     model_profile=route["model_profile"],
-                    conversation_context=(
-                        _tool_context(command.chat_history)
-                        if decision.history_allowed
-                        else ""
-                    ),
+                    conversation_context=research_context,
                     owner_thread_id=thread.id,
                     owner_turn_id=turn_id,
                     attachment_material=selected_attachment_material,
