@@ -1085,6 +1085,7 @@ class PersistentWebToolAgent(WebToolAgent):
         attachment_material: list[dict[str, Any]] | None = None,
         deep_requested: bool = False,
         resume_trace: dict[str, Any] | None = None,
+        resume_requested: bool = False,
     ) -> WebToolTrace:
         if not _env_flag("WEB_TOOL_ENABLED", default=True):
             return WebToolTrace(enabled=False)
@@ -1109,6 +1110,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
                 resume_trace=resume_trace,
+                resume_requested=resume_requested,
             )
         if deep_requested and self.research_service is not None:
             return self._resolve_deep_research(
@@ -1117,6 +1119,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
                 resume_trace=resume_trace,
+                resume_requested=resume_requested,
             )
 
         known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
@@ -1138,6 +1141,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
                 resume_trace=resume_trace,
+                resume_requested=resume_requested,
             )
         if (
             self.semantic_completion is not None
@@ -1160,6 +1164,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 owner_turn_id=owner_turn_id,
                 attachment_material=attachment_material,
                 resume_trace=resume_trace,
+                resume_requested=resume_requested,
             )
         focused_query = conversation_search_query(user_input, conversation_context)
         run = None
@@ -1393,6 +1398,7 @@ class PersistentWebToolAgent(WebToolAgent):
         owner_turn_id: str | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
         resume_trace: dict[str, Any] | None = None,
+        resume_requested: bool = False,
     ) -> WebToolTrace:
         """One model-directed research run over the existing tool gateway.
 
@@ -1414,12 +1420,13 @@ class PersistentWebToolAgent(WebToolAgent):
         operation_id = ""
         trace_error = ""
         persistence_error = ""
-        prior_run_calls: list[dict[str, Any]] = []
-        if isinstance(resume_trace, dict) and owner_turn_id:
+        prior_state: dict[str, Any] = {}
+        if owner_turn_id and (resume_trace is not None or resume_requested):
             # A crashed attempt has no committed turn snapshot, but its run
             # checkpoints do. The newest run for this turn is the freshest
             # source of inherited bodies; merge it after the turn snapshot.
-            prior_run_calls = self._latest_run_calls(owner_turn_id)
+            prior_state = self._latest_run_state(owner_turn_id)
+        prior_run_calls = list(prior_state.get("calls") or [])
         if service is not None:
             try:
                 kwargs: dict[str, Any] = {
@@ -1454,18 +1461,46 @@ class PersistentWebToolAgent(WebToolAgent):
         resume_calls: list[dict[str, Any]] = []
         resume_stop = ""
         same_question = True
-        if isinstance(resume_trace, dict):
+        resume_tasks: list[Any] = []
+        if isinstance(resume_trace, dict) or prior_run_calls:
             from src.application.research_continuity import merge_calls
 
-            raw_calls = resume_trace.get("calls")
-            raw_resume = resume_trace.get("resume_calls")
+            raw_calls = (
+                resume_trace.get("calls") if isinstance(resume_trace, dict) else []
+            )
+            raw_resume = (
+                resume_trace.get("resume_calls")
+                if isinstance(resume_trace, dict)
+                else []
+            )
             resume_calls = merge_calls(
                 raw_resume if isinstance(raw_resume, list) else [],
                 raw_calls if isinstance(raw_calls, list) else [],
             )
             resume_calls = merge_calls(resume_calls, prior_run_calls)
-            resume_stop = str(resume_trace.get("stop_reason") or "")
-            resume_query = str(resume_trace.get("query") or "")
+            resume_stop = str(
+                (
+                    resume_trace.get("stop_reason")
+                    if isinstance(resume_trace, dict)
+                    else ""
+                )
+                or prior_state.get("stop_reason")
+                or ""
+            )
+            resume_tasks = (
+                list(resume_trace.get("research_tasks") or [])
+                if isinstance(resume_trace, dict)
+                else []
+            ) or list(prior_state.get("tasks") or [])
+            resume_query = str(
+                (
+                    resume_trace.get("query")
+                    if isinstance(resume_trace, dict)
+                    else ""
+                )
+                or prior_state.get("query")
+                or ""
+            )
             if resume_query:
                 same_question = (
                     normalize_web_query(resume_query).canonical_query
@@ -1481,7 +1516,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     call["result"]["resumed"] = True
             try:
                 gate.seed_from_calls(resume_calls)
-                gate.seed_tasks(resume_trace.get("research_tasks") or [])
+                gate.seed_tasks(resume_tasks)
             except Exception:
                 # A malformed old trace must not block a new attempt; the
                 # model simply starts without the rebuilt source table.
@@ -1539,7 +1574,12 @@ class PersistentWebToolAgent(WebToolAgent):
         checkpoint_resume = resume_calls if same_question else []
 
         def continuity_snapshot() -> dict[str, Any]:
-            return {**gate.continuity_state(), "question": query}
+            snapshot = {**gate.continuity_state(), "question": query}
+            if run is not None:
+                from src.llm_usage import snapshot as usage_snapshot
+
+                snapshot["usage"] = usage_snapshot(run.id)
+            return snapshot
         messages = [
             {"role": "system", "content": system_prompt},
             {
@@ -1699,6 +1739,8 @@ class PersistentWebToolAgent(WebToolAgent):
             persistence_error = ""
         checkpoint_error = str(stop.get("checkpoint_error") or "")
         error = trace_error or persistence_error or checkpoint_error
+        from src.llm_usage import snapshot as usage_snapshot
+
         return WebToolTrace(
             query=user_input,
             calls=tuple(hydrated_calls),
@@ -1716,6 +1758,8 @@ class PersistentWebToolAgent(WebToolAgent):
             research_tasks=tuple(gate.tasks_snapshot()),
             resume_calls=tuple(resume_calls),
             continuity_gap=str(stop.get("completion_gap") or "")[:1000],
+            usage=usage_snapshot(run.id if run is not None else ""),
+            research_seconds=round(time.monotonic() - started, 3),
         )
 
     def _resolve_deep_research(
@@ -1726,6 +1770,7 @@ class PersistentWebToolAgent(WebToolAgent):
         owner_turn_id: str | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
         resume_trace: dict[str, Any] | None = None,
+        resume_requested: bool = False,
     ) -> WebToolTrace:
         """G18 deep-research pipeline (decisions 1-16).
 
@@ -1747,6 +1792,15 @@ class PersistentWebToolAgent(WebToolAgent):
         assert self.research_service is not None
         research_service = self.research_service
         resumed_run_id = str((resume_trace or {}).get("run_id") or "")
+        if not resumed_run_id and resume_requested and owner_turn_id:
+            loader = getattr(research_service, "latest_owned_by_turn", None)
+            if callable(loader):
+                try:
+                    latest = loader(owner_turn_id)
+                except Exception:
+                    latest = None
+                if latest is not None and str(getattr(latest, "status", "")) != "completed":
+                    resumed_run_id = str(getattr(latest, "id", "") or "")
         try:
             completed = None
             if resumed_run_id:
@@ -2114,32 +2168,40 @@ class PersistentWebToolAgent(WebToolAgent):
             answer_deadline=answer_deadline + ANSWER_GENERATION_RESERVE_SECONDS,
         )
 
-    def _latest_run_calls(self, turn_id: str) -> list[dict[str, Any]]:
-        """Bodies from the newest research run owned by this turn.
+    def _latest_run_state(self, turn_id: str) -> dict[str, Any]:
+        """Bodies and ledger from the newest research run owned by this turn.
 
         Used when a resumed attempt crashed before it could commit a new turn
         snapshot. The run's per-round checkpoint still holds the inherited and
-        newly read calls, so recovery does not depend on the chat row alone.
+        newly read calls plus the task ledger, so recovery does not depend on
+        the chat row alone.
         """
 
         service = self.research_service
         loader = getattr(service, "latest_owned_by_turn", None)
         if not callable(loader):
-            return []
+            return {}
         try:
             latest = loader(turn_id)
         except Exception:
-            return []
+            return {}
         context = getattr(latest, "research_context", None)
         if not isinstance(context, dict):
-            return []
+            return {}
         trace = context.get("tool_trace")
-        if not isinstance(trace, dict):
-            return []
-        calls = trace.get("calls")
-        if not isinstance(calls, list):
-            return []
-        return [dict(call) for call in calls if isinstance(call, dict)]
+        calls = trace.get("calls") if isinstance(trace, dict) else []
+        continuity = context.get("continuity")
+        continuity = continuity if isinstance(continuity, dict) else {}
+        return {
+            "calls": [dict(call) for call in calls if isinstance(call, dict)]
+            if isinstance(calls, list)
+            else [],
+            "tasks": continuity.get("tasks") or [],
+            "query": str(
+                getattr(latest, "query", "") or continuity.get("question") or ""
+            ),
+            "stop_reason": str(getattr(latest, "stop_reason", "") or ""),
+        }
 
     def _record_trace(
         self,

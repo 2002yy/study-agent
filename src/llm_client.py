@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, Literal
 from dotenv import load_dotenv
 
 from src.llm_context import compress_working_context
+from src.llm_usage import record_usage
 
 load_dotenv()
 
@@ -559,14 +560,19 @@ def stream_chat(
         request_max_retries=request_max_retries,
     )
     try:
+        started = time.monotonic()
         response = request_client.chat.completions.create(**request_kwargs)
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
 
     first_token_seen = False
     finish_reason = None
+    usage_obj = None
     try:
         for chunk in response:
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage is not None:
+                usage_obj = chunk_usage
             if should_cancel is not None and should_cancel():
                 return
             if not chunk.choices:
@@ -585,6 +591,12 @@ def stream_chat(
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
     finally:
+        record_usage(
+            usage_obj,
+            task_name=task_name or "",
+            model=str(request_kwargs.get("model") or ""),
+            seconds=time.monotonic() - started,
+        )
         close = getattr(response, "close", None)
         if callable(close):
             close()
@@ -631,14 +643,19 @@ async def async_stream_chat(
         request_max_retries=request_max_retries,
     )
     try:
+        started = time.monotonic()
         response = await request_client.chat.completions.create(**request_kwargs)
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
 
     first_token_seen = False
     finish_reason = None
+    usage_obj = None
     try:
         async for chunk in response:
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage is not None:
+                usage_obj = chunk_usage
             if not chunk.choices:
                 continue
             choice = chunk.choices[0]
@@ -655,6 +672,12 @@ async def async_stream_chat(
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
     finally:
+        record_usage(
+            usage_obj,
+            task_name=task_name or "",
+            model=str(request_kwargs.get("model") or ""),
+            seconds=time.monotonic() - started,
+        )
         close = getattr(response, "close", None)
         if callable(close):
             result = close()
@@ -706,7 +729,14 @@ def chat(
         request_max_retries=request_max_retries,
     )
     try:
+        started = time.monotonic()
         response = request_client.chat.completions.create(**request_kwargs)
+        record_usage(
+            getattr(response, "usage", None),
+            task_name=task_name or "",
+            model=str(request_kwargs.get("model") or ""),
+            seconds=time.monotonic() - started,
+        )
         if on_completion is not None:
             on_completion(getattr(response.choices[0], "finish_reason", None))
         return response.choices[0].message.content or ""
@@ -907,7 +937,14 @@ def run_tool_loop(
         if stop_state is not None:
             stop_state["model_calls"] = model_calls
         try:
+            request_started = time.monotonic()
             response = request_client.chat.completions.create(**request_kwargs)
+            record_usage(
+                getattr(response, "usage", None),
+                task_name=task_name or "",
+                model=str(request_kwargs.get("model") or ""),
+                seconds=time.monotonic() - request_started,
+            )
         except Exception as exc:
             if return_partial_on_error:
                 mark_stop("provider_error", f"{type(exc).__name__}: {exc}")
