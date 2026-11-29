@@ -11,6 +11,8 @@ only a note that has both a URL and read text is projected as evidence.
 
 from __future__ import annotations
 
+import pytest
+
 from typing import Any
 
 from src.application.chat_service import answer_validation_active
@@ -104,3 +106,9 @@ def test_a_deep_run_without_a_read_page_claims_no_source(tmp_path, monkeypatch):
     assert "https://" not in captured["rag_context"]
     # The research gap is stated, so the answer cannot pretend it verified.
     assert "没有取得任何已读取正文" in captured["rag_context"]
+
+@pytest.fixture(autouse=True)
+def _legacy_deep_engine(monkeypatch):
+    """This module asserts the frozen RQCE engine until it is deleted."""
+
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")

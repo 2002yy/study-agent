@@ -17,6 +17,8 @@ resulting sub-question was really searched.
 
 from __future__ import annotations
 
+import pytest
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -272,3 +274,9 @@ def test_a_first_round_without_the_needed_observation_adds_no_query(
     assert all(
         NEEDLE not in str(attempt.get("query", "")) for attempt in attempts
     )
+
+@pytest.fixture(autouse=True)
+def _legacy_deep_engine(monkeypatch):
+    """This module asserts the frozen RQCE engine until it is deleted."""
+
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
