@@ -134,3 +134,23 @@ URL、章节锚点、读取模式、视频时间段、OCR、评论页码、讨�
    记录继续按原 profile 校验。
 4. 重复查询保护是精确匹配；改写后的同义查询仍会消耗搜索额度，是否语义去重需要
    真实样本再决定。重复读取按有效参数区分，不做语义去重。
+
+## 7. 用量观测口径（2026-11-29）
+
+预算控制的是“允许花多少”；本节记录“实际花了多少”怎么算，两者不能互相冒充。
+
+1. **只信 provider 返回**：`src/llm_usage.py` 只统计响应里的 usage 字段
+   （prompt/completion/cached/miss/reasoning/total）。响应没带 usage 时
+   `usage_source=unavailable`、`cost_cny_upper=null`，不写 0。
+2. **费用是上界**：`usage_cost_cny()` 按账本配置的输入/输出单价计算；缓存折扣需要
+   单独的缓存单价，账本没配就不打折，`cost_note` 里写明。
+3. **归属要看 `attribution`**：
+   - `research_run:<run_id>`：自主与 Deep 路径自己绑定计费 scope，数字是该 run 的研究花费；
+   - `turn:<turn_id>`：语义路径的模型调用发生在聊天轮次 scope 内，数字包含本轮路由/规划
+     等非研究调用，不能当成纯研究成本。
+4. **`research_seconds`** 只覆盖自主研究循环本身，不含最终答案生成。
+5. **已知缺口**（如实记录，不用估算填补）：未启用 semantic/deep/autonomous 的确定性
+   工具循环路径不产出 usage；首轮 checkpoint 之前的崩溃无法续跑。
+6. 这些字段随 `WebToolTrace` 写入 turn 的 `rag_snapshot.web_tools`，实验记录以该处为准，
+   不从日志反推。
+
