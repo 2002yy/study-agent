@@ -1739,7 +1739,6 @@ class PersistentWebToolAgent(WebToolAgent):
             persistence_error = ""
         checkpoint_error = str(stop.get("checkpoint_error") or "")
         error = trace_error or persistence_error or checkpoint_error
-        from src.llm_usage import snapshot as usage_snapshot
 
         return WebToolTrace(
             query=user_input,
@@ -1758,7 +1757,7 @@ class PersistentWebToolAgent(WebToolAgent):
             research_tasks=tuple(gate.tasks_snapshot()),
             resume_calls=tuple(resume_calls),
             continuity_gap=str(stop.get("completion_gap") or "")[:1000],
-            usage=usage_snapshot(run.id if run is not None else ""),
+            usage=self._observed_usage(run.id if run is not None else "", owner_turn_id),
             research_seconds=round(time.monotonic() - started, 3),
         )
 
@@ -1780,6 +1779,7 @@ class PersistentWebToolAgent(WebToolAgent):
         memo and structured notes so the chat answer is genuinely informed by
         every round, not just the first page of hits.
         """
+        started = time.monotonic()
         stripped = user_input.strip()
         query = (
             stripped[len(DEEP_RESEARCH_PREFIX) :].strip() or stripped
@@ -1902,6 +1902,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 query=user_input,
                 calls=tuple(calls),
                 run_id=completed.id,
+                usage=self._observed_usage(completed.id, owner_turn_id),
+                research_seconds=round(time.monotonic() - started, 3),
             )
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -1915,6 +1917,10 @@ class PersistentWebToolAgent(WebToolAgent):
                 calls=tuple(calls),
                 error=error,
                 run_id=(run.id if run else ""),
+                usage=self._observed_usage(
+                    run.id if run else "", owner_turn_id
+                ),
+                research_seconds=round(time.monotonic() - started, 3),
             )
 
     def _resolve_semantic(
@@ -2166,7 +2172,33 @@ class PersistentWebToolAgent(WebToolAgent):
             # Retrieval keeps its own window; the turn continues with room to
             # write and verify the answer it just researched.
             answer_deadline=answer_deadline + ANSWER_GENERATION_RESERVE_SECONDS,
+            usage=self._observed_usage(run.id, owner_turn_id),
+            research_seconds=round(time.monotonic() - started, 3),
         )
+
+    def _observed_usage(
+        self, run_id: str, owner_turn_id: str | None = None
+    ) -> dict[str, Any]:
+        """Provider usage this research actually consumed.
+
+        The autonomous and deep paths bind their own spend scope, so their
+        calls are keyed by the research run. The semantic path issues its model
+        calls inside the chat turn's scope; falling back to that bucket is the
+        only honest attribution there, and the returned ``attribution`` says
+        which bucket the numbers came from.
+        """
+
+        from src.llm_usage import snapshot as usage_snapshot
+
+        if run_id:
+            usage = usage_snapshot(run_id)
+            if usage.get("calls"):
+                return {**usage, "attribution": f"research_run:{run_id}"}
+        if owner_turn_id:
+            usage = usage_snapshot(owner_turn_id)
+            if usage.get("calls"):
+                return {**usage, "attribution": f"turn:{owner_turn_id}"}
+        return usage_snapshot(run_id) if run_id else usage_snapshot()
 
     def _latest_run_state(self, turn_id: str) -> dict[str, Any]:
         """Bodies and ledger from the newest research run owned by this turn.

@@ -166,7 +166,7 @@ def snapshot(run_id: str | None = None) -> dict[str, Any]:
     with _LOCK:
         totals = _BY_RUN.get(key)
         if totals is None:
-            return {
+            payload: dict[str, Any] = {
                 "calls": 0,
                 "usage_calls": 0,
                 "prompt_tokens": 0,
@@ -179,7 +179,8 @@ def snapshot(run_id: str | None = None) -> dict[str, Any]:
                 "by_task": {},
                 "usage_source": "unavailable",
             }
-        payload = totals.to_dict()
+        else:
+            payload = totals.to_dict()
     if payload.get("usage_calls"):
         try:
             from src.llm_spend_guard import usage_cost_cny
