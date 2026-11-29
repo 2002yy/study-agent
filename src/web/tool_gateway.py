@@ -1442,6 +1442,10 @@ class GeneralWebGateway:
             value,
             timeout=max(1, int(left)),
             max_chars=max(500, min(max_chars, 20_000)),
+            # One budget for fetch *and* extraction: socket timeouts do not
+            # interrupt PDF parsing, which is where a dense document used to
+            # outlive the whole read window.
+            deadline=deadline,
         )
         browse_enabled = browse_allowed and not browse_tried
         if not result.ok:

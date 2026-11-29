@@ -562,6 +562,9 @@ class ExternalDataPolicyChatService(ChatService):
                 web_allowed=decision.web_allowed,
                 policy_reason=decision.reason,
                 research_resume=_research_resume_requested(command),
+                answer_only=bool(
+                    command.answer_only and command.web_context.strip()
+                ),
             )
             if web_use.run_tools:
                 from src.application.research_continuity import (

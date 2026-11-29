@@ -59,6 +59,8 @@ class ChatRequest(BaseModel):
     rag_min_score: float = Field(default=0.01, ge=0)
     web_context: str = ""
     web_context_run_id: str | None = None
+    # Answer from the supplied ResearchRun without running research again.
+    answer_only: bool = False
     web_policy: str | None = None
     web_consent: bool = False
     cloud_context_policy: str | None = None

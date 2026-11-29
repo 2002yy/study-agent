@@ -266,6 +266,8 @@ class ChatCommand:
     rag_min_score: float = 0.01
     web_context: str = ""
     web_context_run_id: str | None = None
+    # The caller supplies a finished ResearchRun and wants only the answer.
+    answer_only: bool = False
     continuation_of_turn_id: str | None = None
     retry_of_turn_id: str | None = None
     partial_reply: str = ""
@@ -834,6 +836,9 @@ class ChatService:
                 web_allowed=policy.get("web_allowed") is not False,
                 policy_reason=str(policy.get("reason", "allowed")),
                 research_resume=_research_resume_requested(command),
+                answer_only=bool(
+                    command.answer_only and command.web_context.strip()
+                ),
             )
             if web_use.run_tools:
                 from src.application.research_continuity import (
