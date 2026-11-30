@@ -13,54 +13,11 @@ from src.tools.persistent_web_agent import (
     PersistentWebToolAgent,
     autonomous_budget,
 )
-
-
-class FakeService:
-    def __init__(self) -> None:
-        self.created: list[tuple[str, dict]] = []
-        self.traces: list[tuple[str, dict]] = []
-        self.executed: list[str] = []
-
-    def create(self, query: str, **kwargs):
-        self.created.append((query, kwargs))
-        return SimpleNamespace(id="run-auto", version=1)
-
-    def begin_tool_trace(self, run_id: str) -> str:
-        return "op-auto"
-
-    def record_tool_trace(self, run_id: str, **kwargs) -> None:
-        self.traces.append((run_id, kwargs))
-
-    def tool_trace_cancel_requested(self, *_args) -> bool:
-        return False
-
-    def execute(self, run_id: str):
-        self.executed.append(run_id)
-        return SimpleNamespace(
-            id=run_id,
-            research_context={"deep": {}},
-            query_attempts=[],
-        )
-
-
-class FakeRunLoop:
-    def __init__(self, calls=None) -> None:
-        self.calls = calls or []
-        self.kwargs: list[dict] = []
-        self.messages: list[list[dict]] = []
-
-    def __call__(self, messages, **kwargs):
-        self.messages.append(messages)
-        self.kwargs.append(kwargs)
-        return list(self.calls)
-
-
-def _agent(run_loop, service=None):
-    return PersistentWebToolAgent(
-        gateway=SimpleNamespace(),
-        research_service=service or FakeService(),
-        run_loop=run_loop,
-    )
+from tests.support.autonomous import (
+    FakeRunLoop,
+    FakeService,
+    autonomous_agent as _agent,
+)
 
 
 def test_autonomous_loop_runs_inside_the_experiment_spend_scope(monkeypatch):

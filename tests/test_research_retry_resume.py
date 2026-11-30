@@ -11,7 +11,7 @@ from src.api.routes.web_lookup_routes import router
 from src.application.runtime_repository import get_chat_service, get_web_lookup_service
 from src.domain.runtime_entities import WebLookupRun
 from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX, PersistentWebToolAgent
-from tests.test_autonomous_research import FakeRunLoop
+from tests.support.autonomous import FakeRunLoop
 
 
 class _ResumableService:
