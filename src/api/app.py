@@ -28,23 +28,14 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 ASSETS_DIR = ROOT / "assets"
 
 @asynccontextmanager
-async def _deep_trigger_lifespan(_app: FastAPI):
+async def _app_lifespan(_app: FastAPI):
     """Start the background workers, best effort.
 
-    Two workers, and they are independent: the Deep trigger, and - since
-    QD-3e - the persistent research coordinator.
-
-    Deep recovery must never be a condition for serving chat: if the worker cannot start, the
-    application still comes up and the next explicit start can retry. Shutdown is bounded and
-    never waits out a running Deep call.
-
-    The research coordinator follows the same rule, and it has one more:
-    it only starts when an executor has been configured, because an
-    executor calls a model and a model call costs money. A coordinator with
-    no executor is a worker that scans forever and accomplishes nothing, so
-    the production path refuses to start one rather than pretending to be
-    alive. A research that was not advanced is still durable - it is in the
-    database, and the next start picks it up.
+    The Deep trigger is gone (its executor was retired). The persistent research
+    coordinator stays optional: it only starts when an executor is configured,
+    because an executor calls a model and a model call costs money. A research
+    that was not advanced is still durable - it is in the database, and the next
+    start picks it up.
     """
 
     import logging
@@ -57,13 +48,6 @@ async def _deep_trigger_lifespan(_app: FastAPI):
             "starting the server and paste the same value once in the app's "
             "settings (访问令牌)."
         )
-    try:
-        from src.application.runtime_repository import get_deep_trigger_runner
-
-        get_deep_trigger_runner().start()
-    except Exception:
-        logger.exception("deep trigger startup failed")
-
     coordinator = None
     try:
         from src.application.runtime_repository import get_research_coordinator
@@ -75,12 +59,6 @@ async def _deep_trigger_lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        try:
-            from src.application.runtime_repository import get_deep_trigger_runner
-
-            get_deep_trigger_runner().stop()
-        except Exception:
-            logger.exception("deep trigger shutdown failed")
         if coordinator is not None:
             try:
                 from src.application.research_production import (
@@ -93,7 +71,7 @@ async def _deep_trigger_lifespan(_app: FastAPI):
 
 
 
-app = FastAPI(title="Study Agent API", version="0.1.0", lifespan=_deep_trigger_lifespan)
+app = FastAPI(title="Study Agent API", version="0.1.0", lifespan=_app_lifespan)
 if ASSETS_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
 

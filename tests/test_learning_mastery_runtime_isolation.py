@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,12 +10,9 @@ from fastapi.testclient import TestClient
 from src.api import app
 from src.api.routes import session_routes
 from src.application.chat_service import ChatCommand
-from src.application.deep_publication import DeepPublicationService
 from src.application.learning_resume import LearningResumeService
-from src.application.standard_continuation import StandardContinuationService
 from src.domain.learning_truth import UnderstandingClaimResult, UnderstandingEvidence
 from tests.test_chat_service import _service as chat_service
-from tests.test_deep_publication import ctx as deep_publication_context  # noqa: F401
 from tests.test_learning_closure_truth import (
     _convergence,
     _evaluation,
@@ -24,8 +20,6 @@ from tests.test_learning_closure_truth import (
     _service as closure_service,
 )
 from tests.test_lookup_terminal import QUERY, deterministic_trace
-from tests.test_standard_handoff import Gateway, saved_parent as saved_parent  # noqa: F401
-from tests.test_deep_publication import planner
 
 
 def _snapshot(database):
@@ -112,39 +106,6 @@ def isolation_case(request, tmp_path, runtime_test_context, monkeypatch):
             assert turn.rag_snapshot["lookup_terminal"]["state"] == "ESCALATE_STANDARD"
 
         owner, method = service, "complete_turn"
-    elif kind == "standard":
-        repository, runs, parent, created = request.getfixturevalue("saved_parent")
-        service = StandardContinuationService(
-            repository,
-            runs,
-            Gateway(),
-            clock=lambda: created + timedelta(seconds=3),
-            planner_factory=lambda: planner,
-        )
-
-        def action():
-            outcome = service.continue_pending(
-                parent_turn_id=parent.id, thread_id=parent.thread_id
-            )
-            assert outcome.status == "completed" and outcome.child_run_id
-            assert outcome.result["publication_authority"] is False
-
-        owner, method = service, "continue_pending"
-    elif kind == "deep4a":
-        _publication, repository, runs, parent, _prepared = request.getfixturevalue(
-            "deep_publication_context"
-        )
-        service = DeepPublicationService(repository, runs)
-
-        def action():
-            outcome = service.process(
-                parent_turn_id=parent.id, thread_id=parent.thread_id
-            )
-            assert outcome.status == "audited"
-            assert outcome.result["publication_authority"] is False
-            assert outcome.result["judge_authority"] == "none"
-
-        owner, method = service, "process"
     else:
         assert kind == "ui"
         repository = runtime_test_context.repository
@@ -175,17 +136,13 @@ def isolation_case(request, tmp_path, runtime_test_context, monkeypatch):
     return repository.database, action, owner, method, truth
 
 
-@pytest.mark.parametrize(
-    "isolation_case", ["lookup", "standard", "deep4a", "ui"], indirect=True
-)
+@pytest.mark.parametrize("isolation_case", ["lookup", "ui"], indirect=True)
 def test_research_and_ordinary_ui_preserve_populated_durable_truth(isolation_case):
     database, action, _owner, _method, _truth = isolation_case
     _assert_isolated(database, action)
 
 
-@pytest.mark.parametrize(
-    "isolation_case", ["lookup", "standard", "deep4a", "ui"], indirect=True
-)
+@pytest.mark.parametrize("isolation_case", ["lookup", "ui"], indirect=True)
 def test_m6_writer_mutation_is_detected_at_each_real_boundary(
     isolation_case, monkeypatch
 ):

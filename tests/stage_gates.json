@@ -516,14 +516,12 @@
       "tests/test_stage_gates_policy.py"
     ],
     "standard_handoff_consumer": [
-      "tests/test_standard_handoff.py",
       "tests/test_lookup_terminal.py",
       "tests/test_chat_service.py",
       "tests/test_research_recovery.py",
       "tests/test_semantic_recovery.py",
       "tests/test_runtime_sqlite_repository.py",
       "tests/test_stage_gates_policy.py",
-      "tests/test_standard_execution.py",
       "tests/test_research_run_recovery.py",
       "tests/test_persistent_web_agent.py",
       "tests/test_chat_turn_cancellation.py",
@@ -535,18 +533,12 @@
       "tests/test_web_tool_agent.py"
     ],
     "standard_research_loop": [
-      "tests/test_standard_continuation.py",
-      "tests/test_standard_binding_projection.py",
-      "tests/test_standard_binding.py",
-      "tests/test_standard_research.py",
-      "tests/test_standard_handoff.py",
       "tests/test_lookup_terminal.py",
       "tests/test_chat_service.py",
       "tests/test_research_recovery.py",
       "tests/test_semantic_recovery.py",
       "tests/test_runtime_sqlite_repository.py",
       "tests/test_stage_gates_policy.py",
-      "tests/test_standard_execution.py",
       "tests/test_research_run_recovery.py",
       "tests/test_persistent_web_agent.py",
       "tests/test_chat_turn_cancellation.py",
@@ -558,10 +550,6 @@
       "tests/test_web_tool_agent.py"
     ],
     "standard_fact_binding": [
-      "tests/test_standard_binding.py",
-      "tests/test_standard_research.py",
-      "tests/test_standard_handoff.py",
-      "tests/test_standard_execution.py",
       "tests/test_stage_gates_policy.py"
     ],
     "conversation_answer_input": [
