@@ -4,7 +4,19 @@
 >
 > **产品目标**：体验接近 ChatGPT 的通用聊天与研究 Agent，覆盖自然聊天、自主研究、持续交互、智能 UI、多模态和工具执行；教学是专业场景。**部署仍限可信环境的单用户**；多用户身份/数据/费用隔离未实现。
 
-## 0. Current Handoff（2026-11-29，冷启动）
+## 0. Current Handoff（2026-11-30，冷启动）
+
+### 2026-11-30 研究引擎单一化批次 1：自主引擎接管，旧 G18/RQCE Deep 执行器已删除
+
+- 前置已合入：`#734`（默认自主 Deep，`main@9c30ddfb`）、`#733`（T1 归因与退役审计文档，`2cc390c3`）、`#735`（重试同一 run + trace 进度 + 浏览器夹具迁移，`main@ae53fa00`）。
+- **旧执行器已删**：`WebLookupService._execute_deep`（约 1030 行）、G18 深研辅助/常量、`src/web/research/deep_planner.py`（350 行）、`PersistentWebToolAgent._resolve_deep_research`（162 行）、`WEB_DEEP_BACKEND` 回退开关与 `planner` 注入参数。
+- **不再静默回退**：显式深度请求或旧 run 续跑在自主引擎不可用时返回明确错误（“旧深度研究引擎已退役…”）；对 `research_mode="deep"` 的旧 run 执行直接拒绝，不把它当标准研究重跑。
+- **自动升级链仍只读**：`deep_trigger`/`deep_continuation`/`deep_execution`（Deep-1/2/3）未删；其唯一执行入口（旧 deep 执行器）已不存在，触发条件（`lookup_terminal=ESCALATE_STANDARD` + `standard_continuation`）在现有数据中从未出现（本地库 70 轮 0 次）。留待批次 2 决定迁移或删除。
+- **研究中途转向**：自主 run 的 `steer` 现在明确返回 409（“请先停止，再用继续研究”），不再写入一个引擎不会消费的 steering 回执；旧 run 的 steering 记录保持可读。
+- **停止原因契约**：`deadline` 只由已删旧执行器写入，现列为只读 legacy 原因（`LEGACY_RESEARCH_STOP_REASONS`）；新写入仍校验可写集合，前端标签保持不变。
+- **测试**：删除 9 个旧深测模块（约 2200 行）与 3 个 planner 专属模块；`test_spend_production_wiring` 的 planner 计费用例改写为真实 `llm_client.chat` 链路；新增 `test_research_steer_autonomous.py`。受影响集合**146 passed**，真实栈浏览器**26 passed**，Ruff 干净，mypy baseline **111/125**。
+- **已知缺口（批次 2）**：① 后台自动升级到深度研究目前无执行器；② 自主深度研究尚未消费附件材料/重算（原多模态离线验收随旧引擎删除）；③ `steering_plan` 等旧转向辅助仍留在代码中未调用。真实付费实验仍需单独预算授权。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、`budget_authorization=unchanged`、`decision=legacy_deep_executor_deleted`。
 
 ### 2026-11-29 崩溃恢复不依赖聊天快照、真实用量观测
 

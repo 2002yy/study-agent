@@ -324,7 +324,7 @@ def test_multi_aspect_explicit_research_uses_standard_recovery_not_legacy_deep()
                    for call in trace.calls if call["name"] == "web_search")
 
 
-def test_auto_deep_does_not_slice_an_absent_explicit_prefix(monkeypatch):
+def test_auto_deep_without_the_autonomous_engine_reports_retirement(monkeypatch):
     queries = []
 
     class ResearchService:
@@ -339,8 +339,11 @@ def test_auto_deep_does_not_slice_an_absent_explicit_prefix(monkeypatch):
     trace = PersistentWebToolAgent(research_service=ResearchService()).resolve(
         "opus5.5 performance comparison"
     )
-    assert not trace.error
-    assert queries == ["opus5.5 performance comparison"]
+    # No silent fallback: without the autonomous engine the request is refused
+    # and nothing is created or sliced.
+    assert "旧深度研究引擎已退役" in trace.error
+    assert queries == []
+    assert trace.run_id == ""
 
 
 def test_web_tool_loop_total_budget_is_not_the_page_read_cap(monkeypatch):
@@ -557,24 +560,30 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     assert "stored body" in captured["second_recalled"]["content"]
 
 
-def test_deep_resume_reuses_the_prior_run(monkeypatch):
-    monkeypatch.delenv("WEB_AUTONOMOUS_DEEP", raising=False)
-
+def test_a_legacy_deep_run_resume_is_refused_with_a_reason():
     class ResearchService:
         def __init__(self):
             self.created: list[tuple] = []
             self.executed: list[str] = []
+            self.traces: list[tuple] = []
 
         def create(self, *args, **kwargs):
             self.created.append((args, kwargs))
-            return SimpleNamespace(id="web_lookup_new")
+            return SimpleNamespace(id="web_lookup_new", research_context={})
+
+        def begin_tool_trace(self, _run_id):
+            return "op-new"
+
+        def record_tool_trace(self, run_id, **kwargs):
+            self.traces.append((run_id, kwargs))
+
+        def tool_trace_cancel_requested(self, *_args):
+            return False
 
         def execute(self, run_id):
             self.executed.append(run_id)
             return SimpleNamespace(
-                id=run_id,
-                research_context={"deep": {"notes": []}},
-                query_attempts=[],
+                id=run_id, research_context={"deep": {"notes": []}}, query_attempts=[]
             )
 
     service = ResearchService()
@@ -593,10 +602,12 @@ def test_deep_resume_reuses_the_prior_run(monkeypatch):
         },
     )
 
-    assert service.executed == ["web_lookup_old"]
+    # An RQCE/G18 run cannot be replayed by the autonomous loop and the retired
+    # executor is gone: refuse it explicitly instead of forking a new run.
+    assert "旧深度研究引擎已退役" in trace.error
     assert service.created == []
-    assert trace.run_id == "web_lookup_old"
-    assert not trace.error
+    assert service.executed == []
+    assert trace.run_id == ""
 
 
 def _read_call(read_id, url, content, *, max_chars=8000, source_id="S01"):

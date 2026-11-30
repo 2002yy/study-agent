@@ -128,9 +128,9 @@ def test_autonomous_is_off_by_default_and_skips_github_workflows(monkeypatch):
     assert loop2.kwargs and loop2.kwargs[0]["task_name"] != "autonomous_research"
 
 
-def test_explicit_deep_defaults_to_autonomous_and_keeps_a_rollback(monkeypatch):
+def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkeypatch):
     monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
-    monkeypatch.delenv("WEB_DEEP_BACKEND", raising=False)
+    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
     monkeypatch.delenv("WEB_AUTONOMOUS_DEEP_ENABLED", raising=False)
     service = FakeService()
     loop = FakeRunLoop()
@@ -143,14 +143,14 @@ def test_explicit_deep_defaults_to_autonomous_and_keeps_a_rollback(monkeypatch):
     assert "30 searches" in loop.messages[0][0]["content"]
     assert service.traces[0][0] == "run-auto"
 
-    # The frozen pipeline is still reachable as an explicit rollback.
-    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
+    # The retired switch no longer selects an engine: the autonomous loop runs
+    # and the deleted legacy executor is never invoked.
     service2 = FakeService()
     loop2 = FakeRunLoop()
     agent2 = _agent(loop2, service2)
     agent2.resolve("deep topic", research_intent=True, deep_requested=True)
-    assert service2.executed == ["run-auto"]
-    assert not loop2.kwargs
+    assert loop2.kwargs[0]["task_name"] == "autonomous_research"
+    assert service2.executed == []
 
 
 def test_budget_blocks_only_the_exhausted_kind():

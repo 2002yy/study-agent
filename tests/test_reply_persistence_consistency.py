@@ -17,7 +17,6 @@ from src.repositories.web_lookup_repository import UNEXECUTED_SUPPLEMENT_WARNING
 from src.web.research.steering_replies import (
     LIFECYCLE_CLOSED,
     LIFECYCLE_OPEN,
-    LIFECYCLE_SUPERSEDED,
     apply_analysis,
     content_state,
     find_reply,
@@ -77,72 +76,6 @@ def _with_analysis(service, repository, run_id, reply_id, operation_id, *, round
     )
     _checkpoint(service, repository, run_id, context, operation_id)
     return context
-
-
-def test_a_stale_mark_survives_the_persistence_merge(tmp_path):
-    """B1: an invalidation that the merge refused would leave a stale judgment live."""
-    service, repository, run = _started(tmp_path)
-    operation = service.begin_tool_trace(run.id)
-    steered = service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-    entry_id = steered.research_context["deep"]["steering"][0]["id"]
-    reply_id = reply_id_for_steering(run.id, entry_id)
-    _with_analysis(service, repository, run.id, reply_id, operation)
-    before = _durable_reply(repository, run.id, reply_id)
-    assert before["stage"] == "analysis"
-    assert before["stale"] is False
-
-    # The service's own update path marks judgments older than the new round.
-    context = dict(repository.get(run.id).research_context)
-    deep = dict(context["deep"])
-    service._deep_update_steering_replies(
-        context,
-        deep,
-        run.id,
-        incorporated=[{"id": "later-addition", "kind": "addition", "round": 2}],
-    )
-    _checkpoint(service, repository, run.id, context, operation)
-
-    after = _durable_reply(repository, run.id, reply_id)
-    assert after["stale"] is True, "the invalidation must survive the persistence merge"
-    assert after["content_version"] > before["content_version"]
-    assert "last_conflict" not in after
-    # The reader sees the invalidation too, not just the database.
-    projected = reply_projection(
-        repository.get(run.id).research_context,
-        run_id=run.id,
-        turn_id="turn1",
-        active=True,
-    )
-    assert find_reply(projected, reply_id)["stale"] is True
-
-
-def test_a_supersede_survives_the_persistence_merge(tmp_path):
-    """B1 (correction path): a replaced term must not stay live after a checkpoint."""
-    service, repository, run = _started(tmp_path)
-    operation = service.begin_tool_trace(run.id)
-    steered = service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-    entry_id = steered.research_context["deep"]["steering"][0]["id"]
-    reply_id = reply_id_for_steering(run.id, entry_id)
-    _with_analysis(service, repository, run.id, reply_id, operation)
-    before = _durable_reply(repository, run.id, reply_id)
-    assert before["lifecycle"] == LIFECYCLE_OPEN
-
-    context = dict(repository.get(run.id).research_context)
-    deep = dict(context["deep"])
-    deep["corrections"] = [
-        {"steering_id": entry_id, "old": "自动编辑", "new": "批量脚本"}
-    ]
-    service._deep_update_steering_replies(
-        context,
-        deep,
-        run.id,
-        incorporated=[{"id": entry_id, "kind": "correction", "round": 2}],
-    )
-    _checkpoint(service, repository, run.id, context, operation)
-
-    after = _durable_reply(repository, run.id, reply_id)
-    assert after["lifecycle"] == LIFECYCLE_SUPERSEDED
-    assert after["stale"] is True
 
 
 def test_a_steer_accepted_before_the_terminal_write_is_frozen_by_it(tmp_path):
@@ -259,42 +192,6 @@ def test_the_terminal_projection_states_its_authority(tmp_path):
 def _steering_ids(repository, run_id):
     deep = repository.get(run_id).research_context.get("deep") or {}
     return [str(entry.get("id")) for entry in (deep.get("steering") or []) if isinstance(entry, dict)]
-
-
-def test_a_superseded_reply_is_never_reopened_by_a_stale_executor(tmp_path):
-    """P0: `open -> superseded` is one-way, including across a persistence merge.
-
-    A stale executor still holding the pre-correction snapshot must not revive an
-    invalidated judgment just because its research round is newer.
-    """
-    service, repository, run = _started(tmp_path)
-    operation = service.begin_tool_trace(run.id)
-    steered = service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-    entry_id = steered.research_context["deep"]["steering"][0]["id"]
-    reply_id = reply_id_for_steering(run.id, entry_id)
-    before_correction = _with_analysis(service, repository, run.id, reply_id, operation)
-    stale_snapshot = dict(before_correction)
-
-    # The correction is accepted and persisted: the judgment is superseded.
-    context = dict(repository.get(run.id).research_context)
-    deep = dict(context["deep"])
-    deep["corrections"] = [{"steering_id": entry_id, "old": "自动编辑", "new": "批量脚本"}]
-    service._deep_update_steering_replies(
-        context, deep, run.id, incorporated=[{"id": entry_id, "kind": "correction", "round": 2}]
-    )
-    _checkpoint(service, repository, run.id, context, operation)
-    assert _durable_reply(repository, run.id, reply_id)["lifecycle"] == LIFECYCLE_SUPERSEDED
-
-    # A stale executor checkpoints its pre-correction open snapshot.
-    _checkpoint(service, repository, run.id, dict(stale_snapshot), operation)
-
-    after = _durable_reply(repository, run.id, reply_id)
-    assert after["lifecycle"] == LIFECYCLE_SUPERSEDED, "a superseded reply must not be reopened"
-    assert (after.get("last_conflict") or {}).get("reason") == "superseded_reopen"
-    projected = reply_projection(
-        repository.get(run.id).research_context, run_id=run.id, turn_id="turn1", active=True
-    )
-    assert find_reply(projected, reply_id)["lifecycle"] == LIFECYCLE_SUPERSEDED
 
 
 def test_a_supplement_accepted_before_completion_survives_it(tmp_path):

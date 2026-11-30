@@ -9,7 +9,6 @@ The three risks under review:
 * a stale writer's snapshot never outranks the durable terminal state.
 """
 
-import json
 
 from src.application.web_lookup_service import WebLookupService
 from src.infrastructure.sqlite.database import RuntimeDatabase
@@ -94,93 +93,6 @@ def test_cancelled_run_freezes_replies_and_refuses_late_writes(tmp_path):
     assert find_reply(repository.get(run.id).research_context["steering_replies"], reply_id)[
         "lifecycle"
     ] == LIFECYCLE_CLOSED
-
-
-def test_failed_run_freezes_replies(tmp_path, monkeypatch):
-    from tests.test_deep_planner_production import (
-        POLICY,
-        ScriptedGateway,
-        _production_service,
-        _result,
-    )
-
-    monkeypatch.setenv("WEB_RESEARCH_STEERING_BUDGET_POLICY", json.dumps(POLICY))
-    gateway = ScriptedGateway({"photoshop": [_result("https://example.org/automation", "自动化接口")]})
-    service, _ = _production_service(tmp_path, monkeypatch, gateway)
-    run = service.create(
-        "比较 Photoshop 和开源替代品",
-        owner_thread_id="thread-1", owner_turn_id="turn-1", research_mode="deep",
-    )
-    original_search = gateway.search
-    injected = False
-
-    def search(query, *, max_items=10):
-        nonlocal injected
-        if not injected:
-            injected = True
-            service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-        return original_search(query, max_items=max_items)
-
-    gateway.search = search
-
-    def completion(instruction, payload):
-        if "sub_questions" in instruction:
-            return json.dumps({"sub_questions": ["photoshop 自动化接口"]})
-        # Fail after the supplement was accepted and one round really ran.
-        raise RuntimeError("planner exploded")
-
-    service.planner._completion = completion
-    service.execute(run.id, raise_on_error=False)
-    latest = service.repository.get(run.id)
-    assert latest.status == "failed"
-    replies = latest.research_context.get("steering_replies") or []
-    assert replies
-    assert all(reply["lifecycle"] == LIFECYCLE_CLOSED for reply in replies)
-    assert all(reply["lifecycle_closed_by"] == "run_terminal" for reply in replies)
-    assert all(reply["closed_run_status"] == "failed" for reply in replies)
-
-
-def test_completed_run_freezes_replies(tmp_path, monkeypatch):
-    from tests.test_deep_planner_production import (
-        POLICY,
-        ScriptedGateway,
-        _production_service,
-        _result,
-    )
-
-    monkeypatch.setenv("WEB_RESEARCH_STEERING_BUDGET_POLICY", json.dumps(POLICY))
-    gateway = ScriptedGateway({"photoshop": [_result("https://example.org/automation", "自动化接口")]})
-    service, _ = _production_service(tmp_path, monkeypatch, gateway)
-
-    def completion(instruction, payload):
-        if "sub_questions" in instruction:
-            return json.dumps({"sub_questions": ["photoshop 自动化接口"]})
-        return json.dumps({"done": True, "additional": [], "compute": None,
-                           "steering_understandings": [], "interim_analysis": None})
-
-    service.planner._completion = completion
-    run = service.create(
-        "比较 Photoshop 和开源替代品",
-        owner_thread_id="thread-1", owner_turn_id="turn-1", research_mode="deep",
-    )
-    original_search = gateway.search
-    injected = False
-
-    def search(query, *, max_items=10):
-        nonlocal injected
-        if not injected:
-            injected = True
-            service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-        return original_search(query, max_items=max_items)
-
-    gateway.search = search
-    completed = service.execute(run.id)
-    replies = completed.research_context["steering_replies"]
-    assert replies
-    assert all(reply["lifecycle"] == LIFECYCLE_CLOSED for reply in replies)
-    # Not "running": the provenance must name the state actually being written.
-    assert all(reply["lifecycle_closed_by"] == "run_terminal" for reply in replies)
-    assert all(reply["closed_run_status"] == "completed" for reply in replies)
 
 
 def test_a_late_open_snapshot_never_reopens_a_closed_reply():

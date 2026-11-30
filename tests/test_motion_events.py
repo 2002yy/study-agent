@@ -402,29 +402,6 @@ def test_the_motion_trace_is_bounded():
     assert len(context["revision_events"]) == MAX_RECORDED_EVENTS
     assert context["revision_events"][-1]["cause"] == str(MAX_RECORDED_EVENTS + 4)
 
-def test_the_service_records_the_condition_event_that_caused_the_change(tmp_path):
-    """Wiring control: the trace is written where the state change happens."""
-
-    from tests.test_reply_persistence_consistency import _started
-
-    service, repository, run = _started(tmp_path)
-    service.steer(run.id, content="再考虑 Agent 自动编辑", request_id="req-1")
-    context = dict(repository.get(run.id).research_context)
-    deep = dict(context["deep"])
-
-    service._deep_update_steering_replies(
-        context,
-        deep,
-        run.id,
-        incorporated=[{"id": "s2", "kind": "addition", "round": 2}],
-    )
-
-    events = context.get("revision_events") or []
-    assert [event["kind"] for event in events] == [CONDITION_ADDED]
-    assert events[0]["round"] == 2
-    assert events[0]["cause"]
-
-
 def test_the_event_detail_is_bounded():
     event = _event(
         CONDITION_ADDED,

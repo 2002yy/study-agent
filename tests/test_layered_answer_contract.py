@@ -258,16 +258,6 @@ def test_a_later_supplement_marks_the_opening_as_not_covering_it():
 
 
 # -- the planner opening is validated ---------------------------------------
-def test_the_planner_accepts_a_general_opening_and_rejects_a_specific_one():
-    from src.web.research.deep_planner import _validated_opening
-
-    assert _validated_opening("这是稳定的通用说明：取决于任务类型与现有运行时。")
-    assert _validated_opening("最新版本比上个版本快 35%，官方已经确认。") == ""
-    assert _validated_opening("x" * 400) == ""
-    assert _validated_opening(None) == ""
-
-
-# -- end to end: the persisted answer is substantive ------------------------
 def test_the_persisted_assistant_message_is_a_layered_answer(tmp_path):
     """The reader sees real content, not only the research summary in the UI."""
 
