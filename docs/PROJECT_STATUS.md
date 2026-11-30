@@ -6,6 +6,26 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-11-30 研究引擎单一化收口：一套自主执行入口，五万行旧栈退役
+
+- 已合并：#735（1a）、#736（1b）、#737（2a）、#738（2b）、#739（2c）、
+  #740（2d，main@9e3425d8），累计净删除约 **5.4 万行**。
+- **唯一研究执行入口**：/chat → 
+esolve_web_tools → _resolve_autonomous（standard/deep 预算）。
+  旧 /research-runs/{id}/search、claim engine、active runtime、Deep/Standard 升级链全部删除。
+- **普通研究默认自主**：生产组合根显式装配 
+un_loop；WEB_AUTONOMOUS_RESEARCH 关闭时
+  不再回退旧语义链（2e 删除 _resolve_semantic 及其测试），只剩共享 web 工具路径。
+- **附件能力恢复**：自主研究提示词接收已解析的附件正文（有界、标注“非联网证据”）；
+  续跑复用 run 上已存材料，不新增解析/视觉/付费调用。
+- **旧 run 只读**：GET/list/events 与 nswer_only 保留；retry/resume 仅接受 autonomous run。
+- 完整入口/共享能力/历史兼容清单见
+  docs/research_quality/RESEARCH_ENGINE_RETIREMENT_AUDIT_20261130.md §6。
+- 下一批（P1）：研究中追加问题改为“确认停止并以新要求继续（保留已读资料）”或“保留输入”，
+  不再返回 409；随后进入真实研究质量验收（T1 需单独预算授权）。
+- priority=P0/P1、loop=static、owner=research/engine、dynamic_evidence=none、
+  udget_authorization=unchanged、decision=research_engine_single_entry_merged。
+
 ### 2026-11-30 研究引擎单一化批次 1：自主引擎接管，旧 G18/RQCE Deep 执行器已删除
 
 - 前置已合入：`#734`（默认自主 Deep，`main@9c30ddfb`）、`#733`（T1 归因与退役审计文档，`2cc390c3`）、`#735`（重试同一 run + trace 进度 + 浏览器夹具迁移，`main@ae53fa00`）。

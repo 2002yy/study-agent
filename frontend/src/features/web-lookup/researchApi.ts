@@ -188,63 +188,6 @@ function wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export async function createResearchRun(
-  query: string,
-  maxItems = 8,
-  requestOptions: ResearchRequestOptions = {},
-): Promise<ResearchLookupResponse> {
-  const run = await requestJson<ResearchRunPayload>("/research-runs", {
-    method: "POST",
-    signal: requestOptions.signal,
-    body: JSON.stringify({
-      query,
-      max_items: maxItems,
-      owner_thread_id: requestOptions.ownerThreadId,
-      parent_run_id: requestOptions.parentRunId,
-      create_request_id: requestOptions.createRequestId,
-      suggestion_status: requestOptions.suggestionStatus ?? "not_checked",
-    }),
-  });
-  return toResponse(run);
-}
-
-export async function loadResearchFollowUpCandidate(
-  threadId: string,
-  query: string,
-  requestOptions: ResearchRequestOptions = {},
-): Promise<ResearchFollowUpCandidate> {
-  return requestJson<ResearchFollowUpCandidate>(
-    `/sessions/${encodeURIComponent(threadId)}/research-runs/follow-up-candidate?query=${encodeURIComponent(query)}`,
-    { signal: requestOptions.signal },
-  );
-}
-
-export async function steerResearchRun(
-  runId: string,
-  content: string,
-  requestOptions: ResearchRequestOptions = {},
-): Promise<ResearchLookupResponse> {
-  const run = await requestJson<ResearchRunPayload>(
-    `/research-runs/${encodeURIComponent(runId)}/steer`,
-    {
-      method: "POST",
-      signal: requestOptions.signal,
-      body: JSON.stringify({ content }),
-    },
-  );
-  return toResponse(run);
-}
-
-export async function executeResearchRun(
-  runId: string,
-  requestOptions: ResearchRequestOptions = {},
-): Promise<ResearchLookupResponse> {
-  const run = await requestJson<ResearchRunPayload>(
-    `/research-runs/${encodeURIComponent(runId)}/search`,
-    { method: "POST", signal: requestOptions.signal },
-  );
-  return toResponse(run);
-}
 
 export async function retryResearchRun(
   runId: string,

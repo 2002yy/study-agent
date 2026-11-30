@@ -8,7 +8,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 from urllib.parse import urlsplit
@@ -32,7 +32,6 @@ from src.web.research_recovery import (
     recovery_budget,
     user_supplied_urls,
 )
-from src.web.semantic_recovery import ResearchEpisode, ResearchSemanticSession
 from src.web.site_pool import platform_map_instruction
 from src.web.tool_evidence import admit_tool_evidence
 
@@ -1184,20 +1183,10 @@ class PersistentWebToolAgent(WebToolAgent):
                 resume_trace=resume_trace,
                 resume_requested=resume_requested,
             )
-        if (
-            self.semantic_completion is not None
-            and not known_source
-            and self.research_service is not None
-            and not _requires_planned_tools(user_input)
-            and not user_input.strip().startswith(DEEP_RESEARCH_PREFIX)
-        ):
-            return self._resolve_semantic(
-                user_input, conversation_context=conversation_context,
-                owner_thread_id=owner_thread_id, owner_turn_id=owner_turn_id,
-                history_allowed=history_allowed,
-                attachment_material=attachment_material,
-                research_intent=research_intent,
-            )
+        # One research engine only. A composition that did not wire the
+        # autonomous loop must not silently fall back to the retired semantic
+        # chain; the plan/tool loop below is the shared web-tool path, not a
+        # second research pipeline.
         if _requires_deep_research(user_input) and self.research_service is not None:
             if self._use_autonomous_deep(
                 resume_trace=resume_trace,
@@ -1863,259 +1852,6 @@ class PersistentWebToolAgent(WebToolAgent):
                 "旧深度研究引擎已退役：自主引擎是唯一的深度研究路径。"
                 "请新建深度研究；旧引擎创建的研究可以查看或重新生成答案，但不能续跑。"
             )
-        )
-
-    def _resolve_semantic(
-        self, user_input: str, *, conversation_context: str,
-        owner_thread_id: str | None, owner_turn_id: str | None,
-        history_allowed: bool,
-        attachment_material: list[dict[str, Any]] | None = None,
-        research_intent: bool = False,
-    ) -> WebToolTrace:
-        service = self.research_service
-        assert service is not None
-        if user_input.strip() in {"停止", "取消", "停止研究", "取消研究", "stop", "cancel"}:
-            return WebToolTrace(error="ResearchCancelled: Research cancelled by user")
-        prior = service.active_semantic_episode(owner_thread_id or "") if history_allowed else None
-        # No stored/assistant-generated evidence is imported into a new run.
-        if attachment_material:
-            run = service.create(user_input, owner_thread_id=owner_thread_id,
-                                 owner_turn_id=owner_turn_id, run_kind="chat_tool_loop",
-                                 attachment_material=attachment_material)
-        else:
-            run = service.create(user_input, owner_thread_id=owner_thread_id,
-                                 owner_turn_id=owner_turn_id, run_kind="chat_tool_loop")
-        operation_id = service.begin_tool_trace(run.id)
-        episode = prior or ResearchEpisode(
-            task_id=run.id, thread_id=owner_thread_id or "",
-            original_question=user_input.strip(),
-            questions=[{"id": "rq-question", "question": user_input.strip()[:500]}],
-            source_run_id=run.id, source_run_version=run.version,
-        )
-        budget = recovery_budget(episode.original_question)
-        current_budget = recovery_budget(user_input)
-        if current_budget.hard_seconds > budget.hard_seconds:
-            budget = current_budget
-        started = time.monotonic()
-        answer_deadline = started + budget.hard_seconds
-        settlement_admission = None
-        semantic_completion = self.semantic_completion
-        task_identity = None
-        from src.application.spend_admission_factory import (
-            build_settlement_admission,
-            settlement_admission_enabled,
-        )
-
-        if settlement_admission_enabled():
-            from src.application.admitted_chat import admitted_completion_for
-            from src.llm_client import effective_attempts, get_model_name
-
-            settlement_admission = build_settlement_admission(
-                model=get_model_name("flash"),
-                kind="research",
-                scope_id=operation_id,
-                # Same attempt ceiling the transport reserves.
-                attempts=effective_attempts("flash"),
-            )
-            if settlement_admission is not None:
-                semantic_completion = admitted_completion_for(
-                    self.semantic_completion,
-                    settlement_admission,
-                    estimate_output_tokens=1400,
-                )
-                # One operation, one quota file; each stage is a send inside that
-                # operation. Round 1 is the interpreter and its bounded
-                # follow-ups, not a second operation.
-                def task_identity(stage: str) -> str:
-                    return f"{operation_id}#r1#{stage}"
-        session = ResearchSemanticSession(
-            semantic_completion,
-            deadline=answer_deadline - budget.finalization_reserve,
-            should_cancel=lambda: service.tool_trace_cancel_requested(run.id, operation_id),
-            history_allowed=history_allowed,
-            task_identity=task_identity,
-        )
-        calls: list[dict[str, Any]] = []
-        error = ""
-        plan: list[dict[str, str]] = []
-        focused = ""
-        admitted = False
-        try:
-            decision = session.interpret(episode, user_input,
-                                         history=conversation_context if prior and not research_topic(user_input) else "",
-                                         active_task_exists=prior is not None)
-            from src.web.conversation_query import is_research_resume
-
-            if is_research_resume(user_input) and decision.intent == "NEW_RESEARCH":
-                raise ValueError("retry_is_not_new_topic")
-            if decision.intent in {"ABSTAIN", "ANSWER"}:
-                raise ValueError("semantic_abstain_no_new_evidence")
-            if decision.intent == "NEW_RESEARCH":
-                episode = ResearchEpisode(
-                    task_id=run.id, thread_id=owner_thread_id or "",
-                    original_question=user_input.strip(), questions=decision.unresolved_questions,
-                    constraints=decision.constraints_delta,
-                    previous_task_id=prior.task_id if prior else "",
-                    source_run_id=run.id, source_run_version=run.version,
-                )
-            elif prior is None:
-                raise ValueError("no_active_episode")
-            else:
-                old = {q["id"]: q["question"] for q in episode.questions}
-                proposed = {q["id"]: q["question"] for q in decision.unresolved_questions}
-                if not set(old) <= set(proposed):
-                    raise ValueError("original_rq_removed")
-                frozen_questions = [{"id": q["id"], "question": old.get(q["id"], q["question"])}
-                                    for q in decision.unresolved_questions]
-                delta = dict(decision.constraints_delta)
-                if decision.intent == "CONTINUE_ACTIVE_RESEARCH":
-                    delta.pop("platform_scope", None)
-                episode = replace(episode, questions=frozen_questions,
-                                  constraints={**episode.constraints, **delta})
-            plan = decision.proposed_queries
-            declared_scope = episode.constraints.get("platform_scope", "general")
-            if declared_scope != "general":
-                from src.web.site_pool import platform_scope_keys
-
-                scope = platform_scope_keys(declared_scope)
-                if not scope or any(row.get("site_key") not in scope for row in plan):
-                    raise ValueError("site_scope_invalid")
-            focused = episode.original_question
-            admitted = True
-        except Exception as exc:
-            # Only explicit subjects or proven whole-turn retry controls may use
-            # the old deterministic path. Unknown follow-ups never become queries.
-            from src.web.conversation_query import is_research_resume
-
-            # D2: only a malformed *decision payload* may fall back to the
-            # deterministic planning/reading chain, and only for a turn the
-            # router already authorised as external research.  Cancellation,
-            # permission and security-validation failures never become a
-            # guessed subject.
-            payload_shape_failure = str(exc) in {
-                "decision_fields",
-                "decision_binding",
-                "query_binding",
-            }
-            if service.tool_trace_cancel_requested(run.id, operation_id):
-                service.finish_tool_trace_cancel(run.id, operation_id)
-                return WebToolTrace(
-                    query=user_input,
-                    calls=tuple(calls),
-                    error="ResearchCancelled: Research cancelled by user",
-                    run_id=run.id,
-                )
-            restrict_fallback = (
-                str(exc) == "site_scope_invalid"
-                or bool(prior and prior.constraints.get("platform_scope", "general") != "general")
-            )
-            if restrict_fallback:
-                focused = ""
-            elif prior and is_research_resume(user_input):
-                focused = prior.original_question
-                episode = prior
-            elif (
-                research_topic(user_input)
-                or (research_intent and payload_shape_failure)
-            ) and len(user_input.strip()) <= 4096:
-                focused = user_input.strip()
-                episode = ResearchEpisode(
-                    task_id=run.id, thread_id=owner_thread_id or "", original_question=focused,
-                    questions=[{"id": "rq-question", "question": focused[:500]}],
-                    previous_task_id=prior.task_id if prior else "",
-                    source_run_id=run.id, source_run_version=run.version,
-                )
-            else:
-                error = f"SemanticRecovery blocked: {type(exc).__name__}: {exc}"
-            calls.append({"name": "research_semantic_fallback", "arguments": {},
-                          "result": {"reason": type(exc).__name__,
-                                     "detail": str(exc)[:200],
-                                     "known_subject": bool(focused),
-                                     "degraded_to_deterministic": bool(focused)}})
-        if focused:
-            # A newly interpreted topic cannot extend the deadline inherited from
-            # the current run. A short new topic may reduce it to Lookup. The
-            # exception is a plan that asks several questions: the inherited
-            # window was sized from the wording alone and is too small for it,
-            # so widening to the standard window is what lets every planned
-            # question be searched instead of only the first.
-            planned = recovery_budget(focused, plan)
-            needed = started + planned.hard_seconds
-            answer_deadline = (
-                max(answer_deadline, needed)
-                if planned.mode == "standard"
-                else min(answer_deadline, needed)
-            )
-            budget = planned
-            session.deadline = answer_deadline - budget.finalization_reserve
-            session.episode = episode
-            calls.extend(recover_public_research(
-                self.gateway, focused, budget=budget, started_at=started,
-                answer_deadline=answer_deadline, semantic_session=session,
-                query_plan=plan, should_cancel=session.should_cancel,
-            ))
-            attempts = [*episode.attempts, *[
-                {"query": str(c["arguments"]["query"])[:500],
-                 "outcome": " ".join([
-                     str(c["result"].get("status", "unknown")),
-                     str(c["result"].get("reason") or ""),
-                     str(c["arguments"].get("site_key") or ""),
-                     ",".join(str(item) for item in c["result"].get("providers_attempted", [])),
-                 ]).strip()[:100]}
-                for c in calls if c.get("name") == "web_search"
-            ], *[
-                {"query": str(c.get("arguments", {}).get("url") or "").split("?", 1)[0][:500],
-                 "outcome": " ".join([
-                     "read" if c["result"].get("ok") is True else "read_failed",
-                     str(c["result"].get("method") or ""),
-                     str(c["result"].get("error_code") or c["result"].get("adequacy_reason") or ""),
-                 ]).strip()[:100]}
-                for c in calls if c.get("name") == "web_read"
-            ][-4:]][-8:]
-            from src.web.tool_evidence import _public_url
-
-            leads = [{"url": str(c["arguments"].get("url", ""))[:500],
-                      "status": "related_read" if c["result"].get("answer_eligible") else "unrelated_or_failed_read",
-                      "reason": str(c["result"].get("adequacy_reason") or c["result"].get("error") or "")[:300],
-                      "summary": str(c["result"].get("content") or c["result"].get("readme") or "")[:300]}
-                     for c in calls if c.get("name") == "web_read" and _public_url(c.get("arguments", {}).get("url"))][-5:]
-            episode = replace(episode, attempts=attempts, source_leads=leads)
-        calls.append({"name": "research_semantics", "arguments": {}, "result": {
-            "model_calls": len(session.events), "events": session.events,
-            "intent": session.decision.intent if admitted and session.decision else "FALLBACK",
-            "decision_admitted": admitted,
-            "task_id": episode.task_id, "question_coverage": sorted(session.body_questions),
-            "coverage_kind": "relevance_only_not_support_or_adequacy",
-        }})
-        if session.should_cancel():
-            service.finish_tool_trace_cancel(run.id, operation_id)
-            return WebToolTrace(
-                query=user_input,
-                calls=tuple(calls),
-                error="ResearchCancelled: Research cancelled by user",
-                run_id=run.id,
-            )
-        preview = WebToolTrace(
-            query=user_input, calls=tuple(calls), run_id=run.id
-        )
-        try:
-            service.record_tool_trace(
-                run.id, calls=calls, source_block=preview.context_block(), error=error,
-                operation_id=operation_id, semantic_episode=episode.to_dict() if focused or prior else None,
-                semantic_events=session.events,
-            )
-        except Exception as exc:
-            error = f"ResearchRun record failed: {type(exc).__name__}: {exc}"
-        return WebToolTrace(
-            query=user_input,
-            calls=tuple(calls),
-            error=error,
-            run_id=run.id,
-            # Retrieval keeps its own window; the turn continues with room to
-            # write and verify the answer it just researched.
-            answer_deadline=answer_deadline + ANSWER_GENERATION_RESERVE_SECONDS,
-            usage=self._observed_usage(run.id, owner_turn_id),
-            research_seconds=round(time.monotonic() - started, 3),
         )
 
     def _observed_usage(

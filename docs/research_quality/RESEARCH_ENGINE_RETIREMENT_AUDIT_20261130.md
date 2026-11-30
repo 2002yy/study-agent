@@ -121,3 +121,63 @@ ead_id 与真实读取结果（标题、链接、正文预览、状态）；
 
 注意：实时进度必须来自研究过程中持续写入的通用字段；若 	ool_trace.calls 只在结束时
 落库，需要先补写入时机，而不是伪造阶段。
+
+## 6. 批次 2 收口与生产入口清单（2026-11-30）
+
+### 已合并
+
+| 批次 | PR | 内容 |
+| --- | --- | --- |
+| 1a | #735 | 重试复用同一 run、trace 进度、浏览器夹具迁移 |
+| 1b | #736 | 删除 RQCE/G18 Deep 执行器、规划器与专属测试 |
+| 2a | #737 | 删除 Deep-1..3 / Standard 自动升级链、交接、执行、发布 |
+| 2b | #738 | 普通研究默认自主；旧 run 续跑明确拒绝 |
+| 2c | #739 | 附件材料进入自主研究提示词（复用既有解析/视觉/权限） |
+| 2d | #740 | 删除旧标准研究执行栈、claim engine、active runtime、旧评测重放执行 |
+
+累计净删除约 **5.4 万行**（生产 + 测试，不含本批）。
+
+### 生产研究执行入口（唯一一套）
+
+1. POST /chat → ChatService.start_turn/generate/stream → 
+esolve_web_tools →
+   PersistentWebToolAgent.resolve → _resolve_autonomous（standard / deep 两档预算）。
+2. 确定性快捷路径（不进入研究执行器）：用户提供 URL、GitHub/PR、平台 site_key、
+   视频/ASR/OCR 等由 known_source / _requires_planned_tools 走共享工具链。
+3. 非研究工具调用：WebToolAgent 共享 web 工具循环。
+4. 只复用已存来源生成答案：nswer_only（不重跑研究）。
+
+/research-runs/{id}/search 已删除；
+etry/
+esume 只接受 
+un_kind=autonomous_research，
+旧 run 返回 409 并提示新建研究或在聊天中继续。WEB_AUTONOMOUS_RESEARCH 关闭时不再回退语义链，
+只保留共享 web 工具路径。
+
+### 共享能力（保留）
+
+搜索路由与 provider 兜底、浏览器/HTTP 读取、PDF/视频/ASR/OCR、GitHub 工具、
+候选排序与证据门禁、引用与来源绑定、任务账本与 recall、spend guard 与 usage、
+附件解析与受控视觉、shadow telemetry（只读观测）。
+
+### 历史兼容层（只读）
+
+旧 run 的 GET/list/events、nswer_only、deep.notes/deep.steps 只读投影、
+LEGACY_RESEARCH_STOP_REASONS / LEGACY_RESEARCH_FAILURE_CODES（旧值可读、新 writer 不可写）、
+前端 recovery 面板对 autonomous run 的恢复提示。
+
+### 本批删除（2e）
+
+- 前端无调用方的 webLookupController.lookup、createResearchRun/executeResearchRun/
+  loadResearchFollowUpCandidate 包装与专属测试。
+- _resolve_semantic（253 行）及其 20 个专属语义回退测试、2 个语义授权守卫测试。
+
+### 明确残留与下一批
+
+- 
+esearch_shadow_seam 等旧语义辅助模块已无生产入口，仍有测试引用，留待按需清理。
+- 研究中追加问题的交互仍是 steer → 409；下一批改为“确认停止并以新要求继续
+  （复用 continuation_of_turn_id，保留已读资料）”或“保留输入待研究结束”，
+  不恢复旧转向执行系统，不自动触发付费调用。
+- 真实研究质量（T1）需单独预算授权后执行。
+

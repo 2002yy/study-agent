@@ -172,35 +172,6 @@ class DeterministicResearchService:
         pass
 
 
-def test_malformed_decision_degrades_for_authorised_research():
-    service = DeterministicResearchService()
-    agent = PersistentWebToolAgent(
-        gateway=FakeGateway(), research_service=service, semantic_completion=_malformed_completion,
-    )
-
-    trace = agent.resolve(
-        "帮我比较流萤在两种配置下的伤害和资源投入，参考我上传的角色截图。",
-        research_intent=True,
-    )
-
-    assert "SemanticRecovery blocked" not in (trace.error or "")
-    assert any(call["name"] == "web_search" for call in trace.calls)
-    fallback = next(call for call in trace.calls if call["name"] == "research_semantic_fallback")
-    assert fallback["result"]["detail"] == "decision_fields"
-    assert fallback["result"]["degraded_to_deterministic"] is True
-
-
-def test_malformed_decision_still_blocks_without_research_authorisation():
-    service = DeterministicResearchService()
-    agent = PersistentWebToolAgent(
-        gateway=FakeGateway(), research_service=service, semantic_completion=_malformed_completion,
-    )
-
-    trace = agent.resolve("帮我比较流萤在两种配置下的伤害和资源投入", research_intent=False)
-
-    assert "SemanticRecovery blocked" in (trace.error or "")
-    assert not any(call["name"] == "web_search" for call in trace.calls)
-
 @pytest.fixture(autouse=True)
 def _legacy_deep_engine(monkeypatch):
     """This module asserts the frozen RQCE engine until it is deleted."""

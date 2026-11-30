@@ -165,26 +165,19 @@ def test_ordinary_research_runs_autonomously_when_the_loop_is_wired(monkeypatch)
     assert service.created[0][1]["research_mode"] == "standard"
 
 
-def test_ordinary_research_falls_back_when_no_loop_is_wired(monkeypatch):
-    from src.tools.web_agent import WebToolTrace
-
+def test_no_wired_loop_never_enters_the_retired_semantic_chain(monkeypatch):
     calls: list[str] = []
     agent = PersistentWebToolAgent(
         gateway=SimpleNamespace(),
         research_service=FakeService(),
         semantic_completion=lambda **_kwargs: None,
     )
-    monkeypatch.setattr(
-        agent,
-        "_resolve_semantic",
-        lambda *args, **kwargs: calls.append("semantic") or WebToolTrace(),
-    )
+    trace = agent.resolve("compare two libraries", research_intent=True)
 
-    agent.resolve("compare two libraries", research_intent=True)
-
-    # No research loop was wired: ordinary research stays on the path that can
-    # actually run instead of pretending the autonomous engine is available.
-    assert calls == ["semantic"]
+    # One research engine: an unwired composition keeps the shared web-tool
+    # path and never silently falls back to the retired semantic pipeline.
+    assert calls == []
+    assert trace is not None
 
 
 def test_budget_blocks_only_the_exhausted_kind():
