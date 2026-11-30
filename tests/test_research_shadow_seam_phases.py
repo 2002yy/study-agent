@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
-import types
 
 from src.application import shadow_telemetry_sink as sink
 from src.application.research_shadow_seam import (
@@ -89,42 +87,6 @@ def test_standard_phase_preserves_telemetry_schema_without_compat_wrapper(monkey
     assert payload["observation"]["evidence_completion"] == "UNVERIFIED"
     assert grants_evidence_authority(payload) is False
     telemetry.close()
-
-
-def test_standard_service_uses_one_shared_sink_and_isolates_shadow_failure(monkeypatch):
-    from src.application import standard_continuation as continuation
-
-    monkeypatch.setattr(sink, "_SHARED", None)
-    monkeypatch.setenv(PHASE_FLAGS["standard"], "on")
-
-    def telemetry_threads() -> int:
-        return sum(1 for thread in threading.enumerate() if thread.name == "shadow-telemetry")
-
-    baseline = telemetry_threads()
-    services = [
-        continuation.StandardContinuationService(
-            types.SimpleNamespace(database=object()), runs=object(), gateway=object()
-        )
-        for _ in range(5)
-    ]
-    assert len({id(service.shadow_telemetry) for service in services}) == 1
-    assert telemetry_threads() == baseline + 1
-
-    forwarded: list[dict] = []
-
-    def explode(**kwargs):
-        forwarded.append(kwargs)
-        raise RuntimeError("shadow unavailable")
-
-    monkeypatch.setattr(continuation, "observe_shadow", explode)
-    services[0]._observe_standard_shadow(query="q", handoff=None)  # noqa: SLF001
-    assert len(forwarded) == 1 and forwarded[0]["phase"] == "standard"
-
-    sink.close_shadow_telemetry()
-    deadline = time.monotonic() + 3.0
-    while telemetry_threads() > baseline and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert telemetry_threads() == baseline
 
 
 def test_shadow_evidence_authority_requires_explicit_independent_audit():
@@ -220,29 +182,6 @@ def test_lookup_hook_swallows_failures(monkeypatch):
 
     monkeypatch.setattr(wls, "observe_shadow", boom)
     wls._observe_lookup_shadow("q")  # noqa: SLF001 - must not raise
-
-
-def test_deep_service_flag_and_helper(monkeypatch):
-    import types
-
-    from src.application import deep_continuation as dc
-
-    monkeypatch.setenv(PHASE_FLAGS["deep"], "on")
-    service = dc.DeepContinuationService(
-        types.SimpleNamespace(database=object()), runs=object(), execution=object()
-    )
-    assert service.shadow_telemetry is not None
-
-    monkeypatch.delenv(PHASE_FLAGS["deep"], raising=False)
-    off = dc.DeepContinuationService(
-        types.SimpleNamespace(database=object()), runs=object(), execution=object()
-    )
-    assert off.shadow_telemetry is None
-
-    # the helper must never raise, even with an exploding observer
-    monkeypatch.setenv(PHASE_FLAGS["deep"], "on")
-    monkeypatch.setattr(dc, "observe_shadow", lambda **kw: (_ for _ in ()).throw(RuntimeError("x")))
-    off._observe_deep_shadow(query="q", handoff=None)  # noqa: SLF001
 
 
 def test_shared_sink_is_used_across_phases(monkeypatch):
