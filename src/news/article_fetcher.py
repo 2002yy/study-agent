@@ -269,6 +269,18 @@ def _try_jina(url: str, timeout: int, max_chars: int) -> tuple[str, str]:
     return "", ""
 
 
+def _looks_like_pdf_url(url: str) -> bool:
+    """A PDF endpoint is not always spelled `.pdf`.
+
+    Publishers expose the same document as `/paper/pdf`, `/pdf/123` or
+    `/download?format=pdf`. The path, not the query, decides: a `/pdf` suffix
+    is the document, while `/pdfs/` is a different segment and must not match.
+    """
+
+    path = str(url or "").split("?", 1)[0].split("#", 1)[0].lower()
+    return path.endswith(".pdf") or path.endswith("/pdf") or "/pdf/" in path
+
+
 def fetch_article_read_result(
     url: str,
     timeout: int = 8,
@@ -314,8 +326,7 @@ def fetch_article_read_result(
         )
 
     try:
-        lower_path = url.split("?", 1)[0].lower()
-        pdf_url = lower_path.endswith(".pdf") or "/pdf/" in lower_path
+        pdf_url = _looks_like_pdf_url(url)
         if pdf_url:
             data, final_url, content_type, reason = _fetch_binary_payload(
                 url, timeout=timeout, max_bytes=max(max_bytes, 12_000_000)
@@ -358,10 +369,13 @@ def fetch_article_read_result(
         )
         if reason == "non_html_resource":
             lowered = (content_type or "").lower()
-            looks_pdf = "pdf" in lowered or (final_url or url).split("?")[0].lower().endswith(".pdf")
+            looks_pdf = "pdf" in lowered or _looks_like_pdf_url(final_url or url)
             if looks_pdf:
+                # The HTML probe already paid for the first response; a PDF
+                # served from a non-`.pdf` endpoint is still a PDF and gets the
+                # binary cap. Reusing the 2 MiB HTML cap refused 3-10 MB papers.
                 data, final_url, content_type, reason = _fetch_binary_payload(
-                    url, timeout=timeout, max_bytes=max_bytes
+                    url, timeout=timeout, max_bytes=max(max_bytes, 12_000_000)
                 )
                 if not reason:
                     text = raw_content.pdf_text(

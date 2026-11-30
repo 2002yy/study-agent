@@ -428,3 +428,53 @@ def test_cached_read_does_not_inflate_read_count():
     )
     trace = WebToolTrace(calls=calls, evidence_calls=calls, require_discovery=False)
     assert trace.to_dict()["read_count"] == 1
+
+def test_to_dict_reports_mutually_exclusive_read_quality_counts():
+    from src.tools.web_agent import WebToolTrace
+
+    calls = (
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://a.example"},
+            "result": {"ok": True, "url": "https://a.example", "content": "x" * 900},
+        },
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://b.example"},
+            "result": {"ok": True, "url": "https://b.example", "content": "short"},
+        },
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://c.example"},
+            "result": {
+                "ok": True,
+                "url": "https://c.example",
+                "content": "blocked",
+                "answer_eligible": False,
+            },
+        },
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://d.example"},
+            "result": {"ok": False, "url": "https://d.example", "error": "http_403"},
+        },
+    )
+    trace = WebToolTrace(calls=calls, require_discovery=False)
+
+    report = trace.to_dict()
+
+    assert report["read_attempts"] == 4
+    assert report["read_failed"] == 1
+    assert report["read_unusable"] == 1
+    assert report["read_usable"] == 2
+    assert report["read_short"] == 1
+    assert report["read_body_chars"] == 912
+    assert (
+        report["read_attempts"]
+        == report["read_failed"] + report["read_unusable"] + report["read_usable"]
+    )
+    # Short and long bodies are both evidence; the counts never promote them.
+    assert sorted(item["url"] for item in report["used_sources"]) == [
+        "https://a.example",
+        "https://b.example",
+    ]

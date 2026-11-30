@@ -22,6 +22,7 @@ class FakeService:
         *,
         cancel: bool = False,
         operation_id: str = "op-auto",
+        latest: Any | None = None,
     ) -> None:
         self.run = run or SimpleNamespace(
             id="run-auto",
@@ -30,6 +31,7 @@ class FakeService:
         )
         self.cancel = cancel
         self.operation_id = operation_id
+        self.latest = latest
         self.created: list[tuple[str, dict]] = []
         self.traces: list[tuple[str, dict]] = []
         self.begun: list[str] = []
@@ -56,7 +58,7 @@ class FakeService:
         return self.cancel
 
     def latest_owned_by_turn(self, _turn_id: str):
-        return None
+        return self.latest
 
     def finish_tool_trace_cancel(self, run_id: str, operation_id: str):
         self.cancelled.append((run_id, operation_id))

@@ -13,10 +13,13 @@
 | 职责 | 唯一负责者 | 不负责 |
 | --- | --- | --- |
 | 研究状态与恢复 | `WebLookupRepository` + `WebLookupService`（create / begin_tool_trace / checkpoint / complete / fail / cancel / latest_owned_by_turn）；chat 侧 `research_continuity` | 不做检索决策，不调模型 |
-| 检索及读取调度 | `AutonomousToolBudget`（配额、去重、读身份、缓存、来源表、任务清单）；`run_tool_loop` 的并行分组 | 不决定研究问题，不写最终答案 |
+| 检索及读取调度 | `AutonomousToolBudget`（`src/tools/research_budget.py`：配额、去重、读身份、缓存、来源表、任务清单）；`run_tool_loop` 的并行分组 | 不决定研究问题，不写最终答案 |
 | 模型调用与预算 | `llm_client.run_tool_loop`（轮次/截止/停止原因）+ `llm_spend_guard`（reserve/ledger/scope）+ `llm_usage`（用量归因） | 不解释证据，不持久化研究状态 |
 | 证据整理与发布 | `admit_tool_evidence`、`WebToolTrace.to_dict`、`web_lookup_service.record_tool_trace` 投影、`chat_research_publication` | 不重试研究，不改预算 |
 | 诊断与性能观测 | `stop_state` 键、`recovery_summary`、`exploration_reads`、`provider_errors`、`performance_budget`、shadow telemetry（只读） | 不得成为判定或支付的依据 |
+
+检索调度与预算上限已物理归入 `src/tools/research_budget.py`；`persistent_web_agent.py`
+只保留执行上下文、恢复解析、提示词组装与持久化适配。
 
 `_resolve_autonomous` 只做**组装**：解析恢复状态 → 建/取 run → 建预算闸门 → 组提示词 →
 调一次 `run_tool_loop` → 结算并写最终 trace。它不应再承载上述任何一类职责的实现细节。
@@ -47,7 +50,25 @@
 - **恢复标注**：被恢复的调用一律标 `resumed=True`，结果同样带 `resumed`；问题不同（规范化后
   不等）时标 `cross_task=True`，并在提示词里声明这些读取是线索、不能当作本轮新证据。
 - **本轮证据边界**：恢复调用只用于重建来源表/读取表；本轮 `evidence_calls` 只来自本轮采纳结果，
-  恢复调用不重复计数为读取，也不计入 `read_count`。
+  恢复调用不重复计数为读取，也不计入 `read_count`。闸门判定不可用的读取（空正文、读取失败、
+  JS/反爬挑战页，或显式 `answer_eligible=False`）在结果上同时标 `read_usable=False` 与
+  `answer_eligible=False`，只能作为探索记录，不能进入 `evidence_calls`。
+
+### 1.1 读取语义分级（2026-12-01 修订，冻结）
+
+五个问题必须分开回答，不能用一个阈值代替：
+
+| # | 问题 | 判定者 | 规则 |
+| --- | --- | --- | --- |
+| 1 | 网络读取是否成功 | reader / provider | `ok` 为真；否则 `failed` |
+| 2 | 返回内容是否真实可用 | `classify_read_outcome` | 空正文、JS shell、反爬挑战页 → `unusable` |
+| 3 | 正文是否足够充分、是否值得继续读 | `classify_reader_result`（`short_doc` 等） | 只是继续读取的提示，不是证据裁决 |
+| 4 | 内容是否具有答案证据资格 | `classify_read_outcome` + admission | 1 成功且 2 可用即可；短正文仍有资格 |
+| 5 | 最终是否被答案采纳 | `admit_tool_evidence` / 引用绑定 | 独立的采纳与引用统计 |
+
+因此：**`SHORT_CHAR_THRESHOLD`（800）不是证据门禁**。短正文可以被引用；只有读取失败、
+空正文、反爬/JS 壳页和显式不可用才被拒绝。`read_usable` 表示“结构上可用”（进入来源表与
+缓存），`answer_eligible` 只在这类不可用时为 `false`。
 - **只读旧 run**：`retry`/`resume` 只接受 `run_kind=autonomous_research`；旧 run 返回 409，
   可查看 / 导出 / `answer_only`，不可续跑。
 - **附件**：续跑优先复用 run 上已存的 `attachment_material`；调用方没有新附件时才回填。
@@ -130,17 +151,21 @@ create(status=pending)
 这些闭包是本文件第 1–3 节契约的实际写者，却靠外围变量隐式连接；重构目标是把它们变成
 带显式字段的执行上下文对象，且不改变任何顺序与归属。
 
-## 5. 分批精简顺序
+## 5. 分批精简顺序与状态（2026-11-30 更新）
 
 1. **冻结**（本文件 + `tests/test_autonomous_execution_contract.py`）：顺序、恢复标注、
-   续跑状态无正文、取消终态、预算作用域与答案预留。
-2. **显式上下文**：把上述闭包收进 `_AutonomousExecution`（同一模块），字段即第 4 节的状态表；
-   `_resolve_autonomous` 只做组装与结算。
-3. **恢复解析**：把 `prior_state` / `resume_*` / `same_question` / 续跑提示词提成纯函数，
-   输入是 `(resume_trace, prior_state, query)`，输出是显式数据结构。
-4. **提示词组装**：问题、上下文、附件、续跑块拼装与预算数字分离，便于单独测试。
-5. **测试去重**：`FakeService` / `FakeRunLoop` / `_agent` 及各类临时 service 收敛到一个测试
-   支撑模块，专项测试只声明差异。
+   续跑状态无正文、取消终态、预算作用域与答案预留。**已完成**。
+2. **显式上下文**：把上述闭包收进 `_AutonomousExecution`，字段即第 4 节的状态表；
+   `_resolve_autonomous` 只做组装与结算。**已完成**（415 → 276 行）。
+3. **恢复解析**：`prior_state` / `resume_*` / `same_question` / 续跑提示提取为
+   `_resume_plan` + `_continuation_block`，输入是显式数据。**已完成**。
+4. **提示词组装**：问题、上下文、附件、续跑块与预算数字收进 `_research_messages`，
+   与执行状态分离。**已完成**（`_resolve_autonomous` 245 行）。
+5. **测试去重**：`FakeService` / `FakeRunLoop` / `autonomous_agent` 收敛到
+   `tests/support/autonomous.py`；`test_persistent_web_agent` 的内联 service 与
+   `_ResumeService` 已迁移。**已完成第一轮**。仍保留：该文件里两处刻意不同的 fake
+   （六次超时的唯一 run id、必须拒绝 legacy Deep 的 `execute` 守卫）、`test_d1_r0_d2_fixes`
+   的 `FakeGateway`、以及各文件自带的 gateway stub；它们的差异本身是测试意图，不再强行合并。
 
 ## 6. 守卫测试映射
 
@@ -150,6 +175,8 @@ create(status=pending)
 | 被取代的写者不能写 | `tests/test_research_run_recovery.py::test_stale_owner_cannot_write_after_new_operation_takes_over`、`tests/test_research_sigkill.py::test_the_killed_process_cannot_write_after_being_replaced` |
 | 每轮检查点在终态之前 | `tests/test_autonomous_research.py::test_partial_rounds_are_persisted_before_the_final_trace` |
 | 失败仍保留部分证据 | `tests/test_autonomous_research.py::test_provider_failure_keeps_partial_calls_and_reports_the_error` |
+| 损坏的读取不得成为证据 | `tests/test_autonomous_execution_contract.py::test_an_unusable_read_is_exploration_not_answer_evidence` |
+| 短正文仍是证据 | `tests/test_autonomous_execution_contract.py::test_a_short_but_normal_read_remains_answer_evidence` |
 | 研究在实验作用域内 | `tests/test_autonomous_research.py::test_autonomous_loop_runs_inside_the_experiment_spend_scope` |
 | 用量归因 run → turn | `tests/test_research_usage_attribution.py` |
 | 被杀后的检查点恢复 | `tests/test_research_process_recovery.py`、`tests/test_research_sigkill.py` |

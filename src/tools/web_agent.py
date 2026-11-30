@@ -328,12 +328,14 @@ def research_completion_gap(
         if str(result.get("kind") or "web_page") == "web_page"
     ]
     if page_reads:
-        adequacy = [classify_reader_result(result) for result in page_reads]
-        if not any(item.adequate for item in adequacy):
-            shapes = ", ".join(sorted({item.shape for item in adequacy}))
+        from src.web.research.read_adequacy import BLOCKED_SHAPES, classify_reader_result
+
+        shapes = {classify_reader_result(result).shape for result in page_reads}
+        if shapes and shapes <= BLOCKED_SHAPES:
+            rendered = ", ".join(sorted(shapes))
             return (
                 "The reads returned no usable body "
-                f"({shapes}). This is an extraction failure, not proof the "
+                f"({rendered}). This is an extraction failure, not proof the "
                 'information is missing. Retry those URLs with mode="browse" '
                 "or read a different source before answering."
             )
@@ -697,6 +699,42 @@ class WebToolTrace:
                     if call_errors
                     else "联网搜索没有返回可用来源，本回答未使用联网来源"
                 )
+        from src.web.research.read_adequacy import (
+            READ_FAILED,
+            READ_USABLE,
+            SHORT_CHAR_THRESHOLD,
+            classify_read_outcome,
+        )
+
+        def _read_body(call: dict[str, Any]) -> str:
+            result = call.get("result")
+            result = result if isinstance(result, dict) else {}
+            return str(result.get("content") or result.get("readme") or "")
+
+        reads = [
+            call
+            for call in self.calls
+            if isinstance(call, dict) and call.get("name") == "web_read"
+        ]
+        read_failed = 0
+        read_unusable = 0
+        read_usable = 0
+        read_short = 0
+        for call in reads:
+            raw_result = call.get("result")
+            result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+            outcome = classify_read_outcome(result)
+            if outcome == READ_FAILED:
+                read_failed += 1
+            elif outcome != READ_USABLE:
+                read_unusable += 1
+            else:
+                read_usable += 1
+                if (
+                    str(result.get("kind") or "web_page") == "web_page"
+                    and len(_read_body(call)) < SHORT_CHAR_THRESHOLD
+                ):
+                    read_short += 1
         return {
             "enabled": self.enabled,
             "used": bool(evidence_calls),
@@ -706,6 +744,16 @@ class WebToolTrace:
                 else "candidate_only" if candidate_count else "empty"
             ),
             "candidate_count": candidate_count,
+            # Read quality is mutually exclusive:
+            # attempts = failed + unusable + usable. `short` is a subset of
+            # usable (a hint to keep reading, not an evidence verdict), and
+            # body_chars is the returned text total, including cached repeats.
+            "read_attempts": len(reads),
+            "read_failed": read_failed,
+            "read_unusable": read_unusable,
+            "read_usable": read_usable,
+            "read_short": read_short,
+            "read_body_chars": sum(len(_read_body(call)) for call in reads),
             "read_count": sum(
                 1
                 for call in evidence_calls

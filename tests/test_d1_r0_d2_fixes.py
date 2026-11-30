@@ -11,8 +11,6 @@ cannot be produced by a base-class substitute.
 
 from __future__ import annotations
 
-import pytest
-
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -22,6 +20,7 @@ from src.application.policy_chat_service import ExternalDataPolicyChatService, P
 from src.domain.runtime_entities import ChatThread
 from src.task_contract import default_contract
 from src.tools.persistent_web_agent import PersistentWebToolAgent
+from tests.support.autonomous import FakeService
 
 
 def _deps():
@@ -106,25 +105,10 @@ def test_policy_service_persists_message_attachment_refs(runtime_test_context, m
 # --- R0 -------------------------------------------------------------------
 
 def test_explicit_deep_selection_obtains_a_real_deep_run():
-    created: dict = {}
-
-    class ResearchService:
-        def create(self, query, **kwargs):
-            created.update(kwargs)
-            created["query"] = query
-            return SimpleNamespace(id="deep-r0", version=1)
-
-        def execute(self, _run_id):
-            return SimpleNamespace(id="deep-r0", research_context={}, query_attempts=[])
-
-        def begin_tool_trace(self, _run_id):
-            return "op-r0"
-
-        def tool_trace_cancel_requested(self, *_args):
-            return False
-
-        def record_tool_trace(self, *_args, **_kwargs):
-            pass
+    service = FakeService(
+        run=SimpleNamespace(id="deep-r0", version=1),
+        operation_id="op-r0",
+    )
 
     def semantic_must_not_run(**_kwargs):
         raise AssertionError("an explicit deep selection must not enter semantic recovery")
@@ -135,13 +119,13 @@ def test_explicit_deep_selection_obtains_a_real_deep_run():
         return []
 
     agent = PersistentWebToolAgent(
-        gateway=FakeGateway(), research_service=ResearchService(),
+        gateway=FakeGateway(), research_service=service,
         semantic_completion=semantic_must_not_run, run_loop=deep_loop,
     )
     trace = agent.resolve("帮我比较流萤在两种配置下的伤害和资源投入", research_intent=True,
                           deep_requested=True)
 
-    assert created.get("research_mode") == "deep"
+    assert service.created[0][1].get("research_mode") == "deep"
     assert trace.run_id == "deep-r0"
     assert not trace.error
 
@@ -150,30 +134,3 @@ def test_explicit_deep_selection_obtains_a_real_deep_run():
 
 def _malformed_completion(**_kwargs):
     return json.dumps({"unexpected": "shape"})
-
-
-class DeterministicResearchService:
-    """Records run creation; the deterministic chain only needs create/trace."""
-
-    def __init__(self):
-        self.queries: list[str] = []
-
-    def create(self, query, **_kwargs):
-        self.queries.append(query)
-        return SimpleNamespace(id="run-d2", version=1)
-
-    def begin_tool_trace(self, _run_id):
-        return "op-d2"
-
-    def tool_trace_cancel_requested(self, *_args):
-        return False
-
-    def record_tool_trace(self, *_args, **_kwargs):
-        pass
-
-
-@pytest.fixture(autouse=True)
-def _legacy_deep_engine(monkeypatch):
-    """This module asserts the frozen RQCE engine until it is deleted."""
-
-    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")

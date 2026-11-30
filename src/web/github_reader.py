@@ -559,18 +559,45 @@ class GitHubSourceReader:
         except HTTPError as exc:
             if exc.code != 404:
                 raise
+        description = str(metadata.get("description") or "")
+        language = str(metadata.get("language") or "")
+        license_id = (
+            str((metadata.get("license") or {}).get("spdx_id") or "")
+            if isinstance(metadata.get("license"), dict)
+            else ""
+        )
+        # A repository root without a README used to carry no body at all, so
+        # the read looked empty even though GitHub returned the description and
+        # the top-level tree. Keep a bounded text body for every root: the
+        # research gate and the answer context both read text, not structure.
+        entry_lines = "\n".join(
+            f"- {entry['path']}{'/' if entry['type'] == 'dir' else ''}"
+            for entry in entries[:50]
+            if entry.get("path")
+        )
+        content = "\n".join(
+            part
+            for part in (
+                f"Repository: {target.repository}",
+                f"Description: {description}" if description else "",
+                f"Language: {language}" if language else "",
+                f"License: {license_id}" if license_id else "",
+                "Top-level entries:\n" + entry_lines if entry_lines else "",
+                "README:\n" + readme if readme else "",
+            )
+            if part
+        )[:max_chars]
         return {
             "ok": True,
             "kind": "repository",
             "repository": target.repository,
             "ref": ref,
             "url": target.url,
-            "description": str(metadata.get("description") or ""),
-            "language": str(metadata.get("language") or ""),
-            "license": str((metadata.get("license") or {}).get("spdx_id") or "")
-            if isinstance(metadata.get("license"), dict)
-            else "",
+            "description": description,
+            "language": language,
+            "license": license_id,
             "default_branch": str(metadata.get("default_branch") or ""),
+            "content": content,
             "readme": readme[:max_chars],
             "readme_truncated": len(readme) > max_chars,
             "entries": entries,

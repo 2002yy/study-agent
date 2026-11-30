@@ -6,6 +6,93 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 读取语义修订（P0）：短正文不再因长度失去证据资格
+
+- **真实栈根因**：`real_stack_research_test_server` 的模拟正文约 100 字，低于 800 字阈值；
+  2j 把“充分性不足”进一步标成 `answer_eligible=False`，证据被拒，浏览器套件 20 passed / 6 failed。
+- **修订**：新增 `classify_read_outcome`，只拒绝读取失败、空正文、JS/反爬壳页和显式
+  `answer_eligible=False`；`short_doc` 仍是“建议继续读”的提示，不是证据门禁。
+  闸门、`seed_from_calls`、缓存统一使用该判定；`research_completion_gap` 只对壳页要求继续，
+  短正文可以正常结束。
+- **运行时统计**：`WebToolTrace.to_dict()` 改为互斥口径
+  `attempts = failed + unusable + usable`；`short` 是 `usable` 的子集，`body_chars` 是调用返回正文总量。
+- **真实栈定向复测**：`real-stack-deep-journey.spec.ts` 与 `real-stack-research.spec.ts`
+  × desktop/mobile **4/4 passed**（本地，未修改模拟正文）。
+- 定向 Python **267 passed**；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P0`、`loop=static`、`owner=research/read+evidence`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=short_reads_remain_evidence`.
+
+### 2026-12-01 研究读取批次 2l：`/pdf` 端点不再被 2 MiB HTML 上限拒绝
+
+- 导出警告 `security_refused:response_too_large` 指向 MDPI 的 `.../27/pdf`：共享读取器只把
+  `.pdf` 或包含 `/pdf/` 的 URL 当作 PDF，`/pdf` 结尾被当成 HTML 探测，拿到
+  `application/pdf` 后回退又沿用 **2 MiB HTML 上限**，3–10 MB 的论文因此被判超大。
+- 修复：新增 `_looks_like_pdf_url`（`.pdf` / 结尾 `/pdf` / 路径含 `/pdf/`），PDF 分支与
+  回退都使用 12,000,000 字节二进制上限；`/pdfs/` 不会误判。
+- 测试：`test_read_size_policy.py` 覆盖 `/pdf` 端点、HTML 探测后识别 PDF、检测器边界；
+  读取相关套件 **158 passed**。
+- 边界：HTML 上限与安全拒绝不变；真正超过 12 MB 的 PDF 仍会被拒绝。
+- `priority=P2`、`loop=static`、`owner=research/read`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=pdf_endpoint_binary_cap`.
+
+### 2026-12-01 研究读取批次 2k：GitHub 仓库根总有可用正文
+
+- 导出审计里 4 条 GitHub 读取是 0 字（旧引擎、`method=-`，不能直接归因）。顺着这个线索
+  检查共享 GitHub 读取器，发现一个**可复现**缺口：没有 README 的仓库根返回
+  `ok=True`，但 `content` 与 `readme` 都为空，质量门与证据采纳都把它当作空读取。
+- 修复：`_read_repository` 生成有界正文（仓库名、描述、语言、许可证、顶层条目、README），
+  同时保留原有 `readme` / `entries` 字段；有 README 的仓库也走同一正文路径。
+- 测试：`test_github_research_tools.py` 覆盖“有 README”和“无 README 但有描述/树”两种情况；
+  github / read / evidence 相关 **709 passed**。
+- 边界：这不是 T1 质量结论；旧导出的 0 字读取仍可能来自旧引擎的其它路径。
+- `priority=P2`、`loop=static`、`owner=research/read`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=github_repo_root_text_body`.
+
+### 2026-11-30 研究执行批次 2j：不可用读取不再进入答案证据
+
+- **真实导出审计**：`_evidence/t1/attribution/run_export.json`（旧 Deep 引擎、同题）22 条
+  trace 读取里有 6 条正文 <800 字仍被当作成功证据（93/168/213/222/433/571 字）。
+- **缺陷**：自主闸门此前只把这类读取排除出来源表（`read_usable=False`），但证据采纳
+  （`admit_tool_evidence` / `evidence_tool_calls`）仍会收下，答案可能引用一个从未进入
+  来源表的短壳页。
+- **修复**：闸门对不可用读取同时标 `answer_eligible=False`；采纳层已有的
+  `answer_eligible is False` 检查立即生效。拒绝原因从误导性的 `source_not_established`
+  改为 `not_answer_eligible`。
+- **测试**：`test_autonomous_execution_contract.py` 端到端验证“短读取只进探索记录、
+  `used=False`、`evidence_calls` 为空”；`test_persistent_web_agent.py` 验证 agent 路径；
+  `test_evidence_admission.py` 更新拒绝原因断言。
+- 验证：定向 **43 passed**；影响集 **139 passed**；Ruff 干净；mypy **110/125**（新增 0）；
+  无付费调用。
+- 这不是新引擎的 T1 质量结论：导出属于已退役的旧引擎；本批修的是共享采纳层。
+- `priority=P2`、`loop=static`、`owner=research/evidence`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=inadequate_reads_not_answer_evidence`.
+
+### 2026-11-30 研究执行精简批次 2i：检索调度与预算上限独立成模块
+
+- 新增 `src/tools/research_budget.py`：`AutonomousBudget`、`autonomous_budget`、
+  `autonomous_deep_enabled`、答案预留、`AutonomousToolBudget`（配额、去重、读身份、
+  缓存、来源表、任务清单）。
+- `persistent_web_agent.py` 缩到约 1340 行，只保留执行上下文、恢复解析、提示词组装与
+  持久化适配；原符号继续从该模块导出，测试与调用方导入路径不变。
+- 行为不变：影响集 **181 passed**；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=retrieval_budget_module_split`.
+
+### 2026-11-30 研究执行精简批次 2h：提示词组装分离，测试场景去重
+
+- `_research_messages` 承接系统/用户提示词组装（预算行、日期、问题、会话约束、附件、
+  续跑块）；`_resolve_autonomous` 415 → 276 → **245 行**，只留组装与结算。
+- 测试支撑 `tests/support/autonomous.py` 增加 `latest`；`test_persistent_web_agent` 的
+  内联 service 与 `_ResumeService` 全部迁移；`test_d1_r0_d2_fixes` 删除无人使用的
+  `DeterministicResearchService` 和已失效的 `WEB_DEEP_BACKEND=legacy` autouse fixture。
+- 保留有测试意图的差异 fake：六次超时的唯一 run id、拒绝 legacy Deep 的 `execute` 守卫、
+  各文件自带的 gateway stub。
+- 验证：影响集 **181 passed**；定向 **78 passed**；Ruff 干净；mypy **110/125**（新增 0）；
+  无付费调用。契约文档 §5 已标记五批全部完成（第 5 批为第一轮）。
+- 下一批：真实研究质量验收（T1，需单独预算授权）。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=autonomous_prompt_and_test_harness_split`.
+
 ### 2026-11-30 研究执行精简批次 2g：冻结恢复/检查点/预算契约，显式执行上下文
 
 - **冻结文档**：`docs/research_quality/AUTONOMOUS_EXECUTION_CONTRACT.md` 固定五类职责归属、

@@ -74,7 +74,47 @@ def test_github_reader_reads_repository_root_without_live_network(monkeypatch):
     assert result["repository"] == "openai/example"
     assert result["default_branch"] == "main"
     assert "Repository README" in result["readme"]
+    # The body carries the same text for the gate and the answer context.
+    assert "Example repo" in result["content"]
+    assert "Repository README" in result["content"]
+    assert "src/" in result["content"]
     assert result["entries"][0]["path"] == "src"
+
+
+def test_a_repository_root_without_a_readme_still_has_a_body(monkeypatch):
+    from urllib.error import HTTPError
+
+    def fake_request_json(url: str, **_kwargs):
+        if url.endswith("/repos/openai/example"):
+            return {
+                "default_branch": "main",
+                "description": "A tree-only repository",
+                "language": "C++",
+            }
+        if "/contents?" in url:
+            return [
+                {
+                    "name": "src",
+                    "path": "src",
+                    "type": "dir",
+                    "size": 0,
+                    "sha": "tree-sha",
+                    "html_url": "https://github.com/openai/example/tree/main/src",
+                    "download_url": None,
+                }
+            ]
+        if "/readme?" in url:
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        raise AssertionError(f"unexpected URL: {url}")
+
+    monkeypatch.setattr(github_reader, "_request_json", fake_request_json)
+
+    result = GitHubSourceReader().read("https://github.com/openai/example")
+
+    assert result["ok"] is True
+    assert result["readme"] == ""
+    assert "A tree-only repository" in result["content"]
+    assert "src/" in result["content"]
 
 
 def test_github_reader_reads_source_file_via_contents_api(monkeypatch):

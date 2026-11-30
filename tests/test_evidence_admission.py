@@ -211,7 +211,7 @@ def test_relaxed_admission_still_rejects_ineligible_failed_and_empty_reads():
 
     assert admitted == []
     assert [row["reason"] for row in rejected] == [
-        "source_not_established",
+        "not_answer_eligible",
         "empty_content",
         "read_failed",
     ]

@@ -647,6 +647,48 @@ def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
     assert listed["read_id"] == "R02"
 
 
+def test_a_short_normal_read_is_cached_seeded_and_recallable():
+    executed: list[str] = []
+
+    def execute(_name, arguments):
+        executed.append(str(arguments.get("url")))
+        return {
+            "ok": True,
+            "url": arguments.get("url"),
+            "title": "Short note",
+            "content": "Dependency injection keeps construction outside the caller.",
+        }
+
+    gate = _budget_for(execute)
+    first = gate("web_read", {"url": "https://docs.example/note"})
+    again = gate("web_read", {"url": "https://docs.example/note"})
+
+    assert first["read_usable"] is True
+    assert first["source_id"] == "S01"
+    assert again["cached"] is True
+    assert executed == ["https://docs.example/note"]
+
+    seeded = _budget_for(lambda *_: {})
+    restored = seeded.seed_from_calls([
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://docs.example/note"},
+            "result": {
+                "ok": True,
+                "url": "https://docs.example/note",
+                "title": "Short note",
+                "content": "Dependency injection keeps construction outside the caller.",
+                "read_id": "R01",
+            },
+        }
+    ])
+    recall = seeded("research_recall", {"read_id": "R01"})
+
+    assert restored == 1
+    assert recall["ok"] is True
+    assert "Dependency injection" in recall["content"]
+
+
 def test_a_short_shell_is_not_a_source_and_cannot_be_recalled():
     def execute(_name, arguments):
         if arguments.get("mode") == "browse":

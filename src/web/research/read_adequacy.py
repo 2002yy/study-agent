@@ -43,6 +43,22 @@ ANTI_BOT_MARKERS = (
 
 ADEQUATE_SHAPE = "ok"
 FAILED_SHAPE = "read_failed"
+SHORT_DOC_SHAPE = "short_doc"
+JS_SHELL_SHAPE = "js_shell"
+ANTI_BOT_SHAPE = "anti_bot_or_error"
+BLOCKED_SHAPES = frozenset({JS_SHELL_SHAPE, ANTI_BOT_SHAPE})
+
+#: Read outcomes are the evidence-eligibility decision; adequacy is the
+#: separate "should we escalate this read?" hint. A short document is a hint
+#: to keep reading, never a reason to discard an otherwise valid body.
+READ_FAILED = "failed"
+READ_EMPTY = "empty"
+READ_UNUSABLE = "unusable"
+READ_USABLE = "usable"
+
+
+def _truthy(value: Any) -> bool:
+    return value is True or str(value).strip().lower() in {"1", "true", "yes"}
 
 
 @dataclass(frozen=True)
@@ -67,12 +83,37 @@ def classify_reader_result(result: Mapping[str, Any] | None) -> ReadAdequacy:
         return ReadAdequacy(shape=FAILED_SHAPE, chars=chars, adequate=False)
     lowered = text.lower()
     if any(marker in lowered for marker in JS_SHELL_MARKERS):
-        return ReadAdequacy(shape="js_shell", chars=chars, adequate=False)
+        return ReadAdequacy(shape=JS_SHELL_SHAPE, chars=chars, adequate=False)
     if any(marker in lowered for marker in ANTI_BOT_MARKERS):
-        return ReadAdequacy(shape="anti_bot_or_error", chars=chars, adequate=False)
+        return ReadAdequacy(shape=ANTI_BOT_SHAPE, chars=chars, adequate=False)
     if chars < SHORT_CHAR_THRESHOLD:
-        return ReadAdequacy(shape="short_doc", chars=chars, adequate=False)
+        return ReadAdequacy(shape=SHORT_DOC_SHAPE, chars=chars, adequate=False)
     return ReadAdequacy(shape=ADEQUATE_SHAPE, chars=chars, adequate=True)
+
+
+def classify_read_outcome(result: Mapping[str, Any] | None) -> str:
+    """Decide whether a read result may enter the evidence path.
+
+    This is deliberately *not* ``classify_reader_result``: a short document is
+    a hint that more reading may help, not proof that the body is unusable.
+    Only a failed read, an empty body, a JS/anti-bot shell or an explicit
+    ``answer_eligible=False`` refusal is unusable as evidence.
+    """
+
+    payload = result if isinstance(result, Mapping) else {}
+    if not _truthy(payload.get("ok")):
+        return READ_FAILED
+    body = str(payload.get("content") or payload.get("readme") or "")
+    if not body.strip():
+        return READ_EMPTY
+    if payload.get("answer_eligible") is False or payload.get("read_usable") is False:
+        return READ_UNUSABLE
+    kind = str(payload.get("kind") or "web_page")
+    if kind != "web_page":
+        return READ_USABLE
+    if classify_reader_result(payload).shape in BLOCKED_SHAPES:
+        return READ_UNUSABLE
+    return READ_USABLE
 
 
 def classify_video_page(payload: Mapping[str, Any], requested_url: str) -> dict[str, Any]:
@@ -111,10 +152,19 @@ def is_adequate(result: Mapping[str, Any] | None) -> bool:
 __all__ = [
     "ADEQUATE_SHAPE",
     "ANTI_BOT_MARKERS",
+    "ANTI_BOT_SHAPE",
+    "BLOCKED_SHAPES",
     "FAILED_SHAPE",
     "JS_SHELL_MARKERS",
+    "JS_SHELL_SHAPE",
+    "READ_EMPTY",
+    "READ_FAILED",
+    "READ_UNUSABLE",
+    "READ_USABLE",
     "ReadAdequacy",
     "SHORT_CHAR_THRESHOLD",
+    "SHORT_DOC_SHAPE",
+    "classify_read_outcome",
     "classify_reader_result",
     "is_adequate",
     "reader_shape",
