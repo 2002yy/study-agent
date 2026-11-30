@@ -205,6 +205,8 @@ def _resolve_deterministic_deep_research(
     *,
     owner_thread_id: str | None = None,
     owner_turn_id: str | None = None,
+    resume_trace: dict[str, Any] | None = None,
+    resume_requested: bool = False,
     **_kwargs: Any,
 ) -> WebToolTrace:
     agent = PersistentWebToolAgent(
@@ -220,6 +222,8 @@ def _resolve_deterministic_deep_research(
         research_intent=True,
         history_allowed=True,
         deep_requested=True,
+        resume_trace=resume_trace,
+        resume_requested=resume_requested,
     )
 
 
@@ -232,14 +236,18 @@ def _resolve_deterministic_research(
 ) -> WebToolTrace:
     """Replace only explicit research planning and preserve other chat fixtures."""
 
-    if user_input.strip().startswith(DEEP_RESEARCH_PREFIX):
+    text = user_input.strip()
+    # A retry/resume re-enters with the run's stored query, which no longer
+    # carries the deep prefix: the durable run identity says which engine owns
+    # it, so an autonomous resume always lands on the deep fixture.
+    if text.startswith(DEEP_RESEARCH_PREFIX) or kwargs.get("resume_trace"):
         return _resolve_deterministic_deep_research(
             user_input,
             owner_thread_id=owner_thread_id,
             owner_turn_id=owner_turn_id,
             **kwargs,
         )
-    if not user_input.strip().startswith(RESEARCH_PREFIX):
+    if not text.startswith(RESEARCH_PREFIX):
         return WebToolTrace(enabled=False)
 
     service = _real_stack_web_lookup_service()

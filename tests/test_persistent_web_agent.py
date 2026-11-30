@@ -625,6 +625,11 @@ class _ResumeService:
         self.created.append(run_id)
         return SimpleNamespace(id=run_id)
 
+    def get(self, run_id):
+        # The durable run still exists when a retry resumes it; the ids the
+        # fake hands out are all valid.
+        return SimpleNamespace(id=run_id)
+
     def begin_tool_trace(self, _run_id):
         return "operation-resume"
 

@@ -217,20 +217,19 @@ export function ChatResearchRecovery({
       </div>
     );
   }
-  const runKind = String(run?.research_context.run_kind ?? "");
   if (
-    runKind !== "chat_tool_loop" &&
-    runKind !== "deep_research" &&
-    runKind !== "autonomous_research"
+    run?.research_context.run_kind !== "chat_tool_loop" &&
+    run?.research_context.run_kind !== "deep_research" &&
+    run?.research_context.run_kind !== "autonomous_research"
   ) {
     return null;
   }
   // The autonomous engine reports durable tool calls instead of the retired
   // deep.notes/provider_status pair; a completed run with reads is usable.
   const traceCalls = Array.isArray(
-    (run?.research_context as { tool_trace?: { calls?: unknown[] } }).tool_trace?.calls,
+    (run.research_context as { tool_trace?: { calls?: unknown[] } }).tool_trace?.calls,
   )
-    ? (run!.research_context as { tool_trace: { calls: unknown[] } }).tool_trace.calls
+    ? (run.research_context as { tool_trace: { calls: unknown[] } }).tool_trace.calls
     : [];
   const recovered =
     run.status === "completed" &&
