@@ -1209,6 +1209,63 @@ def _continuation_block(
     return "\n".join(part for part in parts if part) + "\n\n"
 
 
+def _research_messages(
+    *,
+    user_input: str,
+    query: str,
+    stripped: str,
+    deep: bool,
+    budget: AutonomousBudget,
+    conversation_context: str,
+    attachment_material: list[dict[str, Any]] | None,
+    plan: _ResumePlan,
+    gate: AutonomousToolBudget,
+) -> list[dict[str, str]]:
+    """Assemble the one system/user pair the research loop receives.
+
+    Conversation context and attachments are task material, not external
+    evidence; the continuation block names what a resumed attempt already
+    read. The budget line repeats the enforced limits so the model can plan
+    within them instead of discovering them through refusals.
+    """
+
+    system_prompt = (
+        f"{_TOOL_SYSTEM_PROMPT}\n"
+        f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
+        f"{platform_map_instruction()}\n"
+        f"Research mode: {'deep' if deep else 'standard'}.\n"
+        f"Budget: at most {budget.max_model_calls} model calls, "
+        f"{budget.max_tool_calls} tool calls, {budget.max_searches} searches, "
+        f"{budget.max_reads} page reads, {budget.max_rounds} rounds, "
+        f"{int(budget.max_seconds)} seconds.\n"
+        f"Current UTC date: {normalize_web_query(stripped).as_of_date}.\n"
+        f"Research question: {query}"
+    )
+    context_block = str(conversation_context or "").strip()
+    if context_block:
+        system_prompt += (
+            "\n\nConversation context (the user's own earlier turns and "
+            "constraints; use it to shape the research, never as external "
+            "evidence):\n" + context_block[:4000]
+        )
+    attachment_block = attachment_prompt_block(attachment_material)
+    if attachment_block:
+        system_prompt += "\n\n" + attachment_block
+    if stripped != query:
+        system_prompt += f"\n\nOriginal request (verbatim): {stripped[:600]}"
+    return [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": (
+                f"Conversation context:\n{conversation_context[-3000:]}\n\n"
+                f"{_continuation_block(plan, gate)}"
+                f"User request:\n{user_input}"
+            ),
+        },
+    ]
+
+
 @dataclass
 class _AutonomousExecution:
     """Explicit context for one autonomous execution.
@@ -1737,48 +1794,17 @@ class PersistentWebToolAgent(WebToolAgent):
             # simply starts without the rebuilt source table.
             pass
 
-        system_prompt = (
-            f"{_TOOL_SYSTEM_PROMPT}\n"
-            f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
-            f"{platform_map_instruction()}\n"
-            f"Research mode: {'deep' if deep else 'standard'}.\n"
-            f"Budget: at most {budget.max_model_calls} model calls, "
-            f"{budget.max_tool_calls} tool calls, {budget.max_searches} searches, "
-            f"{budget.max_reads} page reads, {budget.max_rounds} rounds, "
-            f"{int(budget.max_seconds)} seconds.\n"
-            f"Current UTC date: {normalize_web_query(stripped).as_of_date}.\n"
-            f"Research question: {query}"
+        messages = _research_messages(
+            user_input=user_input,
+            query=query,
+            stripped=stripped,
+            deep=deep,
+            budget=budget,
+            conversation_context=conversation_context,
+            attachment_material=attachment_material,
+            plan=plan,
+            gate=gate,
         )
-        # The user's own earlier turns and explicit constraints are task
-        # material, not evidence. Without this block a preference such as
-        # "Godot only" never reaches the planner and the model silently
-        # substitutes its own default stack.
-        context_block = str(conversation_context or "").strip()
-        if context_block:
-            system_prompt += (
-                "\n\nConversation context (the user's own earlier turns and "
-                "constraints; use it to shape the research, never as external "
-                "evidence):\n" + context_block[:4000]
-            )
-        attachment_block = attachment_prompt_block(attachment_material)
-        if attachment_block:
-            system_prompt += "\n\n" + attachment_block
-        if stripped != query:
-            system_prompt += (
-                f"\n\nOriginal request (verbatim): {stripped[:600]}"
-            )
-        continuation = _continuation_block(plan, gate)
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"Conversation context:\n{conversation_context[-3000:]}\n\n"
-                    f"{continuation}"
-                    f"User request:\n{user_input}"
-                ),
-            },
-        ]
 
         execution = _AutonomousExecution(
             agent=self,
