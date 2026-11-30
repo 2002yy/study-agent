@@ -6,6 +6,19 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 研究读取批次 2k：GitHub 仓库根总有可用正文
+
+- 导出审计里 4 条 GitHub 读取是 0 字（旧引擎、`method=-`，不能直接归因）。顺着这个线索
+  检查共享 GitHub 读取器，发现一个**可复现**缺口：没有 README 的仓库根返回
+  `ok=True`，但 `content` 与 `readme` 都为空，质量门与证据采纳都把它当作空读取。
+- 修复：`_read_repository` 生成有界正文（仓库名、描述、语言、许可证、顶层条目、README），
+  同时保留原有 `readme` / `entries` 字段；有 README 的仓库也走同一正文路径。
+- 测试：`test_github_research_tools.py` 覆盖“有 README”和“无 README 但有描述/树”两种情况；
+  github / read / evidence 相关 **709 passed**。
+- 边界：这不是 T1 质量结论；旧导出的 0 字读取仍可能来自旧引擎的其它路径。
+- `priority=P2`、`loop=static`、`owner=research/read`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=github_repo_root_text_body`.
+
 ### 2026-11-30 研究执行批次 2j：不可用读取不再进入答案证据
 
 - **真实导出审计**：`_evidence/t1/attribution/run_export.json`（旧 Deep 引擎、同题）22 条
