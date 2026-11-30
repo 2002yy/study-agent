@@ -6,6 +6,19 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 研究观测：导出结构审计工具（只读、与运行时同口径）
+
+- 新增 	ools/audit_research_run.py：读一份 run export，汇总搜索/site_key、读取
+  失败/不可用/可用/短正文、来源状态、警告分类、用量与未完成任务；--json 输出结构化结果。
+  不联网、不调模型、不读写账本，也不是门禁。
+- 判定直接调用共享的 classify_read_outcome：ttempts = failed + unusable + usable；
+  short 是 usable 子集，empty 是 unusable 子集；ody_chars 是返回正文总量。
+- 用真实旧导出与真实自主引擎导出各验证一次：旧导出 22 次读取中 6 条短正文；
+  自主导出 web_lookup_014cb7... 为 2 次可用短读取、0 失败。审计工具能消费两种结构。
+- 测试 	ests/test_audit_research_run.py **5 passed**。
+- priority=P1、loop=static、owner=research/observation、dynamic_evidence=none、
+  udget_authorization=unchanged、decision=research_run_audit_tool_shared_semantics.
+
 ### 2026-12-01 读取语义修订（P0）：短正文不再因长度失去证据资格
 
 - **真实栈根因**：`real_stack_research_test_server` 的模拟正文约 100 字，低于 800 字阈值；
