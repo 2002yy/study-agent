@@ -14,8 +14,6 @@ const API = "http://127.0.0.1:8000";
 const STORE = "study-agent-react-session";
 const QUERY = "请深度研究：OMEGA protocol latency comparison";
 
-type Attempt = { query: string; round?: number };
-
 async function send(page: Page, text: string) {
   const composer = page.getByLabel("输入学习问题");
   await composer.fill(text);
@@ -104,12 +102,24 @@ test("deep research shows live progress, the answer, and its read sources", asyn
   const completed = await run(page, id);
   expect(completed.status).toBe("completed");
   expect(completed.research_context.research_mode).toBe("deep");
-  const attempts = completed.query_attempts as Attempt[];
-  const rounds = [...new Set(attempts.map((attempt) => attempt.round))].sort();
-  expect(rounds).toEqual([1, 2]);
-  expect(attempts.some((attempt) => attempt.query.includes("FOLLOWUP"))).toBe(true);
-  const notes = completed.research_context.deep.notes as unknown[];
-  expect(notes.length).toBeGreaterThanOrEqual(1);
+  // The autonomous engine records the tool calls it actually made; the test
+  // checks the user-visible outcome (a page was read and a follow-up searched),
+  // not the retired deep.notes / fixed-round structure.
+  const calls = (completed.research_context.tool_trace?.calls ?? []) as Array<{
+    name?: string;
+    arguments?: { url?: string; query?: string };
+  }>;
+  const readUrls = calls
+    .filter((call) => call.name === "web_read")
+    .map((call) => call.arguments?.url ?? "");
+  expect(readUrls).toContain("https://example.test/deep-baseline");
+  expect(
+    calls.some(
+      (call) =>
+        call.name === "web_search" &&
+        (call.arguments?.query ?? "").includes("FOLLOWUP"),
+    ),
+  ).toBe(true);
 
   // The answer and the sources are durable: a refresh shows the same turn.
   await page.reload();
@@ -137,12 +147,12 @@ test("a stopped deep run survives reload and retry finishes the same run", async
   await expect.poll(async () => (await latestRun(page)).status).toBe("cancelled");
   const id = (await latestRun(page)).id;
 
-  // A stopped run starts no more work: wait, then compare the durable attempts.
+  // A stopped run starts no more work: wait, then compare the durable calls.
   const cancelled = await run(page, id);
-  const attemptsAtStop = (cancelled.query_attempts as Attempt[]).length;
+  const callsAtStop = (cancelled.research_context.tool_trace?.calls ?? []).length;
   await page.waitForTimeout(800);
-  expect(((await run(page, id)).query_attempts as Attempt[]).length).toBe(
-    attemptsAtStop,
+  expect((await run(page, id)).research_context.tool_trace?.calls.length ?? 0).toBe(
+    callsAtStop,
   );
 
   await page.reload();
@@ -158,18 +168,14 @@ test("a stopped deep run survives reload and retry finishes the same run", async
   const completed = await run(page, id);
   expect(completed.id).toBe(id);
   expect(completed.research_context.research_mode).toBe("deep");
-  // Where the stop landed is a race: it can happen before the first read, so the
-  // retry resumes at a later round instead of replaying 1 then 2. The retried run
-  // must still be a deep run that reads its own deep page (not the research fake).
-  const resumed = (completed.query_attempts as Attempt[])
-    .map((attempt) => attempt.round)
-    .filter((round): round is number => typeof round === "number");
-  expect(resumed.length).toBeGreaterThanOrEqual(1);
-  expect(resumed.every((round) => round >= 1)).toBe(true);
-  const notes = completed.research_context.deep.notes as Array<{
-    url?: string;
+  // The retry resumed this same run and read its own deep page.
+  const resumedCalls = (completed.research_context.tool_trace?.calls ?? []) as Array<{
+    name?: string;
+    arguments?: { url?: string };
   }>;
-  expect(notes.map((note) => note.url)).toContain(
-    "https://example.test/deep-baseline",
-  );
+  expect(
+    resumedCalls
+      .filter((call) => call.name === "web_read")
+      .map((call) => call.arguments?.url ?? ""),
+  ).toContain("https://example.test/deep-baseline");
 });

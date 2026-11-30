@@ -1479,6 +1479,28 @@ class ChatService:
             prepared.route["generation"] = error_outcome(exc)
             raise
 
+    def resume_research_run(self, run) -> None:
+        """Retry/continue an autonomous run on its own identity.
+
+        The durable plan, task ledger, read records and unresolved gaps live on
+        this run; forking a second run would pay for the same work twice.
+        """
+
+        context = getattr(run, "research_context", None)
+        owner = context.get("owner") if isinstance(context, dict) else None
+        turn_id = (
+            str(owner.get("turn_id") or "") if isinstance(owner, dict) else ""
+        )
+        self.dependencies.resolve_web_tools(
+            run.query,
+            owner_thread_id=getattr(run, "owner_thread_id", None),
+            owner_turn_id=turn_id or None,
+            research_intent=True,
+            deep_requested=True,
+            resume_trace={"run_id": run.id, "query": run.query},
+            resume_requested=True,
+        )
+
     async def stream_async(self, prepared: PreparedChatTurn) -> AsyncIterator[str]:
         source = self._stream_async(prepared)
         try:

@@ -19,7 +19,11 @@ from src.api.models.news import (
     WebLookupRunListResponse,
     WebLookupRunResponse,
 )
-from src.application.runtime_repository import get_web_lookup_service
+from src.application.runtime_repository import (
+    get_chat_service,
+    get_web_lookup_service,
+)
+from src.application.chat_service import ChatService
 from src.web.research.read_preview import unverified_read_previews
 from src.application.web_lookup_service import WebLookupService
 
@@ -28,6 +32,7 @@ WebLookupServiceDependency = Annotated[
     WebLookupService,
     Depends(get_web_lookup_service),
 ]
+ChatServiceDependency = Annotated[ChatService, Depends(get_chat_service)]
 
 # The stage feed reads what the run already persisted; it never advances or
 # mutates the run. A reconnect costs no research and starts no send.
@@ -253,13 +258,34 @@ def execute_research_run(
         raise _not_found_or_conflict(exc) from exc
 
 
+def _retry_or_resume_autonomous(
+    run_id: str,
+    service: WebLookupService,
+    chat_service: ChatService | None,
+    *,
+    legacy_call,
+) -> WebLookupRunResponse:
+    """Autonomous runs resume on their own identity; other runs keep the old path."""
+
+    run = service.get(run_id)
+    context = getattr(run, "research_context", None)
+    kind = str(context.get("run_kind") or "") if isinstance(context, dict) else ""
+    if kind == "autonomous_research" and chat_service is not None:
+        chat_service.resume_research_run(run)
+        return _response(service.get(run_id))
+    return _response(legacy_call(run_id))
+
+
 @router.post("/research-runs/{run_id}/retry", response_model=WebLookupRunResponse)
 def retry_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
+    chat_service: ChatServiceDependency,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.retry(run_id))
+        return _retry_or_resume_autonomous(
+            run_id, service, chat_service, legacy_call=service.retry
+        )
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
@@ -268,9 +294,12 @@ def retry_research_run(
 def resume_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
+    chat_service: ChatServiceDependency,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.resume(run_id))
+        return _retry_or_resume_autonomous(
+            run_id, service, chat_service, legacy_call=service.resume
+        )
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 

@@ -398,6 +398,79 @@ async def chat_stream_endpoint(
     )
 
 
+def _trace_progress(context: dict[str, Any]) -> dict[str, Any]:
+    """Live progress from the autonomous trace, not from legacy deep steps.
+
+    Every round checkpoints `context["tool_trace"]["calls"]` before the run
+    finishes, so these numbers move while research is still running. Nothing
+    here invents a phase: a stage is reported only for work that happened.
+    """
+
+    trace = context.get("tool_trace") if isinstance(context, dict) else None
+    calls = trace.get("calls") if isinstance(trace, dict) else None
+    rows = [call for call in calls or () if isinstance(call, dict)]
+    searches = [row for row in rows if str(row.get("name") or "") == "web_search"]
+    reads = [row for row in rows if str(row.get("name") or "") == "web_read"]
+    ok_reads: list[dict[str, Any]] = []
+    failed_reads: list[dict[str, Any]] = []
+    for row in reads:
+        raw_result = row.get("result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+        body = str(result.get("content") or result.get("readme") or "")
+        (ok_reads if result.get("ok") is True and body.strip() else failed_reads).append(row)
+
+    findings: list[dict[str, Any]] = []
+    for index, row in enumerate(ok_reads[-5:]):
+        raw_result = row.get("result")
+        result = raw_result if isinstance(raw_result, dict) else {}
+        raw_arguments = row.get("arguments")
+        arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
+        url = str(result.get("url") or arguments.get("url") or "")
+        body = str(result.get("content") or result.get("readme") or "").strip()
+        findings.append(
+            {
+                "id": str(result.get("read_id") or row.get("read_id") or f"read-{index}"),
+                "kind": "source_excerpt",
+                "title": str(result.get("title") or url or "已读页面")[:200],
+                "url": url,
+                "text": body[:240],
+            }
+        )
+
+    gaps = [
+        str((row.get("result") or {}).get("error") or "read_failed")[:160]
+        for row in failed_reads[-3:]
+        if isinstance(row.get("result"), dict)
+    ]
+    last = rows[-1] if rows else None
+    last_kind = str(last.get("name") or "") if last else None
+    if last_kind == "web_read" and last is not None:
+        raw_result = last.get("result")
+        result = raw_result if isinstance(raw_result, dict) else {}
+        raw_arguments = last.get("arguments")
+        arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
+        last_text = "已阅读：" + str(result.get("title") or arguments.get("url") or "")
+    elif last_kind == "web_search" and last is not None:
+        raw_arguments = last.get("arguments")
+        arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
+        last_text = "搜索：" + str(arguments.get("query") or "")
+    else:
+        last_text = None
+    return {
+        "search_count": len(searches),
+        "read_ok": len(ok_reads),
+        "read_failed": len(failed_reads),
+        "findings": findings,
+        "gaps": gaps,
+        "last_kind": last_kind,
+        "last_text": last_text,
+        "urls": [
+            str((row.get("result") or {}).get("url") or (row.get("arguments") or {}).get("url") or "")
+            for row in ok_reads
+        ],
+    }
+
+
 def _research_progress(run: Any) -> dict[str, Any]:
     deep = {}
     active_metrics = {}
@@ -440,17 +513,26 @@ def _research_progress(run: Any) -> dict[str, Any]:
         root_run_id=root_run_id,
         turn_id=turn_id,
     )
-    return {
+    trace = _trace_progress(context if isinstance(context, dict) else {})
+    stage = run.stage
+    if run.status in {"pending", "running"}:
+        if trace["read_ok"] or trace["read_failed"]:
+            stage = "reading"
+        elif trace["search_count"]:
+            stage = "searching"
+    progress = {
         "run_id": run.id,
         "status": run.status,
-        "stage": run.stage,
+        "stage": stage,
         "provider_status": run.provider_status,
         "stop_reason": run.stop_reason,
         "error": run.error,
-        "query_attempt_count": len(run.query_attempts),
-        "selected_source_count": len(run.selected_sources),
+        "query_attempt_count": max(len(run.query_attempts), trace["search_count"]),
+        "selected_source_count": max(
+            len(run.selected_sources), len({url for url in trace["urls"] if url})
+        ),
         "candidate_count": count("candidate_count"),
-        "read_count": count("read_count", successful_reads),
+        "read_count": max(count("read_count", successful_reads), trace["read_ok"]),
         "cluster_count": count("cluster_count"),
         "open_critical_gap_count": count("open_critical_gap_count"),
         "active_phase": str(active_metrics.get("phase") or "") or None,
@@ -460,9 +542,11 @@ def _research_progress(run: Any) -> dict[str, Any]:
         "approach": approach,
         # G18 deep-research journey fields.
         "round": int(deep.get("round_index") or 0) or None,
-        "notes_count": len(notes),
-        "last_step_kind": (last_step or {}).get("kind"),
-        "last_step_text": (last_step or {}).get("text"),
+        "notes_count": max(len(notes), trace["read_ok"]),
+        "last_step_kind": (last_step or {}).get("kind") or trace["last_kind"],
+        "last_step_text": (last_step or {}).get("text") or trace["last_text"],
+        "findings": trace["findings"],
+        "reading_gaps": trace["gaps"],
         # Provisional assistant replies (task understanding and sourced
         # judgments). Display-only: they are never the turn's answer.
         "replies": reply_projection(
@@ -473,6 +557,13 @@ def _research_progress(run: Any) -> dict[str, Any]:
         ),
         **interaction_event(run),
     }
+    # The trace is the live source for the autonomous engine; an interaction
+    # snapshot may carry an empty findings list, so the real reads win.
+    if trace["findings"]:
+        progress["findings"] = trace["findings"]
+    if trace["gaps"]:
+        progress["reading_gaps"] = trace["gaps"]
+    return progress
 
 
 def _latest_computation(run: Any) -> dict[str, Any] | None:

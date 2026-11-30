@@ -219,14 +219,29 @@ export function ChatResearchRecovery({
   }
   if (
     run?.research_context.run_kind !== "chat_tool_loop" &&
-    run?.research_context.run_kind !== "deep_research"
+    run?.research_context.run_kind !== "deep_research" &&
+    run?.research_context.run_kind !== "autonomous_research"
   ) {
     return null;
   }
-  const recovered = run.status === "completed" && run.provider_status === "found";
+  // The autonomous engine reports durable tool calls instead of the retired
+  // deep.notes/provider_status pair; a completed run with reads is usable.
+  const traceCalls = Array.isArray(
+    (run.research_context as { tool_trace?: { calls?: unknown[] } }).tool_trace?.calls,
+  )
+    ? (run.research_context as { tool_trace: { calls: unknown[] } }).tool_trace.calls
+    : [];
+  const recovered =
+    run.status === "completed" &&
+    (run.provider_status === "found" || traceCalls.length > 0);
   if (!canRetry && !canResume && !isBusy && !(recovered && useInChat)) return null;
   const detail = runDetail(run);
-  const heading = run.status === "partial" ? "研究得到部分可用结果" : labelFor(stageLabels, run.stage, "联网研究可恢复");
+  const heading =
+    run.status === "cancelled"
+      ? "研究已停止"
+      : run.status === "partial"
+        ? "研究得到部分可用结果"
+        : labelFor(stageLabels, run.stage, "联网研究可恢复");
 
   return (
     <div className={`memory-note ${recovered ? "" : "warn"}`} role="status">
