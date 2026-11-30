@@ -1095,6 +1095,214 @@ def _requires_deep_research(user_input: str) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _ResumePlan:
+    """What a resumed attempt inherits, resolved from both recovery layers.
+
+    ``calls`` are annotated copies (``resumed`` / ``cross_task``) and are what
+    the trace reports. ``checkpoint_calls`` is the subset a same-task attempt
+    may prepend to every checkpoint; a different question keeps them as leads
+    only, so they never become this task's evidence.
+    """
+
+    calls: list[dict[str, Any]]
+    stop_reason: str
+    tasks: list[Any]
+    same_question: bool
+    last_gap: str
+
+    @property
+    def checkpoint_calls(self) -> list[dict[str, Any]]:
+        return self.calls if self.same_question else []
+
+
+def _resume_plan(
+    resume_trace: dict[str, Any] | None,
+    prior_state: dict[str, Any],
+    query: str,
+) -> _ResumePlan:
+    """Merge the chat-turn trace with the newest run checkpoint.
+
+    The run checkpoint is the freshest source after a crash that never
+    committed a turn snapshot, so it is merged last. Identity, ordering and
+    deduplication are owned by ``research_continuity.merge_calls``.
+    """
+
+    from src.application.research_continuity import merge_calls
+
+    trace = resume_trace if isinstance(resume_trace, dict) else {}
+    prior_calls = list(prior_state.get("calls") or [])
+    raw_resume = trace.get("resume_calls")
+    raw_calls = trace.get("calls")
+    calls = merge_calls(
+        raw_resume if isinstance(raw_resume, list) else [],
+        raw_calls if isinstance(raw_calls, list) else [],
+    )
+    calls = merge_calls(calls, prior_calls)
+    stop_reason = str(
+        trace.get("stop_reason") or prior_state.get("stop_reason") or ""
+    )
+    tasks = list(trace.get("research_tasks") or []) or list(
+        prior_state.get("tasks") or []
+    )
+    resumed_query = str(trace.get("query") or prior_state.get("query") or "")
+    same_question = True
+    if resumed_query:
+        same_question = (
+            normalize_web_query(resumed_query).canonical_query
+            == normalize_web_query(query).canonical_query
+        )
+    from copy import deepcopy
+
+    annotated = [deepcopy(call) for call in calls]
+    for call in annotated:
+        call["resumed"] = True
+        call["cross_task"] = not same_question
+        if isinstance(call.get("result"), dict):
+            call["result"]["resumed"] = True
+    return _ResumePlan(
+        calls=annotated,
+        stop_reason=stop_reason,
+        tasks=tasks,
+        same_question=same_question,
+        last_gap=str(trace.get("last_gap") or "")[:1000],
+    )
+
+
+def _continuation_block(
+    plan: _ResumePlan, gate: AutonomousToolBudget
+) -> str:
+    """Prompt block that tells the model where the interrupted task stopped."""
+
+    if not plan.calls:
+        return ""
+    platform_keys = sorted(
+        {
+            str((call.get("arguments") or {}).get("site_key") or "").strip()
+            for call in plan.calls
+            if isinstance(call.get("arguments"), dict)
+        }
+        - {""}
+    )
+    parts = [
+        "[Continue the interrupted research task]",
+        f"Previous attempt stopped: {plan.stop_reason or 'interrupted'}.",
+        gate.task_state_line(),
+        gate.source_state_line(),
+        (
+            "The stored reads are leads from the same task; do not cite "
+            "them as this attempt's new evidence unless they still answer "
+            "the question."
+            if not plan.same_question
+            else "Stored reads belong to this task; reopen them by read_id."
+        ),
+        (
+            "Previous platform scope: " + ", ".join(platform_keys)
+            if platform_keys
+            else ""
+        ),
+        f"Last unresolved gap: {plan.last_gap}" if plan.last_gap else "",
+        "Do not repeat stored reads. Use research_recall with a read_id "
+        "to reopen a body, keep research_tasks current, and continue "
+        "from the unresolved gaps instead of restarting the search.",
+    ]
+    return "\n".join(part for part in parts if part) + "\n\n"
+
+
+@dataclass
+class _AutonomousExecution:
+    """Explicit context for one autonomous execution.
+
+    Everything the loop callbacks touch is a field here, not a closed-over
+    local. The object owns no policy: it schedules reads (gate), reports
+    progress (state_provider), observes cancellation and writes checkpoints.
+    """
+
+    agent: "PersistentWebToolAgent"
+    user_input: str
+    query: str
+    service: "WebLookupService | None"
+    run: Any | None
+    operation_id: str
+    gate: AutonomousToolBudget
+    budget: AutonomousBudget
+    deadline: float
+    user_urls: Sequence[str]
+    checkpoint_resume: list[dict[str, Any]]
+    stop: dict[str, Any]
+
+    def should_cancel(self) -> bool:
+        if self.service is None or self.run is None:
+            return False
+        try:
+            return bool(
+                self.service.tool_trace_cancel_requested(
+                    self.run.id, self.operation_id
+                )
+            )
+        except Exception:
+            return False
+
+    def state_provider(
+        self, evidence: list[dict[str, Any]], next_round: int
+    ) -> str:
+        state = build_research_state(
+            evidence,
+            next_round=next_round,
+            max_rounds=self.budget.max_rounds,
+            remaining_seconds=max(0.0, self.deadline - time.monotonic()),
+        )
+        usage = (
+            f"{self.gate.usage_line()}, "
+            f"model calls {self.stop.get('model_calls', 0)}"
+            f"/{self.budget.max_model_calls}"
+        )
+        tasks = self.gate.task_state_line()
+        return "\n".join(part for part in (state, tasks, usage) if part)
+
+    def continuity_snapshot(self) -> dict[str, Any]:
+        snapshot = {**self.gate.continuity_state(), "question": self.query}
+        if self.run is not None:
+            from src.llm_usage import snapshot as usage_snapshot
+
+            snapshot["usage"] = usage_snapshot(self.run.id)
+        return snapshot
+
+    def persist_round(self, rows: list[dict[str, Any]]) -> None:
+        """Checkpoint the finished round before the next model call."""
+
+        if self.run is None:
+            return
+        from src.application.research_continuity import merge_calls
+
+        checkpoint_calls = self.gate.hydrate_calls(
+            merge_calls(self.checkpoint_resume, rows)
+        )
+        admitted, _rejected = admit_tool_evidence(
+            checkpoint_calls, user_urls=self.user_urls, require_discovery=False
+        )
+        preview = WebToolTrace(
+            query=self.user_input,
+            calls=tuple(checkpoint_calls),
+            run_id=self.run.id,
+            evidence_calls=tuple(admitted),
+            require_discovery=False,
+        )
+        error = self.agent._record_trace(
+            self.run.id,
+            calls=checkpoint_calls,
+            source_block=preview.context_block(),
+            operation_id=self.operation_id,
+            final=False,
+            stop_reason="sources_partially_read",
+            user_urls=self.user_urls,
+            require_discovery=False,
+            continuity=self.continuity_snapshot(),
+        )
+        if error:
+            self.stop["checkpoint_error"] = error
+
+
 class PersistentWebToolAgent(WebToolAgent):
     """Persistent variant that records every tool loop as a durable run."""
 
@@ -1455,17 +1663,13 @@ class PersistentWebToolAgent(WebToolAgent):
         budget = autonomous_budget(deep)
         started = time.monotonic()
         deadline = started + budget.max_seconds
-        run = None
-        operation_id = ""
-        trace_error = ""
-        persistence_error = ""
+
         prior_state: dict[str, Any] = {}
         if owner_turn_id and (resume_trace is not None or resume_requested):
             # A crashed attempt has no committed turn snapshot, but its run
             # checkpoints do. The newest run for this turn is the freshest
             # source of inherited bodies; merge it after the turn snapshot.
             prior_state = self._latest_run_state(owner_turn_id)
-        prior_run_calls = list(prior_state.get("calls") or [])
         resumed_run_id = str((resume_trace or {}).get("run_id") or "")
         if not attachment_material and resumed_run_id and service is not None:
             try:
@@ -1484,6 +1688,9 @@ class PersistentWebToolAgent(WebToolAgent):
             )
             if isinstance(stored_material, list):
                 attachment_material = stored_material
+
+        run = None
+        operation_id = ""
         if service is not None:
             try:
                 if resumed_run_id:
@@ -1491,18 +1698,17 @@ class PersistentWebToolAgent(WebToolAgent):
                     # reads and unresolved gaps stay on this identity instead of
                     # forking a second run that would pay for them again.
                     run = service.get(resumed_run_id)
-                    operation_id = service.begin_tool_trace(run.id)
                 else:
-                    kwargs: dict[str, Any] = {
+                    create_kwargs: dict[str, Any] = {
                         "owner_thread_id": owner_thread_id,
                         "owner_turn_id": owner_turn_id,
                         "run_kind": "autonomous_research",
                         "research_mode": "deep" if deep else "standard",
                     }
                     if attachment_material:
-                        kwargs["attachment_material"] = attachment_material
-                    run = service.create(query, **kwargs)
-                    operation_id = service.begin_tool_trace(run.id)
+                        create_kwargs["attachment_material"] = attachment_material
+                    run = service.create(query, **create_kwargs)
+                operation_id = service.begin_tool_trace(run.id)
             except Exception as exc:
                 return WebToolTrace(
                     error=f"ResearchRun resume failed: {type(exc).__name__}: {exc}",
@@ -1522,69 +1728,15 @@ class PersistentWebToolAgent(WebToolAgent):
                 arguments, deadline=wall_deadline
             ),
         )
-        resume_calls: list[dict[str, Any]] = []
-        resume_stop = ""
-        same_question = True
-        resume_tasks: list[Any] = []
-        if isinstance(resume_trace, dict) or prior_run_calls:
-            from src.application.research_continuity import merge_calls
+        plan = _resume_plan(resume_trace, prior_state, query)
+        try:
+            gate.seed_from_calls(plan.calls)
+            gate.seed_tasks(plan.tasks)
+        except Exception:
+            # A malformed old trace must not block a new attempt; the model
+            # simply starts without the rebuilt source table.
+            pass
 
-            raw_calls = (
-                resume_trace.get("calls") if isinstance(resume_trace, dict) else []
-            )
-            raw_resume = (
-                resume_trace.get("resume_calls")
-                if isinstance(resume_trace, dict)
-                else []
-            )
-            resume_calls = merge_calls(
-                raw_resume if isinstance(raw_resume, list) else [],
-                raw_calls if isinstance(raw_calls, list) else [],
-            )
-            resume_calls = merge_calls(resume_calls, prior_run_calls)
-            resume_stop = str(
-                (
-                    resume_trace.get("stop_reason")
-                    if isinstance(resume_trace, dict)
-                    else ""
-                )
-                or prior_state.get("stop_reason")
-                or ""
-            )
-            resume_tasks = (
-                list(resume_trace.get("research_tasks") or [])
-                if isinstance(resume_trace, dict)
-                else []
-            ) or list(prior_state.get("tasks") or [])
-            resume_query = str(
-                (
-                    resume_trace.get("query")
-                    if isinstance(resume_trace, dict)
-                    else ""
-                )
-                or prior_state.get("query")
-                or ""
-            )
-            if resume_query:
-                same_question = (
-                    normalize_web_query(resume_query).canonical_query
-                    == normalize_web_query(query).canonical_query
-                )
-            from copy import deepcopy
-
-            resume_calls = [deepcopy(call) for call in resume_calls]
-            for call in resume_calls:
-                call["resumed"] = True
-                call["cross_task"] = not same_question
-                if isinstance(call.get("result"), dict):
-                    call["result"]["resumed"] = True
-            try:
-                gate.seed_from_calls(resume_calls)
-                gate.seed_tasks(resume_tasks)
-            except Exception:
-                # A malformed old trace must not block a new attempt; the
-                # model simply starts without the rebuilt source table.
-                pass
         system_prompt = (
             f"{_TOOL_SYSTEM_PROMPT}\n"
             f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
@@ -1615,53 +1767,7 @@ class PersistentWebToolAgent(WebToolAgent):
             system_prompt += (
                 f"\n\nOriginal request (verbatim): {stripped[:600]}"
             )
-        continuation = ""
-        last_gap = (
-            str(resume_trace.get("last_gap") or "")[:1000]
-            if isinstance(resume_trace, dict)
-            else ""
-        )
-        if resume_calls:
-            platform_keys = sorted(
-                {
-                    str((call.get("arguments") or {}).get("site_key") or "").strip()
-                    for call in resume_calls
-                    if isinstance(call.get("arguments"), dict)
-                }
-                - {""}
-            )
-            parts = [
-                "[Continue the interrupted research task]",
-                f"Previous attempt stopped: {resume_stop or 'interrupted'}.",
-                gate.task_state_line(),
-                gate.source_state_line(),
-                (
-                    "The stored reads are leads from the same task; do not cite "
-                    "them as this attempt's new evidence unless they still answer "
-                    "the question."
-                    if not same_question
-                    else "Stored reads belong to this task; reopen them by read_id."
-                ),
-                (
-                    "Previous platform scope: " + ", ".join(platform_keys)
-                    if platform_keys
-                    else ""
-                ),
-                f"Last unresolved gap: {last_gap}" if last_gap else "",
-                "Do not repeat stored reads. Use research_recall with a read_id "
-                "to reopen a body, keep research_tasks current, and continue "
-                "from the unresolved gaps instead of restarting the search.",
-            ]
-            continuation = "\n".join(part for part in parts if part) + "\n\n"
-        checkpoint_resume = resume_calls if same_question else []
-
-        def continuity_snapshot() -> dict[str, Any]:
-            snapshot = {**gate.continuity_state(), "question": query}
-            if run is not None:
-                from src.llm_usage import snapshot as usage_snapshot
-
-                snapshot["usage"] = usage_snapshot(run.id)
-            return snapshot
+        continuation = _continuation_block(plan, gate)
         messages = [
             {"role": "system", "content": system_prompt},
             {
@@ -1674,62 +1780,20 @@ class PersistentWebToolAgent(WebToolAgent):
             },
         ]
 
-        def state_provider(
-            evidence: list[dict[str, Any]], next_round: int,
-        ) -> str:
-            state = build_research_state(
-                evidence,
-                next_round=next_round,
-                max_rounds=budget.max_rounds,
-                remaining_seconds=max(0.0, deadline - time.monotonic()),
-            )
-            usage = (
-                f"{gate.usage_line()}, "
-                f"model calls {stop.get('model_calls', 0)}/{budget.max_model_calls}"
-            )
-            tasks = gate.task_state_line()
-            return "\n".join(part for part in (state, tasks, usage) if part)
-
-        def should_cancel() -> bool:
-            if service is None or run is None:
-                return False
-            try:
-                return bool(
-                    service.tool_trace_cancel_requested(run.id, operation_id)
-                )
-            except Exception:
-                return False
-
-        def persist_round(rows: list[dict[str, Any]]) -> None:
-            if run is None:
-                return
-            from src.application.research_continuity import merge_calls
-
-            checkpoint_calls = merge_calls(checkpoint_resume, rows)
-            checkpoint_calls = gate.hydrate_calls(checkpoint_calls)
-            admitted, _rejected = admit_tool_evidence(
-                checkpoint_calls, user_urls=user_urls, require_discovery=False
-            )
-            preview = WebToolTrace(
-                query=user_input,
-                calls=tuple(checkpoint_calls),
-                run_id=run.id,
-                evidence_calls=tuple(admitted),
-                require_discovery=False,
-            )
-            checkpoint_error = self._record_trace(
-                run.id,
-                calls=checkpoint_calls,
-                source_block=preview.context_block(),
-                operation_id=operation_id,
-                final=False,
-                stop_reason="sources_partially_read",
-                user_urls=user_urls,
-                require_discovery=False,
-                continuity=continuity_snapshot(),
-            )
-            if checkpoint_error:
-                stop["checkpoint_error"] = checkpoint_error
+        execution = _AutonomousExecution(
+            agent=self,
+            user_input=user_input,
+            query=query,
+            service=service,
+            run=run,
+            operation_id=operation_id,
+            gate=gate,
+            budget=budget,
+            deadline=deadline,
+            user_urls=user_urls,
+            checkpoint_resume=plan.checkpoint_calls,
+            stop=stop,
+        )
 
         calls: list[dict[str, Any]] = []
         trace_error = ""
@@ -1758,14 +1822,14 @@ class PersistentWebToolAgent(WebToolAgent):
                         maximum=3,
                     ),
                     parallel_safe=self._autonomous_parallel_safe,
-                    state_provider=state_provider,
+                    state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),
-                    should_cancel=should_cancel,
+                    should_cancel=execution.should_cancel,
                     deadline=deadline,
                     return_partial_on_error=True,
                     return_partial_on_cancel=True,
                     stop_state=stop,
-                    on_round=persist_round,
+                    on_round=execution.persist_round,
                     completion_check=research_completion_gap,
                     max_continuations=2,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
@@ -1793,7 +1857,7 @@ class PersistentWebToolAgent(WebToolAgent):
             record_stop = "sources_partially_read" if calls else "no_tool_calls"
 
         hydrated_calls = gate.hydrate_calls(calls)
-        all_calls = gate.hydrate_calls([*checkpoint_resume, *calls])
+        all_calls = gate.hydrate_calls([*plan.checkpoint_calls, *calls])
         admitted, rejected = admit_tool_evidence(
             all_calls, user_urls=user_urls, require_discovery=False
         )
@@ -1815,7 +1879,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 stop_reason=record_stop,
                 user_urls=user_urls,
                 require_discovery=False,
-                continuity=continuity_snapshot(),
+                continuity=execution.continuity_snapshot(),
             )
         else:
             persistence_error = ""
@@ -1837,9 +1901,11 @@ class PersistentWebToolAgent(WebToolAgent):
             rejected_evidence=tuple(rejected),
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
-            resume_calls=tuple(resume_calls),
+            resume_calls=tuple(plan.calls),
             continuity_gap=str(stop.get("completion_gap") or "")[:1000],
-            usage=self._observed_usage(run.id if run is not None else "", owner_turn_id),
+            usage=self._observed_usage(
+                run.id if run is not None else "", owner_turn_id
+            ),
             research_seconds=round(time.monotonic() - started, 3),
         )
 
