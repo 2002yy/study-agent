@@ -6,6 +6,19 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 研究读取批次 2l：`/pdf` 端点不再被 2 MiB HTML 上限拒绝
+
+- 导出警告 `security_refused:response_too_large` 指向 MDPI 的 `.../27/pdf`：共享读取器只把
+  `.pdf` 或包含 `/pdf/` 的 URL 当作 PDF，`/pdf` 结尾被当成 HTML 探测，拿到
+  `application/pdf` 后回退又沿用 **2 MiB HTML 上限**，3–10 MB 的论文因此被判超大。
+- 修复：新增 `_looks_like_pdf_url`（`.pdf` / 结尾 `/pdf` / 路径含 `/pdf/`），PDF 分支与
+  回退都使用 12,000,000 字节二进制上限；`/pdfs/` 不会误判。
+- 测试：`test_read_size_policy.py` 覆盖 `/pdf` 端点、HTML 探测后识别 PDF、检测器边界；
+  读取相关套件 **158 passed**。
+- 边界：HTML 上限与安全拒绝不变；真正超过 12 MB 的 PDF 仍会被拒绝。
+- `priority=P2`、`loop=static`、`owner=research/read`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=pdf_endpoint_binary_cap`.
+
 ### 2026-12-01 研究读取批次 2k：GitHub 仓库根总有可用正文
 
 - 导出审计里 4 条 GitHub 读取是 0 字（旧引擎、`method=-`，不能直接归因）。顺着这个线索

@@ -66,3 +66,58 @@ def test_a_ten_mib_pdf_payload_keeps_the_explicit_binary_cap(monkeypatch):
 
     assert reason == ""
     assert len(payload) == 10 * 1024 * 1024
+
+
+def test_a_pdf_endpoint_without_a_dot_pdf_suffix_is_fetched_as_a_binary(monkeypatch):
+    article_fetcher._ARTICLE_CACHE.clear()
+    seen: dict[str, int] = {}
+
+    def binary(url, timeout, max_bytes):
+        seen["max_bytes"] = max_bytes
+        return b"pdf-bytes", url, "application/pdf", ""
+
+    def html(*_args, **_kwargs):
+        raise AssertionError("a /pdf endpoint must not be probed as HTML")
+
+    monkeypatch.setattr(article_fetcher, "_fetch_binary_payload", binary)
+    monkeypatch.setattr(article_fetcher, "_fetch_html_payload", html)
+    monkeypatch.setattr(article_fetcher.raw_content, "pdf_text", lambda data, **kwargs: "pdf body")
+
+    result = article_fetcher.fetch_article_read_result(
+        "https://www.mdpi.com/2673-3951/7/1/27/pdf#2#3#2", timeout=5
+    )
+
+    assert result.ok is True
+    assert result.method == "pdf_text"
+    assert seen["max_bytes"] >= 12_000_000
+
+
+def test_a_pdf_content_type_seen_after_the_html_probe_gets_the_binary_cap(monkeypatch):
+    article_fetcher._ARTICLE_CACHE.clear()
+    seen: dict[str, int] = {}
+
+    def html(url, timeout, max_bytes):
+        return b"", url, "application/pdf", "non_html_resource"
+
+    def binary(url, timeout, max_bytes):
+        seen["max_bytes"] = max_bytes
+        return b"pdf-bytes", url, "application/pdf", ""
+
+    monkeypatch.setattr(article_fetcher, "_fetch_html_payload", html)
+    monkeypatch.setattr(article_fetcher, "_fetch_binary_payload", binary)
+    monkeypatch.setattr(article_fetcher.raw_content, "pdf_text", lambda data, **kwargs: "pdf body")
+
+    result = article_fetcher.fetch_article_read_result(
+        "https://example.com/download?id=7", timeout=5
+    )
+
+    assert result.ok is True
+    assert result.method == "pdf_text"
+    assert seen["max_bytes"] >= 12_000_000
+
+
+def test_the_pdf_url_detector_does_not_match_a_pdfs_directory():
+    assert article_fetcher._looks_like_pdf_url("https://example.com/paper/pdf#page=2")
+    assert article_fetcher._looks_like_pdf_url("https://example.com/pdf/123")
+    assert article_fetcher._looks_like_pdf_url("https://example.com/report.PDF")
+    assert not article_fetcher._looks_like_pdf_url("https://example.com/pdfs/index")
