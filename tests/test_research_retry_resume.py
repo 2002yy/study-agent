@@ -110,7 +110,7 @@ def test_route_retries_an_autonomous_run_through_agent_resume():
     assert service.retried == []
 
 
-def test_route_keeps_the_legacy_path_for_non_autonomous_runs():
+def test_route_refuses_to_resume_a_retired_run():
     run = _run(kind="deep_research")
     service = _ResumableService(run)
     resumed: list[str] = []
@@ -126,8 +126,11 @@ def test_route_keeps_the_legacy_path_for_non_autonomous_runs():
 
     response = TestClient(app).post(f"/research-runs/{run.id}/retry")
 
-    assert response.status_code == 200
-    assert service.retried == [run.id]
+    # The old executors are gone: an old run is refused with the action that
+    # actually works instead of re-running a different pipeline silently.
+    assert response.status_code == 409
+    assert "不能续跑" in response.json()["detail"]
+    assert service.retried == []
     assert resumed == []
 
 

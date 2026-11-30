@@ -1070,12 +1070,19 @@ class PersistentWebToolAgent(WebToolAgent):
         research_service: WebLookupService | None = None,
         submit_tool_loop: Any = None,
         semantic_completion: Any = None,
+        run_loop: Any = None,
         **kwargs: Any,
     ) -> None:
+        if run_loop is not None:
+            kwargs["run_loop"] = run_loop
         super().__init__(*args, **kwargs)
         self.research_service = research_service
         self.submit_tool_loop = submit_tool_loop
         self.semantic_completion = semantic_completion
+        # Only a composition that wires a research loop can run the autonomous
+        # engine. The base class always carries a default loop, so presence is
+        # not evidence; the explicit wiring is.
+        self.autonomous_loop_wired = run_loop is not None
 
     def resolve(
         self,
@@ -1123,7 +1130,8 @@ class PersistentWebToolAgent(WebToolAgent):
         known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
                         and official_plan(user_input) is not None)
         if (
-            _env_flag(AUTONOMOUS_RESEARCH_FLAG, False)
+            _env_flag(AUTONOMOUS_RESEARCH_FLAG, True)
+            and self.autonomous_loop_wired
             and research_intent
             and not explicit_deep
             and not known_source

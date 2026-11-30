@@ -114,14 +114,14 @@ def test_autonomous_normal_research_uses_the_existing_loop(monkeypatch):
     assert service.traces and service.traces[0][0] == "run-auto"
 
 
-def test_autonomous_is_off_by_default_and_skips_github_workflows(monkeypatch):
+def test_autonomous_is_the_default_and_still_skips_github_workflows(monkeypatch):
     monkeypatch.delenv(AUTONOMOUS_RESEARCH_FLAG, raising=False)
     loop = FakeRunLoop()
     agent = _agent(loop)
     agent.resolve("research a public topic", research_intent=True)
-    assert not loop.kwargs or loop.kwargs[0]["task_name"] != "autonomous_research"
+    assert loop.kwargs and loop.kwargs[0]["task_name"] == "autonomous_research"
 
-    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    # Deterministic planned-tool shortcuts keep their own path.
     loop2 = FakeRunLoop()
     agent2 = _agent(loop2)
     agent2.resolve("review https://github.com/o/r/pull/1", research_intent=True)
@@ -151,6 +151,40 @@ def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkey
     agent2.resolve("deep topic", research_intent=True, deep_requested=True)
     assert loop2.kwargs[0]["task_name"] == "autonomous_research"
     assert service2.executed == []
+
+
+def test_ordinary_research_runs_autonomously_when_the_loop_is_wired(monkeypatch):
+    monkeypatch.delenv(AUTONOMOUS_RESEARCH_FLAG, raising=False)
+    service = FakeService()
+    loop = FakeRunLoop()
+    agent = _agent(loop, service)
+
+    agent.resolve("compare two libraries", research_intent=True)
+
+    assert loop.kwargs[0]["task_name"] == "autonomous_research"
+    assert service.created[0][1]["research_mode"] == "standard"
+
+
+def test_ordinary_research_falls_back_when_no_loop_is_wired(monkeypatch):
+    from src.tools.web_agent import WebToolTrace
+
+    calls: list[str] = []
+    agent = PersistentWebToolAgent(
+        gateway=SimpleNamespace(),
+        research_service=FakeService(),
+        semantic_completion=lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        agent,
+        "_resolve_semantic",
+        lambda *args, **kwargs: calls.append("semantic") or WebToolTrace(),
+    )
+
+    agent.resolve("compare two libraries", research_intent=True)
+
+    # No research loop was wired: ordinary research stays on the path that can
+    # actually run instead of pretending the autonomous engine is available.
+    assert calls == ["semantic"]
 
 
 def test_budget_blocks_only_the_exhausted_kind():

@@ -229,6 +229,7 @@ def get_learning_source_evidence_service():
 @lru_cache(maxsize=1)
 def get_web_tool_agent():
     from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from src.tools.web_agent import run_tool_loop
     from src.web.persistent_tool_gateway import PersistentGeneralWebGateway
     from src.web.semantic_recovery import configured_completion
 
@@ -239,6 +240,9 @@ def get_web_tool_agent():
         ),
         research_service=get_web_lookup_service(),
         semantic_completion=configured_completion,
+        # Ordinary research runs on the autonomous loop; the semantic chain is
+        # only a fallback for compositions that do not wire this.
+        run_loop=run_tool_loop,
     )
 
 
