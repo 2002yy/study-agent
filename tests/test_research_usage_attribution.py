@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from src.llm_usage import record_usage, reset
 
-from tests.test_autonomous_research import FakeRunLoop, FakeService
+from tests.support.autonomous import FakeRunLoop, FakeService
 
 
 class UsageRecordingService(FakeService):

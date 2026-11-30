@@ -116,7 +116,7 @@
 没有采用"合并语言/版本身份"，而是按更简单、更符合自主研究的原则修改：
 
 - **#695**（4e396043）：自主研究路径中，**成功读取的公开 URL 直接准入**；不再要求 URL 先被搜索发现。
-- 失败读取、空正文、非公开 URL、nswer_eligible=false 仍然拒绝；SSRF、平台范围、请求/最终 URL 校验保留。
+- 失败读取、空正文、非公开 URL、answer_eligible=false 仍然拒绝；SSRF、平台范围、请求/最终 URL 校验保留。
 - 语言/版本身份**不合并**：4.4 与 latest 仍是不同文档，读取时的真实 URL 与版本原样保留。
 - RQCE 路径默认仍走严格模式；只有自主 trace 标记 
 equire_discovery=False。
@@ -141,7 +141,7 @@ Round 2 在准入修复后重跑同题，A 先 B 后，目标是确认官方资�
 
 - 11 次成功读取、31,238 字符源块、14 次工具调用，费用 ¥0.219。
 - 最终答案只有 32 字："联网检索结果未能通过证据核验，本次回答未发布基于联网来源的结论。"
-- 门禁原因（nswer_claim_snapshot.reason）：citation_outside_evidence:read_host_page_not_read:https://github.com/godotengine/godot/blob/master/thirdparty/jolt_physics/Jolt/Physics/Collision/Shape/MutableCompoundShape.cpp#2,https://opendeer.net/
+- 门禁原因（answer_claim_snapshot.reason）：citation_outside_evidence:read_host_page_not_read:https://github.com/godotengine/godot/blob/master/thirdparty/jolt_physics/Jolt/Physics/Collision/Shape/MutableCompoundShape.cpp#2,https://opendeer.net/
 - 即：答案生成引用了没有实际读取的 GitHub 源码文件与镜像页；门禁按设计拒绝了这些引用，但代价是整轮没有答案。
 
 ### B：准入修复生效，但在最终答案前撞上账本上限
@@ -150,8 +150,8 @@ B 本轮经历了三个阻断，逐个修复后才真正开始研究：
 
 | 尝试 | 结果 | 费用 | 原因 |
 | --- | --- | ---: | --- |
-| 1 | 1 次调用、0 工具 | ¥0.058 | 空回复；当时代码还没有 inish_reason |
-| 2 | 1 次调用、0 工具 | ¥0.066 | inish_reason=length（600 token 被推理吃光） |
+| 1 | 1 次调用、0 工具 | ¥0.058 | 空回复；当时代码还没有 finish_reason |
+| 2 | 1 次调用、0 工具 | ¥0.066 | finish_reason=length（600 token 被推理吃光） |
 | 3 | 1 次调用、0 工具 | ¥0.058 | 提到 1600 后仍是 length |
 | 4 | 59 秒、7 次工具、3 次读取 | ¥0.639 | 关闭 thinking 后真正研究；**答案生成前账本触顶** |
 
@@ -197,8 +197,8 @@ esolve_web_tools 为已保存 trace 的只读投影
 
 | 尝试 | 输出上限 | 结果 | 费用 |
 | --- | ---: | --- | ---: |
-| 1 | 8,192 | 3,546 字，inish_reason=length，缺"可执行做法/失效边界" | ¥0.177 |
-| 2 | 16,384 | 11,341 字，inish_reason=stop，完整 | ¥0.243 |
+| 1 | 8,192 | 3,546 字，finish_reason=length，缺"可执行做法/失效边界" | ¥0.177 |
+| 2 | 16,384 | 11,341 字，finish_reason=stop，完整 | ¥0.243 |
 
 ### 评分（同一冻结口径）
 

@@ -25,7 +25,11 @@ from src.task_contract import (
 )
 from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX
 from src.tools.web_agent import WebToolTrace
-from tests.test_autonomous_research import FakeRunLoop, FakeService, _agent
+from tests.support.autonomous import (
+    FakeRunLoop,
+    FakeService,
+    autonomous_agent as _agent,
+)
 
 CONSTRAINT = "工程约束：优先 Godot 4.x，不考虑 Unity 6"
 

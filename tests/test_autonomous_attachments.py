@@ -6,10 +6,13 @@ from types import SimpleNamespace
 
 from src.tools.persistent_web_agent import (
     ATTACHMENT_MATERIAL_CHARS,
-    PersistentWebToolAgent,
     attachment_prompt_block,
 )
-from tests.test_autonomous_research import FakeRunLoop, FakeService
+from tests.support.autonomous import (
+    FakeRunLoop,
+    FakeService,
+    autonomous_agent as _agent,
+)
 
 
 def _material(text: str = "def add(a, b):\n    return a + b\n", name: str = "code.py"):
@@ -22,15 +25,6 @@ def _material(text: str = "def add(a, b):\n    return a + b\n", name: str = "cod
             "truncated": False,
         }
     ]
-
-
-def _agent(loop, service):
-    return PersistentWebToolAgent(
-        gateway=SimpleNamespace(),
-        research_service=service,
-        semantic_completion=None,
-        run_loop=loop,
-    )
 
 
 def test_attachment_text_reaches_the_research_prompt():

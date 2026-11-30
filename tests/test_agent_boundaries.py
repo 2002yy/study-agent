@@ -13,10 +13,10 @@ from src.tools.persistent_web_agent import (
 )
 from src.tools.web_agent import WebToolAgent
 
-from tests.test_autonomous_research import (
+from tests.support.autonomous import (
     FakeRunLoop,
     FakeService,
-    _agent,
+    autonomous_agent as _agent,
 )
 
 

@@ -47,8 +47,8 @@ WEB_BROWSE_SEARCH_ENGINE=google
 
 - search_browse(query, limit, timeout, engine=...)，引擎表 _ENGINES 保存 endpoint/选择器/标签；WEB_BROWSE_SEARCH_ENGINE 只影响未显式指定引擎的调用。
 - Bing /ck/a?u=a1... 在引用前解开并重新做公网校验；跳转出引擎结果页即视为不可信。
-- 四个通用引擎改为 site_pool 的 dapter，由 rowse_sites 策略按问题选择，不再有第二套独立入口。
-- 2026-11-15 复测（同一问题）：Google 5 条、Bing 5 条、Brave 5 条有效结果；DuckDuckGo 在 25 秒超时下返回 rowse:human_action_required，因此保持默认关闭。
+- 四个通用引擎改为 site_pool 的 adapter，由 browse_sites 策略按问题选择，不再有第二套独立入口。
+- 2026-11-15 复测（同一问题）：Google 5 条、Bing 5 条、Brave 5 条有效结果；DuckDuckGo 在 25 秒超时下返回 browse:human_action_required，因此保持默认关闭。
 
 ## 2026-11-25 复测（browse 0.1.5，Edge 登录态）
 

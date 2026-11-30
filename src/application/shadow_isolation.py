@@ -167,7 +167,7 @@ def run_shadow_bounded(
     try:
         value = future.result(timeout=budget_seconds)
     except FutureTimeout:
-        # uture.cancel() only cancels work that has not started. A running
+        # future.cancel() only cancels work that has not started. A running
         # thread cannot be safely killed, so we report the caller side honestly
         # instead of claiming the worker stopped. The token stays held until the
         # future actually finishes (or a queued future is cancelled, which fires
