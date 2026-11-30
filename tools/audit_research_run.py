@@ -15,20 +15,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-#: Mirrors src/web/research/read_adequacy.SHORT_CHAR_THRESHOLD so a report and
-#: the runtime gate agree on what "short body" means.
-SHORT_READ_CHARS = 800
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.web.research.read_adequacy import (  # noqa: E402
+    READ_FAILED,
+    READ_USABLE,
+    SHORT_CHAR_THRESHOLD,
+    classify_read_outcome,
+)
 
 _OPEN_TASK_STATUSES = {"pending", "in_progress", "running", "active"}
-
-
-def _truthy(value: Any) -> bool:
-    return value is True or str(value).strip().lower() in {"1", "true", "yes"}
 
 
 def _body(result: dict[str, Any]) -> str:
@@ -84,30 +88,34 @@ def audit_export(export: dict[str, Any]) -> dict[str, Any]:
             site_keys.add(site_key)
 
     failed = 0
+    unusable = 0
+    usable = 0
     empty = 0
     short = 0
-    ineligible = 0
     body_chars = 0
     url_counts: Counter[str] = Counter()
     for call in reads:
-        result = call.get("result") if isinstance(call.get("result"), dict) else {}
+        raw_result = call.get("result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         url = _call_url(call)
         body = _body(result)
         body_chars += len(body)
         if url:
             url_counts[url.split("#", 1)[0]] += 1
-        if not _truthy(result.get("ok")):
+        outcome = classify_read_outcome(result)
+        if outcome == READ_FAILED:
             failed += 1
-            continue
-        if result.get("answer_eligible") is False or result.get("read_usable") is False:
-            ineligible += 1
-        if not body.strip():
-            empty += 1
-        elif (
-            str(result.get("kind") or "web_page") == "web_page"
-            and len(body) < SHORT_READ_CHARS
-        ):
-            short += 1
+        elif outcome != READ_USABLE:
+            unusable += 1
+            if not body.strip():
+                empty += 1
+        else:
+            usable += 1
+            if (
+                str(result.get("kind") or "web_page") == "web_page"
+                and len(body) < SHORT_CHAR_THRESHOLD
+            ):
+                short += 1
 
     selected = [
         row for row in (export.get("selected_sources") or []) if isinstance(row, dict)
@@ -158,10 +166,10 @@ def audit_export(export: dict[str, Any]) -> dict[str, Any]:
         "reads": {
             "attempts": len(reads),
             "failed": failed,
-            "ok": len(reads) - failed,
+            "unusable": unusable,
+            "usable": usable,
             "empty": empty,
             "short": short,
-            "ineligible": ineligible,
             "body_chars": body_chars,
             "distinct_urls": len(url_counts),
             "hosts": dict(hosts.most_common(10)),
@@ -213,10 +221,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "## Reads",
             "",
-            f"- attempts: {reads['attempts']} (ok {reads['ok']}, failed {reads['failed']})",
-            f"- empty bodies: {reads['empty']}; short (<{SHORT_READ_CHARS}): {reads['short']}; "
-            f"not answer-eligible: {reads['ineligible']}",
-            f"- body chars: {reads['body_chars']:,}; distinct URLs: {reads['distinct_urls']}",
+            f"- attempts: {reads['attempts']} "
+            f"(usable {reads['usable']}, unusable {reads['unusable']}, "
+            f"failed {reads['failed']})",
+            f"- empty bodies: {reads['empty']} (subset of unusable); "
+            f"short (<{SHORT_CHAR_THRESHOLD}): {reads['short']} (subset of usable)",
+            f"- body chars: {reads['body_chars']:,} returned (includes cached repeats); "
+            f"distinct URLs: {reads['distinct_urls']}",
         ]
     )
     for host, count in reads["hosts"].items():
