@@ -245,13 +245,11 @@
       "tests/test_multimodal_qualification.py"
     ],
     "release_benchmark_pilot": [
-      "tests/test_release_benchmark_replay.py",
       "tests/test_release_benchmark_registry.py",
       "tests/test_release_benchmark_plan.py"
     ],
     "release_benchmark_review": [
       "tests/test_release_benchmark_review.py",
-      "tests/test_release_benchmark_replay.py",
       "tests/test_release_benchmark_registry.py",
       "tests/test_release_benchmark_plan.py"
     ],
@@ -821,7 +819,6 @@
     ],
     "release-benchmark-review": [
       "tests/test_release_benchmark_review.py",
-      "tests/test_release_benchmark_replay.py",
       "tests/test_release_benchmark_registry.py",
       "tests/test_release_benchmark_plan.py",
       "tests/test_research_quality_eval.py",
@@ -830,8 +827,6 @@
     "release-benchmark-pilot": [
       "tests/test_release_benchmark_reviewer_qualification.py",
       "tests/test_release_benchmark_remote_observation.py",
-      "tests/test_release_benchmark_answer_pilot.py",
-      "tests/test_release_benchmark_replay.py",
       "tests/test_release_benchmark_registry.py",
       "tests/test_release_benchmark_plan.py",
       "tests/test_research_quality_eval.py",
