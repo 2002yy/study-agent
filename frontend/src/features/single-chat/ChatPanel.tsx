@@ -248,6 +248,11 @@ export function ChatPanel(props: ChatPanelProps) {
     enterToSend = true,
   } = props;
   const [busyInputMode, setBusyInputMode] = useState<"steer" | "queue">("steer");
+  // Autonomous runs do not consume mid-run steering; when only the queue is
+  // available, default to it instead of showing a disabled submit.
+  useEffect(() => {
+    if (!props.canSteer && props.canQueue) setBusyInputMode("queue");
+  }, [props.canSteer, props.canQueue]);
   const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null);
   const canSubmit = !isSending || Boolean(!restoreTarget && !props.isSteering && (busyInputMode === "steer" ? props.canSteer : props.canQueue));
 

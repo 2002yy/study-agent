@@ -188,6 +188,10 @@ def _interim_projection(deep: Mapping[str, Any], excerpts: list[dict[str, str]])
 
 
 def steering_supported(context: Mapping[str, Any]) -> bool:
+    # The autonomous engine plans its own next step and does not consume
+    # mid-run steering; advertising the channel would only produce a refusal.
+    if context.get("run_kind") == "autonomous_research":
+        return False
     return (
         is_active_claim_engine_context(context)
         or context.get("research_mode") == "deep"

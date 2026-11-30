@@ -133,6 +133,24 @@ describe("continuous conversation input", () => {
     expect(screen.getByRole("button", { name: "停止", exact: true })).toBeEnabled();
   });
 
+  it("defaults to queueing when the run does not consume steering", () => {
+    const queue = vi.fn();
+    renderPanel({
+      isSending: true,
+      canSteer: false,
+      canQueue: true,
+      input: "next question",
+      onSubmit: vi.fn(),
+      onQueue: queue,
+    });
+    // No disabled steer mode is shown: the only available action is the queue.
+    expect(
+      (screen.getByRole("combobox", { name: "追加方式" }) as HTMLSelectElement).value,
+    ).toBe("queue");
+    fireEvent.click(screen.getByRole("button", { name: "加入下一轮", exact: true }));
+    expect(queue).toHaveBeenCalledWith("next question");
+  });
+
   it("queues without steering or stopping the current research", () => {
     const submit = vi.fn();
     const queue = vi.fn();
