@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from src.api.routes.web_lookup_routes import _response
+from src.domain.runtime_entities import WebLookupRun
+from src.infrastructure.sqlite.database import RuntimeDatabase
+from src.repositories.web_lookup_repository import WebLookupRepository
 from src.web.research.read_preview import unverified_read_previews
 from src.web.research.official_publication import publish_official_fields
-from tests.test_web_lookup_reading import ReadableGateway, _service
 
 
 def record(url: str, content: str, **changes):
@@ -20,10 +22,19 @@ def record(url: str, content: str, **changes):
 def test_projection_keeps_read_excerpts_separate_from_official_publication(tmp_path):
     url = "https://example.com/alpha"
     text = "Alpha is actually in the fetched page, not a verified answer. " * 7
-    run = _service(tmp_path, ReadableGateway(
-        [{"title": "Alpha guide", "url": url, "snippet": "unread snippet"}],
-        {url: {"ok": True, "url": url, "content": text}},
-    )).lookup("Alpha", max_items=2)
+    repository = WebLookupRepository(RuntimeDatabase(tmp_path / "runtime.db"))
+    run = repository.create(
+        WebLookupRun(
+            id="web_lookup_preview",
+            query="Alpha",
+            max_items=2,
+            status="completed",
+            provider_status="found",
+            selected_sources=[record(url, text)],
+            source_block="Alpha body",
+            stop_reason="sources_read",
+        )
+    )
     response = _response(run)
     assert len(response.unverified_read_excerpts) == 1
     assert response.unverified_read_excerpts[0]["kind"] == "read_excerpt_unverified"

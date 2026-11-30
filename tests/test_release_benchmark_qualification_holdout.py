@@ -184,7 +184,7 @@ def test_frozen_excerpts_still_match_the_snapshot(path: Path) -> None:
     import sys
 
     sys.path.insert(0, str(ROOT))
-    from src.evals.release_benchmark_replay import _VisibleText
+    from src.evals.release_benchmark_sources import _VisibleText
 
     parser = _VisibleText()
     parser.feed(snapshot.read_text(encoding="utf-8"))

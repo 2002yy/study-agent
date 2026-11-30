@@ -7,8 +7,6 @@ accounting, and the fact that this slice is production-inert.
 
 from __future__ import annotations
 
-import io
-import re
 
 from src.web.research.chain_executor import (
     REASON_NO_EXECUTOR,
@@ -321,36 +319,6 @@ def test_retry_is_not_a_chain_step() -> None:
 
 
 # --------------------------------------------------------------- production cutover
-
-
-def test_the_runtime_is_the_chain_execution_authority() -> None:
-    """§105 A2d-4: the cutover is done - the runtime calls ``run_chain``.
-
-    Before the cutover this test asserted the opposite (production-inert). It is
-    inverted here because the atomic cutover makes the runtime the single
-    execution authority: ``run_chain`` schedules, executes, records and routes.
-    """
-
-    pattern = re.compile(r"\brun_chain\b")
-    text = io.open(
-        "src/application/active_research_runtime.py", encoding="utf-8", errors="ignore"
-    ).read()
-    assert pattern.search(text), "the runtime must drive the reader chain"
-
-
-def test_the_adapter_no_longer_executes_wigolo() -> None:
-    """The hidden escalation is retired: the adapter never calls ``escalate_read``."""
-
-    pattern = re.compile(r"\bescalate_read\b|_escalate_if_inadequate")
-    offenders: list[str] = []
-    for relative in (
-        "src/web/research/active_adapter.py",
-        "src/application/active_research_runtime.py",
-    ):
-        text = io.open(relative, encoding="utf-8", errors="ignore").read()
-        if pattern.search(text):
-            offenders.append(relative)
-    assert offenders == [], f"production still escalates: {offenders}"
 
 
 def test_executor_decisions_are_serialisable() -> None:

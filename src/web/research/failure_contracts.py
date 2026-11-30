@@ -109,10 +109,26 @@ RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
     }
 )
 
-# Stop reasons that only a retired engine (the RQCE/G18 Deep executor) wrote.
-# A durable old run keeps the value it was stored with, so readers still accept
-# it, but no writer may emit it again.
-LEGACY_RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset({"deadline"})
+# Values that only the retired executors (the RQCE/G18 Deep pipeline and the
+# active-research runtime) wrote. A durable old run keeps what it was stored
+# with, so readers still accept these, but no writer may emit them again.
+LEGACY_RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "deadline",
+        "active_runtime_unavailable",
+        "claim_plan_unavailable",
+        "claim_planning_blocked_by_policy",
+        "direct_results_found",
+        "insufficient_valid_sources",
+        "research_stage_failed",
+        "source_reading_failed",
+        "sources_read",
+    }
+)
+
+LEGACY_RESEARCH_FAILURE_CODES: Final[frozenset[str]] = frozenset(
+    {"model_attempts_exhausted", "policy_blocked"}
+)
 
 
 def require_research_failure_code(value: str) -> str:
@@ -139,6 +155,7 @@ __all__ = [
     "RESEARCH_FAILURE_CODES",
     "RESEARCH_STOP_REASONS",
     "LEGACY_RESEARCH_STOP_REASONS",
+    "LEGACY_RESEARCH_FAILURE_CODES",
     "ResearchFailureCode",
     "ResearchStopReason",
     "is_research_stop_reason",

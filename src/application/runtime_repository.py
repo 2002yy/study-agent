@@ -477,9 +477,7 @@ def get_learning_review_service():
 
 @lru_cache(maxsize=1)
 def get_web_lookup_service():
-    from src.application.research_web_lookup_dispatch import (
-        ClaimEngineDispatchWebLookupService,
-    )
+    from src.application.web_lookup_service import WebLookupService
     from src.web.research.backup_query import plan_backup_query
     from src.web.semantic_recovery import configured_completion
 
@@ -488,7 +486,7 @@ def get_web_lookup_service():
         # normalizer left no spare variant; one bounded planning call.
         return plan_backup_query(query=query, completion=configured_completion)
 
-    return ClaimEngineDispatchWebLookupService(
+    return WebLookupService(
         get_web_lookup_repository(),
         backup_query=backup_query,
     )

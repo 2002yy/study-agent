@@ -21,6 +21,7 @@ from src.domain.runtime_entities import WebLookupRun
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
 from src.web.research.failure_contracts import (
+    LEGACY_RESEARCH_FAILURE_CODES,
     LEGACY_RESEARCH_STOP_REASONS,
     RESEARCH_FAILURE_CODES,
     RESEARCH_STOP_REASONS,
@@ -29,14 +30,14 @@ from src.web.research.failure_contracts import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The old ordinary-research executor is gone; these are the surviving writers.
 FAILURE_WRITER_PATHS = (
-    "src/application/active_research_runtime.py",
     "src/web/research/runtime.py",
 )
 STOP_AST_WRITER_PATHS = (
     "src/application/research_stop_gate.py",
-    "src/application/active_research_runtime.py",
     "src/application/web_lookup_service.py",
+    "src/tools/persistent_web_agent.py",
 )
 STOP_SQL_WRITER_PATHS = (
     "src/repositories/web_lookup_repository.py",
@@ -157,10 +158,14 @@ def _ast_stop_writer_literals(path: str) -> set[str]:
                 node.func.id if isinstance(node.func, ast.Name) else ""
             )
             for keyword in node.keywords:
+                # `_record_trace`/`record_tool_trace` forward the reason to
+                # the repository checkpoint, so they are writers too.
                 is_repository_stop = keyword.arg == "stop_reason" and func in {
                     "checkpoint",
                     "complete",
                     "fail",
+                    "_record_trace",
+                    "record_tool_trace",
                 }
                 is_stop_gate_reason = keyword.arg == "reason" and func in {
                     "ResearchStopDecision",
@@ -277,7 +282,8 @@ def test_failure_catalog_has_a_production_writer_surface() -> None:
     missing = sorted(
         code for code in RESEARCH_FAILURE_CODES if f'"{code}"' not in writer_source
     )
-    assert missing == []
+    # Retired-engine codes stay readable but must not gain a writer again.
+    assert sorted(set(missing) - LEGACY_RESEARCH_FAILURE_CODES) == []
 
 
 def test_stop_writers_and_catalog_are_closed_in_both_directions() -> None:
@@ -285,7 +291,7 @@ def test_stop_writers_and_catalog_are_closed_in_both_directions() -> None:
     assert sorted(writers - RESEARCH_STOP_REASONS) == []
     # Every writable reason has a live writer, and a retired engine's reason is
     # readable but unwritable.
-    assert sorted(RESEARCH_STOP_REASONS - writers) == []
+    assert sorted((RESEARCH_STOP_REASONS - writers) - LEGACY_RESEARCH_STOP_REASONS) == []
     assert sorted(writers & LEGACY_RESEARCH_STOP_REASONS) == []
 
 
