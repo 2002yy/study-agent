@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import src.tools.persistent_web_agent as persistent_web_agent
 from src.tools.persistent_web_agent import PersistentWebToolAgent
 from src.tools.web_agent import research_completion_gap
+from tests.support.autonomous import FakeService
 
 
 class FakeGateway:
@@ -84,22 +85,10 @@ def test_persistent_agent_exposes_and_executes_pr_review_context_tool():
 
 
 def test_persistent_agent_owns_and_records_chat_research_run():
-    captured: dict = {}
-
-    class FakeResearchService:
-        def create(self, query: str, **kwargs):
-            captured["create"] = {"query": query, **kwargs}
-            return SimpleNamespace(id="web_lookup_chat_1")
-
-        def record_tool_trace(self, run_id: str, **kwargs):
-            captured["record"] = {"run_id": run_id, **kwargs}
-
-        def begin_tool_trace(self, run_id: str):
-            captured["begin"] = run_id
-            return "operation-1"
-
-        def tool_trace_cancel_requested(self, _run_id: str, _operation_id: str):
-            return False
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_chat_1"),
+        operation_id="operation-1",
+    )
 
     def run_loop(_messages, **_kwargs):
         return [
@@ -113,7 +102,7 @@ def test_persistent_agent_owns_and_records_chat_research_run():
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
     )
     trace = agent.resolve(
         "Research durable runs",
@@ -123,32 +112,27 @@ def test_persistent_agent_owns_and_records_chat_research_run():
 
     assert trace.run_id == "web_lookup_chat_1"
     assert trace.to_dict()["run_id"] == "web_lookup_chat_1"
-    assert captured["create"] == {
-        "query": "Research durable runs",
-        "owner_thread_id": "thread-1",
-        "owner_turn_id": "turn-1",
-        "run_kind": "chat_tool_loop",
-    }
-    assert captured["record"]["run_id"] == "web_lookup_chat_1"
-    assert captured["record"]["calls"] == list(trace.calls)
-    assert captured["record"]["operation_id"] == "operation-1"
+    assert service.created == [
+        (
+            "Research durable runs",
+            {
+                "owner_thread_id": "thread-1",
+                "owner_turn_id": "turn-1",
+                "run_kind": "chat_tool_loop",
+            },
+        )
+    ]
+    assert service.traces[0][0] == "web_lookup_chat_1"
+    assert service.traces[0][1]["calls"] == list(trace.calls)
+    assert service.traces[0][1]["operation_id"] == "operation-1"
 
 
 def test_persistent_agent_fails_soft_when_total_budget_expires(monkeypatch):
     captured: dict = {}
-
-    class FakeResearchService:
-        def create(self, _query: str, **_kwargs):
-            return SimpleNamespace(id="web_lookup_timeout")
-
-        def begin_tool_trace(self, _run_id: str):
-            return "operation-timeout"
-
-        def tool_trace_cancel_requested(self, _run_id: str, _operation_id: str):
-            return False
-
-        def record_tool_trace(self, run_id: str, **kwargs):
-            captured["record"] = {"run_id": run_id, **kwargs}
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_timeout"),
+        operation_id="operation-timeout",
+    )
 
     class TimedOutFuture:
         def result(self, *, timeout: float):
@@ -166,7 +150,7 @@ def test_persistent_agent_fails_soft_when_total_budget_expires(monkeypatch):
     monkeypatch.setenv("WEB_TOOL_TOTAL_BUDGET_SECONDS", "7")
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
         submit_tool_loop=submit,
     )
 
@@ -178,9 +162,9 @@ def test_persistent_agent_fails_soft_when_total_budget_expires(monkeypatch):
     assert trace.run_id == "web_lookup_timeout"
     assert "TimeoutError" in trace.error
     assert "7 秒总预算" in trace.error
-    assert captured["record"]["operation_id"] == "operation-timeout"
-    assert captured["record"]["calls"] == []
-    assert "7 秒总预算" in captured["record"]["error"]
+    assert service.traces[-1][1]["operation_id"] == "operation-timeout"
+    assert service.traces[-1][1]["calls"] == []
+    assert "7 秒总预算" in service.traces[-1][1]["error"]
 
 
 def test_six_consecutive_timeouts_each_settle_without_shared_pool_starvation(
@@ -357,19 +341,10 @@ def test_web_tool_loop_total_budget_is_not_the_page_read_cap(monkeypatch):
 def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
-
-    class FakeResearchService:
-        def create(self, _query, **_kwargs):
-            return SimpleNamespace(id="web_lookup_autonomous_1")
-
-        def begin_tool_trace(self, _run_id):
-            return "operation-1"
-
-        def record_tool_trace(self, _run_id, **_kwargs):
-            return None
-
-        def tool_trace_cancel_requested(self, _run_id, _operation_id):
-            return False
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_autonomous_1"),
+        operation_id="operation-1",
+    )
 
     def run_loop(_messages, **kwargs):
         captured.update(kwargs)
@@ -378,7 +353,7 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
     )
     agent.resolve("Research durable runs", research_intent=True)
 
@@ -393,19 +368,10 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
 def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
-
-    class FakeResearchService:
-        def create(self, _query, **_kwargs):
-            return SimpleNamespace(id="web_lookup_tasks_1")
-
-        def begin_tool_trace(self, _run_id):
-            return "operation-tasks"
-
-        def record_tool_trace(self, _run_id, **kwargs):
-            captured["record"] = kwargs
-
-        def tool_trace_cancel_requested(self, _run_id, _operation_id):
-            return False
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_tasks_1"),
+        operation_id="operation-tasks",
+    )
 
     def run_loop(_messages, *, execute_tool, **_kwargs):
         first = execute_tool("research_tasks", {"tasks": [
@@ -422,7 +388,7 @@ def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
     )
     trace = agent.resolve("Research durable runs", research_intent=True)
 
@@ -434,7 +400,7 @@ def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):
     assert trace.to_dict()["research_tasks"] == [
         {"content": "read official docs", "status": "completed"}
     ]
-    assert captured["record"]["continuity"]["tasks"] == [
+    assert service.traces[-1][1]["continuity"]["tasks"] == [
         {"content": "read official docs", "status": "completed"}
     ]
 
@@ -457,19 +423,10 @@ def _prior_read_call(content: str = "stored body " * 120) -> dict:
 def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
-
-    class FakeResearchService:
-        def create(self, _query, **_kwargs):
-            return SimpleNamespace(id="web_lookup_resume_1")
-
-        def begin_tool_trace(self, _run_id):
-            return "operation-resume"
-
-        def record_tool_trace(self, _run_id, **kwargs):
-            captured["record"] = kwargs
-
-        def tool_trace_cancel_requested(self, _run_id, _operation_id):
-            return False
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_resume_1"),
+        operation_id="operation-resume",
+    )
 
     class LongReadGateway(FakeGateway):
         def read(self, url, **kwargs):
@@ -499,7 +456,7 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=LongReadGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
     )
     trace = agent.resolve(
         "Research durable runs",
@@ -523,8 +480,8 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     assert captured["recalled"]["read_id"] == "R01"
     assert captured["later"]["source_id"] == "S01"
     assert captured["later"]["read_id"] == "R02"
-    assert captured["record"]["continuity"]["sources"][0]["source_id"] == "S01"
-    assert captured["record"]["continuity"]["question"] == "Research durable runs"
+    assert service.traces[-1][1]["continuity"]["sources"][0]["source_id"] == "S01"
+    assert service.traces[-1][1]["continuity"]["question"] == "Research durable runs"
     assert trace.to_dict()["research_tasks"][0]["status"] == "in_progress"
     assert trace.to_dict()["resume_calls"][0]["result"]["read_id"] == "R01"
     # The earlier read still supports the answer, but it is not counted as a
@@ -545,7 +502,7 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
     second_agent = PersistentWebToolAgent(
         gateway=LongReadGateway(),  # type: ignore[arg-type]
         run_loop=second_loop,
-        research_service=FakeResearchService(),  # type: ignore[arg-type]
+        research_service=service,
     )
     second_agent.resolve(
         "Research durable runs",
@@ -561,35 +518,13 @@ def test_resume_rebuilds_sources_and_continues_read_ids(monkeypatch):
 
 
 def test_a_legacy_deep_run_resume_is_refused_with_a_reason():
-    class ResearchService:
-        def __init__(self):
-            self.created: list[tuple] = []
-            self.executed: list[str] = []
-            self.traces: list[tuple] = []
-
-        def create(self, *args, **kwargs):
-            self.created.append((args, kwargs))
-            return SimpleNamespace(id="web_lookup_new", research_context={})
-
-        def begin_tool_trace(self, _run_id):
-            return "op-new"
-
-        def record_tool_trace(self, run_id, **kwargs):
-            self.traces.append((run_id, kwargs))
-
-        def tool_trace_cancel_requested(self, *_args):
-            return False
-
-        def execute(self, run_id):
-            self.executed.append(run_id)
-            return SimpleNamespace(
-                id=run_id, research_context={"deep": {"notes": []}}, query_attempts=[]
-            )
-
-    service = ResearchService()
+    service = FakeService(
+        run=SimpleNamespace(id="web_lookup_new", research_context={}),
+        operation_id="op-new",
+    )
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
-        research_service=service,  # type: ignore[arg-type]
+        research_service=service,
     )
 
     trace = agent.resolve(
@@ -625,35 +560,6 @@ def _read_call(read_id, url, content, *, max_chars=8000, source_id="S01"):
     }
 
 
-class _ResumeService:
-    def __init__(self, *, latest=None):
-        self.created: list[str] = []
-        self.records: list[dict] = []
-        self.latest = latest
-
-    def create(self, _query, **_kwargs):
-        run_id = f"web_lookup_resume_{len(self.created) + 1}"
-        self.created.append(run_id)
-        return SimpleNamespace(id=run_id)
-
-    def get(self, run_id):
-        # The durable run still exists when a retry resumes it; the ids the
-        # fake hands out are all valid.
-        return SimpleNamespace(id=run_id)
-
-    def begin_tool_trace(self, _run_id):
-        return "operation-resume"
-
-    def record_tool_trace(self, _run_id, **kwargs):
-        self.records.append(kwargs)
-
-    def tool_trace_cancel_requested(self, _run_id, _operation_id):
-        return False
-
-    def latest_owned_by_turn(self, _turn_id):
-        return self.latest
-
-
 def test_resume_preserves_read_ids_and_distinct_depths(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
@@ -679,7 +585,7 @@ def test_resume_preserves_read_ids_and_distinct_depths(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=Gateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=_ResumeService(),  # type: ignore[arg-type]
+        research_service=FakeService(),
     )
     agent.resolve(
         "Research durable runs",
@@ -721,7 +627,7 @@ def test_round_checkpoint_keeps_inherited_and_new_reads(monkeypatch):
         on_round([new])
         raise RuntimeError("simulated crash")
 
-    service = _ResumeService()
+    service = FakeService()
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
@@ -740,7 +646,7 @@ def test_round_checkpoint_keeps_inherited_and_new_reads(monkeypatch):
 
     ids = [
         call["result"]["read_id"]
-        for call in service.records[0]["calls"]
+        for call in service.traces[0][1]["calls"]
         if call.get("name") == "web_read"
     ]
     assert "R01" in ids
@@ -767,7 +673,7 @@ def test_a_crashed_attempt_can_be_recovered_from_its_run_checkpoint(monkeypatch)
         captured["r02"] = execute_tool("research_recall", {"read_id": "R02"})
         return []
 
-    service = _ResumeService(latest=CrashedRun())
+    service = FakeService(latest=CrashedRun())
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
@@ -800,7 +706,7 @@ def test_a_different_question_keeps_old_reads_as_recall_only(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=_ResumeService(),  # type: ignore[arg-type]
+        research_service=FakeService(),
     )
     trace = agent.resolve(
         "A different question",
@@ -852,7 +758,7 @@ def test_three_consecutive_resumes_keep_every_read_id(monkeypatch):
         agent = PersistentWebToolAgent(
             gateway=FakeGateway(),  # type: ignore[arg-type]
             run_loop=run_loop,
-            research_service=_ResumeService(),  # type: ignore[arg-type]
+            research_service=FakeService(),
         )
         trace = agent.resolve(
             "Research durable runs",
@@ -897,7 +803,7 @@ def test_large_read_returns_a_preview_while_trace_and_recall_keep_the_body(
             }
         ]
 
-    service = _ResumeService()
+    service = FakeService()
     agent = PersistentWebToolAgent(
         gateway=Gateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
@@ -912,7 +818,7 @@ def test_large_read_returns_a_preview_while_trace_and_recall_keep_the_body(
     assert len(captured["recall"]["content"]) == len(full)
 
     # The durable checkpoint and the final answer trace keep the full body.
-    assert len(service.records[0]["calls"][0]["result"]["content"]) == len(full)
+    assert len(service.traces[0][1]["calls"][0]["result"]["content"]) == len(full)
     assert len(trace.calls[0]["result"]["content"]) == len(full)
 
 
@@ -950,7 +856,7 @@ def test_resume_without_a_turn_snapshot_uses_the_latest_run(monkeypatch):
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=_ResumeService(latest=CrashedRun()),  # type: ignore[arg-type]
+        research_service=FakeService(latest=CrashedRun()),
     )
     trace = agent.resolve(
         "Research durable runs",
