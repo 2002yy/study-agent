@@ -6,25 +6,46 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-11-30 研究执行精简批次 2g：冻结恢复/检查点/预算契约，显式执行上下文
+
+- **冻结文档**：`docs/research_quality/AUTONOMOUS_EXECUTION_CONTRACT.md` 固定五类职责归属、
+  恢复状态三层与优先级、检查点顺序、预算结算、`_resolve_autonomous` 可变状态清单、
+  分批顺序和每条契约的守卫测试。
+- **契约测试**：`tests/test_autonomous_execution_contract.py`（7 项）在重构前（revert 生产
+  代码）与重构后都通过：恢复标注 `resumed`/`cross_task`、续跑状态不含正文、取消只有单一终态、
+  循环抛异常仍写终态、`spend_scope` 同时绑定 run 与 operation、答案写作窗口独立于检索窗口。
+- **执行上下文**：`_resolve_autonomous` 415 → 276 行；`continuity_snapshot` / `state_provider` /
+  `should_cancel` / `persist_round` 收进 `_AutonomousExecution`（字段就是契约里的状态表），
+  恢复合并提成纯函数 `_resume_plan`，续跑提示提成 `_continuation_block`。
+  顺序、归属、错误优先级与停止原因映射保持不变。
+- **测试去重**：新增 `tests/support/autonomous.py`（FakeService / FakeRunLoop /
+  autonomous_agent），5 个专项测试改为只声明差异，不再跨测试模块导入场景搭建。
+- 验证：影响集 **181 passed**；定向 **56 passed**；Ruff 干净；mypy **110/125**（新增 0）；
+  无付费调用。全量与浏览器套件交给 CI。
+- 顺手修复早期 here-string 写入留下的控制字符损坏（本文件、退役审计、browse 探针、
+  A/B 结果文档、`shadow_isolation.py` 注释）。
+- 下一批（2h）：提示词组装拆分；`test_persistent_web_agent` 的内联 service 收敛；
+  随后进入真实研究质量验收（T1 仍需单独预算授权）。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=autonomous_execution_contract_frozen`.
+
 ### 2026-11-30 研究引擎单一化收口：一套自主执行入口，五万行旧栈退役
 
 - 已合并：#735（1a）、#736（1b）、#737（2a）、#738（2b）、#739（2c）、
   #740（2d，main@9e3425d8），累计净删除约 **5.4 万行**。
-- **唯一研究执行入口**：/chat → 
-esolve_web_tools → _resolve_autonomous（standard/deep 预算）。
+- **唯一研究执行入口**：/chat → resolve_web_tools → _resolve_autonomous（standard/deep 预算）。
   旧 /research-runs/{id}/search、claim engine、active runtime、Deep/Standard 升级链全部删除。
-- **普通研究默认自主**：生产组合根显式装配 
-un_loop；WEB_AUTONOMOUS_RESEARCH 关闭时
+- **普通研究默认自主**：生产组合根显式装配 run_loop；WEB_AUTONOMOUS_RESEARCH 关闭时
   不再回退旧语义链（2e 删除 _resolve_semantic 及其测试），只剩共享 web 工具路径。
 - **附件能力恢复**：自主研究提示词接收已解析的附件正文（有界、标注“非联网证据”）；
   续跑复用 run 上已存材料，不新增解析/视觉/付费调用。
-- **旧 run 只读**：GET/list/events 与 nswer_only 保留；retry/resume 仅接受 autonomous run。
+- **旧 run 只读**：GET/list/events 与 answer_only 保留；retry/resume 仅接受 autonomous run。
 - 完整入口/共享能力/历史兼容清单见
   docs/research_quality/RESEARCH_ENGINE_RETIREMENT_AUDIT_20261130.md §6。
 - 下一批（P1）：研究中追加问题改为“确认停止并以新要求继续（保留已读资料）”或“保留输入”，
   不再返回 409；随后进入真实研究质量验收（T1 需单独预算授权）。
 - priority=P0/P1、loop=static、owner=research/engine、dynamic_evidence=none、
-  udget_authorization=unchanged、decision=research_engine_single_entry_merged。
+  budget_authorization=unchanged、decision=research_engine_single_entry_merged。
 
 ### 2026-11-30 研究引擎单一化批次 1：自主引擎接管，旧 G18/RQCE Deep 执行器已删除
 

@@ -102,7 +102,7 @@ esearch_context.deep.steps（旧引擎写入） | 自主 run 不写 deep.steps�
 | --- | --- |
 | 重试研究 | 同一个 run 上恢复失败/中断的自主任务，保留原始问题、任务账本、读取记录、来源编号、未解决问题与累计费用；不重复已完成工作 |
 | 继续研究 | 在已有资料基础上继续探索，允许追加要求（新的聊天轮 + 显式继承） |
-| 重新生成答案 | 复用已有资料，只调用回答模型（nswer_only） |
+| 重新生成答案 | 复用已有资料，只调用回答模型（answer_only） |
 | 重新研究 | 新建任务，从零开始，不继承状态 |
 
 旧引擎 run 不再支持续跑执行；若用户要继续，创建新的自主任务并显式继承旧资料（只读）。
@@ -139,13 +139,12 @@ ead_id 与真实读取结果（标题、链接、正文预览、状态）；
 
 ### 生产研究执行入口（唯一一套）
 
-1. POST /chat → ChatService.start_turn/generate/stream → 
-esolve_web_tools →
+1. POST /chat → ChatService.start_turn/generate/stream → resolve_web_tools →
    PersistentWebToolAgent.resolve → _resolve_autonomous（standard / deep 两档预算）。
 2. 确定性快捷路径（不进入研究执行器）：用户提供 URL、GitHub/PR、平台 site_key、
    视频/ASR/OCR 等由 known_source / _requires_planned_tools 走共享工具链。
 3. 非研究工具调用：WebToolAgent 共享 web 工具循环。
-4. 只复用已存来源生成答案：nswer_only（不重跑研究）。
+4. 只复用已存来源生成答案：answer_only（不重跑研究）。
 
 /research-runs/{id}/search 已删除；
 etry/
@@ -162,7 +161,7 @@ un_kind=autonomous_research，
 
 ### 历史兼容层（只读）
 
-旧 run 的 GET/list/events、nswer_only、deep.notes/deep.steps 只读投影、
+旧 run 的 GET/list/events、answer_only、deep.notes/deep.steps 只读投影、
 LEGACY_RESEARCH_STOP_REASONS / LEGACY_RESEARCH_FAILURE_CODES（旧值可读、新 writer 不可写）、
 前端 recovery 面板对 autonomous run 的恢复提示。
 
@@ -174,10 +173,11 @@ LEGACY_RESEARCH_STOP_REASONS / LEGACY_RESEARCH_FAILURE_CODES（旧值可读、�
 
 ### 明确残留与下一批
 
-- 
-esearch_shadow_seam 等旧语义辅助模块已无生产入口，仍有测试引用，留待按需清理。
+- research_shadow_seam 等旧语义辅助模块已无生产入口，仍有测试引用，留待按需清理。
 - 研究中追加问题的交互仍是 steer → 409；下一批改为“确认停止并以新要求继续
   （复用 continuation_of_turn_id，保留已读资料）”或“保留输入待研究结束”，
   不恢复旧转向执行系统，不自动触发付费调用。
 - 真实研究质量（T1）需单独预算授权后执行。
+- 执行契约（恢复状态 / 检查点顺序 / 预算结算）已冻结在
+  docs/research_quality/AUTONOMOUS_EXECUTION_CONTRACT.md；本批重构只在其边界内移动代码。
 
