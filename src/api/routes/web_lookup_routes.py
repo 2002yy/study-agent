@@ -247,17 +247,6 @@ async def stream_research_run_events(
     )
 
 
-@router.post("/research-runs/{run_id}/search", response_model=WebLookupRunResponse)
-def execute_research_run(
-    run_id: str,
-    service: WebLookupServiceDependency,
-) -> WebLookupRunResponse:
-    try:
-        return _response(service.execute(run_id, raise_on_error=False))
-    except ValueError as exc:
-        raise _not_found_or_conflict(exc) from exc
-
-
 def _retry_or_resume_autonomous(
     run_id: str,
     service: WebLookupService,

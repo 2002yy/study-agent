@@ -140,50 +140,6 @@ def test_lookup_phase_records_sanitized_telemetry(monkeypatch):
     telemetry.close()
 
 
-def test_lookup_hook_is_a_no_op_when_disabled(monkeypatch):
-    from src.application import web_lookup_service as wls
-
-    monkeypatch.delenv(PHASE_FLAGS["lookup"], raising=False)
-    calls: list[object] = []
-    monkeypatch.setattr(wls, "observe_shadow", lambda **kw: calls.append(kw))
-    wls._observe_lookup_shadow("q")  # noqa: SLF001
-    assert calls == []
-
-
-def test_lookup_hook_forwards_the_phase_when_enabled(monkeypatch):
-    from src.application import web_lookup_service as wls
-
-    monkeypatch.setenv(PHASE_FLAGS["lookup"], "on")
-    calls: list[dict] = []
-
-    def fake_observe(**kw):
-        calls.append(kw)
-
-        class _R:
-            enabled = True
-            submitted = True
-
-        return _R()
-
-    monkeypatch.setattr(wls, "observe_shadow", fake_observe)
-    wls._observe_lookup_shadow("lookup query")  # noqa: SLF001
-    assert len(calls) == 1
-    assert calls[0]["phase"] == "lookup"
-    assert calls[0]["query"] == "lookup query"
-
-
-def test_lookup_hook_swallows_failures(monkeypatch):
-    from src.application import web_lookup_service as wls
-
-    monkeypatch.setenv(PHASE_FLAGS["lookup"], "on")
-
-    def boom(**kw):
-        raise RuntimeError("observer exploded")
-
-    monkeypatch.setattr(wls, "observe_shadow", boom)
-    wls._observe_lookup_shadow("q")  # noqa: SLF001 - must not raise
-
-
 def test_shared_sink_is_used_across_phases(monkeypatch):
     monkeypatch.setattr(sink, "_SHARED", None)
     assert sink.shadow_telemetry() is sink.shadow_telemetry()

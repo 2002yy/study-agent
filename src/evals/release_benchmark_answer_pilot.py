@@ -11,15 +11,12 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-from typing import Callable
 
 from src.evals.release_benchmark_registry import ReleaseCase, ReleaseGold, ReleaseRegistry
-from src.evals.release_benchmark_replay import (
+from src.evals.release_benchmark_sources import (
     FrozenPdfGateway,
     FrozenTextGateway,
     block_python_network,
-    run_frozen_pdf_pilot,
-    run_frozen_text_pilot,
 )
 
 SCHEMA = "release-benchmark-answer-diagnostic-v1"
@@ -90,75 +87,6 @@ def _render_answer(case: ReleaseCase, claims: list[dict[str, object]]) -> str:
     if case.limitations:
         answer += "\n" + " ".join(case.limitations)
     return answer
-
-
-def generate_frozen_answer(
-    case: ReleaseCase, root: Path, *, model_call: Callable[[list[dict[str, str]]], str],
-    provider: str, model: str, code_sha: str,
-) -> dict[str, object]:
-    """Run the real reader offline, then a separately disclosed model call."""
-    if case.mode != "frozen" or case.modality not in {"text", "pdf"}:
-        raise ValueError("answer pilot accepts frozen text/PDF cases only")
-    if len(case.sources) != 1:
-        raise ValueError("answer pilot requires exactly one registered source")
-    if not provider or not model or not _CODE_SHA.fullmatch(code_sha):
-        raise ValueError("answer pilot needs model identity and code SHA")
-    source = case.sources[0]
-    gateway = (FrozenTextGateway(case, root) if case.modality == "text"
-               else FrozenPdfGateway(case, root))
-    started_at = _now()
-    pilot = (run_frozen_text_pilot(case, root) if case.modality == "text"
-             else run_frozen_pdf_pilot(case, root))
-    rows = pilot["source_reads"]
-    if (pilot["run_status"] != "completed" or pilot["stop_reason"] != "sources_read"
-            or len(rows) != 1 or rows[0]["state"] != "read"
-            or rows[0]["locator"] != source.locator
-            or rows[0]["source_sha256"] != source.sha256
-            or rows[0]["page"] != source.page
-            or rows[0]["region"] != source.region):
-        raise ValueError("frozen reader did not complete a registered source read")
-    with block_python_network():
-        read = gateway.read(source.locator, max_chars=6000)
-    read_observed_at = _now()
-    if (read["source_sha256"] != source.sha256 or read["url"] != source.locator
-            or not read["content"].strip()):
-        raise ValueError("frozen source context binding failed")
-    messages = _messages(case, read["content"])
-    model_started_at = _now()
-    raw = model_call(messages)
-    model_ended_at = _now()
-    if not isinstance(raw, str):
-        raise ValueError("answer model returned no text")
-    claims = _parse_claims(raw, source.source_id)
-    citation = {"source_id": source.source_id, "locator": source.locator,
-                "page": source.page, "region": source.region,
-                "snapshot_sha256": source.sha256}
-    answer = _render_answer(case, claims)
-    return {
-        "schema_version": SCHEMA,
-        "case_id": case.case_id,
-        "case_content_sha256": case.content_sha256,
-        "code_sha": code_sha,
-        "reader_run_id": pilot["run_id"],
-        "reader_network_guard": pilot["network_guard"],
-        "read_observed_at": read_observed_at,
-        "inference_network": "remote_model_api",
-        "provider": provider,
-        "model": model,
-        "started_at": started_at,
-        "model_started_at": model_started_at,
-        "model_ended_at": model_ended_at,
-        "source": citation,
-        "source_context_sha256": sha256(read["content"].encode("utf-8")).hexdigest(),
-        "prompt_sha256": sha256(_canonical_bytes(messages)).hexdigest(),
-        "messages": messages,
-        "raw_model_response": raw,
-        "claims": claims,
-        "answer": answer,
-        "semantic_assessment": "pending_external_adjudication",
-        "release_observation": False,
-        "release_gate": "NO_GO",
-    }
 
 
 def build_answer_review_packet(bundle: dict[str, object], registry: ReleaseRegistry,

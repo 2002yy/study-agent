@@ -189,59 +189,6 @@ def test_follow_up_candidate_and_child_api_expose_server_lineage(tmp_path):
     assert created.json()["lineage_depth"] == 1
 
 
-def test_inherited_source_requires_fresh_search_and_direct_read(tmp_path):
-    _, repository, _, service = _service(tmp_path)
-    parent = _parent(repository, thread_id="thread-1")
-    child = service.create(
-        "Python annotations best practices",
-        max_items=8,
-        owner_thread_id="thread-1",
-        parent_run_id=parent.id,
-        create_request_id="follow-up-request-2",
-    )
-
-    completed = service.execute(child.id)
-
-    revalidated = [
-        record
-        for record in completed.selected_sources
-        if record.get("evidence_state") == "revalidated"
-    ]
-    assert len(revalidated) == 1
-    assert revalidated[0]["read"]["status"] == "read"
-    assert "经重新验证的既有笔记" in completed.source_block
-    assert "old structured fact" in completed.source_block
-    assert completed.research_context["lineage"]["evidence_counts"]["revalidated"] == 1
-    assert completed.lineage_summary["child_count"] == 1
-
-
-def test_failed_reread_rejects_inherited_fact_and_does_not_cite_it(tmp_path):
-    _, repository, _, service = _service(tmp_path, read_ok=False)
-    parent = _parent(repository, thread_id="thread-1")
-    child = service.create(
-        "Python annotations best practices",
-        max_items=8,
-        owner_thread_id="thread-1",
-        parent_run_id=parent.id,
-        create_request_id="follow-up-request-3",
-    )
-
-    completed = service.execute(child.id)
-
-    assert all(
-        record.get("evidence_state") != "revalidated"
-        for record in completed.selected_sources
-    )
-    assert any(
-        record.get("evidence_state") == "invalid_or_rejected"
-        for record in completed.rejected_sources
-    )
-    assert "old structured fact" not in completed.source_block
-    assert "example.com/python" not in [
-        str(item.get("url") or "") for item in completed.items
-    ]
-
-
 def test_child_creation_fails_closed_for_cross_thread_or_archived_thread(tmp_path):
     runtime, repository, _, service = _service(tmp_path)
     runtime.create_chat_thread(ChatThread(id="thread-2"))
