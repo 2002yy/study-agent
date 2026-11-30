@@ -25,7 +25,14 @@ DEEP_OBSERVATION_MARKER = "DEEP-OBSERVATION-42"
 class SlowDeterministicResearchGateway:
     """Pause external boundaries so the browser can cancel a running run."""
 
-    def search(self, query: str, *, max_items: int = 10) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_items: int = 10,
+        max_results: int | None = None,
+        **_kwargs: Any,
+    ) -> list[dict[str, Any]]:
         time.sleep(2.0)
         return [
             {
@@ -34,9 +41,11 @@ class SlowDeterministicResearchGateway:
                 "source": "Python documentation",
                 "snippet": f"Deterministic research evidence for {query}",
             }
-        ][:max_items]
+        ][: (max_results or max_items)]
 
-    def read(self, url: str, *, max_chars: int = 6000) -> dict[str, Any]:
+    def read(
+        self, url: str, *, max_chars: int = 6000, **_kwargs: Any
+    ) -> dict[str, Any]:
         time.sleep(0.08)
         content = (
             "Dependency injection keeps object construction outside the code that uses "
@@ -146,6 +155,66 @@ def _deterministic_deep_run_loop(
     return calls
 
 
+def _deterministic_standard_run_loop(
+    messages: list[dict[str, Any]],
+    *,
+    execute_tool: Any = None,
+    should_cancel: Any = None,
+    **_kwargs: Any,
+) -> list[dict[str, Any]]:
+    """One search and one read, slow enough for the browser to stop it."""
+
+    calls: list[dict[str, Any]] = []
+
+    def step(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        if should_cancel is not None and should_cancel():
+            return None
+        result = execute_tool(name, arguments) if execute_tool is not None else {}
+        calls.append({"name": name, "arguments": dict(arguments), "result": result})
+        return result
+
+    if step("web_search", {"query": "Python object construction boundaries"}) is None:
+        return calls
+    step(
+        "web_read",
+        {"url": "https://docs.python.org/3/tutorial/classes.html", "max_chars": 4000},
+    )
+    return calls
+
+
+def _resolve_deterministic_autonomous(
+    user_input: str,
+    *,
+    deep: bool,
+    loop: Any,
+    owner_thread_id: str | None = None,
+    owner_turn_id: str | None = None,
+    resume_trace: dict[str, Any] | None = None,
+    resume_requested: bool = False,
+    **_kwargs: Any,
+) -> WebToolTrace:
+    agent = PersistentWebToolAgent(
+        gateway=(
+            DeterministicDeepGateway() if deep else SlowDeterministicResearchGateway()
+        ),
+        research_service=(
+            _real_stack_deep_lookup_service() if deep else _real_stack_web_lookup_service()
+        ),
+        semantic_completion=None,
+        run_loop=loop,
+    )
+    return agent.resolve(
+        user_input,
+        owner_thread_id=owner_thread_id,
+        owner_turn_id=owner_turn_id,
+        research_intent=True,
+        history_allowed=True,
+        deep_requested=deep,
+        resume_trace=resume_trace,
+        resume_requested=resume_requested,
+    )
+
+
 def _resolve_deterministic_deep_research(
     user_input: str,
     *,
@@ -155,19 +224,12 @@ def _resolve_deterministic_deep_research(
     resume_requested: bool = False,
     **_kwargs: Any,
 ) -> WebToolTrace:
-    agent = PersistentWebToolAgent(
-        gateway=DeterministicDeepGateway(),
-        research_service=_real_stack_deep_lookup_service(),
-        semantic_completion=None,
-        run_loop=_deterministic_deep_run_loop,
-    )
-    return agent.resolve(
+    return _resolve_deterministic_autonomous(
         user_input,
+        deep=True,
+        loop=_deterministic_deep_run_loop,
         owner_thread_id=owner_thread_id,
         owner_turn_id=owner_turn_id,
-        research_intent=True,
-        history_allowed=True,
-        deep_requested=True,
         resume_trace=resume_trace,
         resume_requested=resume_requested,
     )
@@ -183,44 +245,31 @@ def _resolve_deterministic_research(
     """Replace only explicit research planning and preserve other chat fixtures."""
 
     text = user_input.strip()
-    # A retry/resume re-enters with the run's stored query, which no longer
-    # carries the deep prefix: the durable run identity says which engine owns
-    # it, so an autonomous resume always lands on the deep fixture.
-    if text.startswith(DEEP_RESEARCH_PREFIX) or kwargs.get("resume_trace"):
+    if text.startswith(DEEP_RESEARCH_PREFIX):
         return _resolve_deterministic_deep_research(
             user_input,
             owner_thread_id=owner_thread_id,
             owner_turn_id=owner_turn_id,
             **kwargs,
         )
-    if not text.startswith(RESEARCH_PREFIX):
+    if not text.startswith(RESEARCH_PREFIX) and not kwargs.get("resume_trace"):
         return WebToolTrace(enabled=False)
 
-    service = _real_stack_web_lookup_service()
-    run = service.create(
+    # A retry/resume re-enters with the run's stored query (no prefix). The
+    # durable run's own research_mode decides which deterministic loop replays.
+    run_id = str((kwargs.get("resume_trace") or {}).get("run_id") or "")
+    deep = False
+    if run_id:
+        stored = get_web_lookup_repository().get(run_id)
+        context = getattr(stored, "research_context", None)
+        deep = isinstance(context, dict) and context.get("research_mode") == "deep"
+    return _resolve_deterministic_autonomous(
         user_input,
+        deep=deep,
+        loop=_deterministic_deep_run_loop if deep else _deterministic_standard_run_loop,
         owner_thread_id=owner_thread_id,
         owner_turn_id=owner_turn_id,
-        run_kind="chat_tool_loop",
-    )
-    completed = service.execute(run.id, raise_on_error=False)
-    calls: tuple[dict[str, Any], ...] = ()
-    if completed.status == "completed" and completed.provider_status == "found":
-        calls = (
-            {
-                "name": "web_search",
-                "arguments": {"query": user_input},
-                "result": {
-                    "status": completed.status,
-                    "items": completed.items,
-                    "source_block": completed.source_block,
-                },
-            },
-        )
-    return WebToolTrace(
-        calls=calls,
-        error=completed.error,
-        run_id=run.id,
+        **kwargs,
     )
 
 

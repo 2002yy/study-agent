@@ -457,6 +457,9 @@ def test_discovery_binding_and_legacy_github_evidence_remain_fail_closed():
 def test_recovery_diagnostics_and_evidence_survive_real_repository_restore(
     tmp_path, monkeypatch
 ):
+    # This asserts the non-autonomous recovery chain; the autonomous engine has
+    # its own coverage.
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "0")
     monkeypatch.setenv("WEB_DEEP_RESEARCH_ENABLED", "0")
     gateway = Gateway(
         [[item("wrong")], [item("release")]],
@@ -488,6 +491,7 @@ def test_recovery_diagnostics_and_evidence_survive_real_repository_restore(
 def test_opus_real_trajectory_is_replayed_through_agent_and_durable_runs(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "0")
     monkeypatch.setenv("WEB_DEEP_RESEARCH_ENABLED", "0")
     gateway = Gateway(
         [[item("")], [item("release")]] * 5,

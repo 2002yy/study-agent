@@ -214,6 +214,8 @@ def test_research_run_api_create_execute_cancel_and_resume(runtime_test_context)
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
 
+    # The old executor is gone: a legacy run is not silently re-run under a
+    # different pipeline.
     resumed = client.post(f"/research-runs/{pending_id}/resume")
-    assert resumed.status_code == 200
-    assert resumed.json()["status"] == "completed"
+    assert resumed.status_code == 409
+    assert "不能续跑" in resumed.json()["detail"]

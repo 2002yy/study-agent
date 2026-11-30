@@ -262,10 +262,8 @@ def _retry_or_resume_autonomous(
     run_id: str,
     service: WebLookupService,
     chat_service: ChatService | None,
-    *,
-    legacy_call,
 ) -> WebLookupRunResponse:
-    """Autonomous runs resume on their own identity; other runs keep the old path."""
+    """Only an autonomous run can be resumed; its old executors are gone."""
 
     run = service.get(run_id)
     context = getattr(run, "research_context", None)
@@ -273,7 +271,9 @@ def _retry_or_resume_autonomous(
     if kind == "autonomous_research" and chat_service is not None:
         chat_service.resume_research_run(run)
         return _response(service.get(run_id))
-    return _response(legacy_call(run_id))
+    raise ValueError(
+        "旧研究任务不能续跑：请新建研究，或在聊天中用“继续研究”继承已读资料。"
+    )
 
 
 @router.post("/research-runs/{run_id}/retry", response_model=WebLookupRunResponse)
@@ -283,9 +283,7 @@ def retry_research_run(
     chat_service: ChatServiceDependency,
 ) -> WebLookupRunResponse:
     try:
-        return _retry_or_resume_autonomous(
-            run_id, service, chat_service, legacy_call=service.retry
-        )
+        return _retry_or_resume_autonomous(run_id, service, chat_service)
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
@@ -297,9 +295,7 @@ def resume_research_run(
     chat_service: ChatServiceDependency,
 ) -> WebLookupRunResponse:
     try:
-        return _retry_or_resume_autonomous(
-            run_id, service, chat_service, legacy_call=service.resume
-        )
+        return _retry_or_resume_autonomous(run_id, service, chat_service)
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
