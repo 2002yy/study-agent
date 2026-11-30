@@ -6,6 +6,21 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-11-30 研究执行精简批次 2h：提示词组装分离，测试场景去重
+
+- `_research_messages` 承接系统/用户提示词组装（预算行、日期、问题、会话约束、附件、
+  续跑块）；`_resolve_autonomous` 415 → 276 → **245 行**，只留组装与结算。
+- 测试支撑 `tests/support/autonomous.py` 增加 `latest`；`test_persistent_web_agent` 的
+  内联 service 与 `_ResumeService` 全部迁移；`test_d1_r0_d2_fixes` 删除无人使用的
+  `DeterministicResearchService` 和已失效的 `WEB_DEEP_BACKEND=legacy` autouse fixture。
+- 保留有测试意图的差异 fake：六次超时的唯一 run id、拒绝 legacy Deep 的 `execute` 守卫、
+  各文件自带的 gateway stub。
+- 验证：影响集 **181 passed**；定向 **78 passed**；Ruff 干净；mypy **110/125**（新增 0）；
+  无付费调用。契约文档 §5 已标记五批全部完成（第 5 批为第一轮）。
+- 下一批：真实研究质量验收（T1，需单独预算授权）。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=autonomous_prompt_and_test_harness_split`.
+
 ### 2026-11-30 研究执行精简批次 2g：冻结恢复/检查点/预算契约，显式执行上下文
 
 - **冻结文档**：`docs/research_quality/AUTONOMOUS_EXECUTION_CONTRACT.md` 固定五类职责归属、

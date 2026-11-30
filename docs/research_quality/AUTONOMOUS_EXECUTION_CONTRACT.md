@@ -130,17 +130,21 @@ create(status=pending)
 这些闭包是本文件第 1–3 节契约的实际写者，却靠外围变量隐式连接；重构目标是把它们变成
 带显式字段的执行上下文对象，且不改变任何顺序与归属。
 
-## 5. 分批精简顺序
+## 5. 分批精简顺序与状态（2026-11-30 更新）
 
 1. **冻结**（本文件 + `tests/test_autonomous_execution_contract.py`）：顺序、恢复标注、
-   续跑状态无正文、取消终态、预算作用域与答案预留。
-2. **显式上下文**：把上述闭包收进 `_AutonomousExecution`（同一模块），字段即第 4 节的状态表；
-   `_resolve_autonomous` 只做组装与结算。
-3. **恢复解析**：把 `prior_state` / `resume_*` / `same_question` / 续跑提示词提成纯函数，
-   输入是 `(resume_trace, prior_state, query)`，输出是显式数据结构。
-4. **提示词组装**：问题、上下文、附件、续跑块拼装与预算数字分离，便于单独测试。
-5. **测试去重**：`FakeService` / `FakeRunLoop` / `_agent` 及各类临时 service 收敛到一个测试
-   支撑模块，专项测试只声明差异。
+   续跑状态无正文、取消终态、预算作用域与答案预留。**已完成**。
+2. **显式上下文**：把上述闭包收进 `_AutonomousExecution`，字段即第 4 节的状态表；
+   `_resolve_autonomous` 只做组装与结算。**已完成**（415 → 276 行）。
+3. **恢复解析**：`prior_state` / `resume_*` / `same_question` / 续跑提示提取为
+   `_resume_plan` + `_continuation_block`，输入是显式数据。**已完成**。
+4. **提示词组装**：问题、上下文、附件、续跑块与预算数字收进 `_research_messages`，
+   与执行状态分离。**已完成**（`_resolve_autonomous` 245 行）。
+5. **测试去重**：`FakeService` / `FakeRunLoop` / `autonomous_agent` 收敛到
+   `tests/support/autonomous.py`；`test_persistent_web_agent` 的内联 service 与
+   `_ResumeService` 已迁移。**已完成第一轮**。仍保留：该文件里两处刻意不同的 fake
+   （六次超时的唯一 run id、必须拒绝 legacy Deep 的 `execute` 守卫）、`test_d1_r0_d2_fixes`
+   的 `FakeGateway`、以及各文件自带的 gateway stub；它们的差异本身是测试意图，不再强行合并。
 
 ## 6. 守卫测试映射
 
