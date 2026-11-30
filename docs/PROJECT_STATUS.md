@@ -6,6 +6,17 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-11-30 研究执行精简批次 2i：检索调度与预算上限独立成模块
+
+- 新增 `src/tools/research_budget.py`：`AutonomousBudget`、`autonomous_budget`、
+  `autonomous_deep_enabled`、答案预留、`AutonomousToolBudget`（配额、去重、读身份、
+  缓存、来源表、任务清单）。
+- `persistent_web_agent.py` 缩到约 1340 行，只保留执行上下文、恢复解析、提示词组装与
+  持久化适配；原符号继续从该模块导出，测试与调用方导入路径不变。
+- 行为不变：影响集 **181 passed**；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P1`、`loop=static`、`owner=research/engine`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=retrieval_budget_module_split`.
+
 ### 2026-11-30 研究执行精简批次 2h：提示词组装分离，测试场景去重
 
 - `_research_messages` 承接系统/用户提示词组装（预算行、日期、问题、会话约束、附件、

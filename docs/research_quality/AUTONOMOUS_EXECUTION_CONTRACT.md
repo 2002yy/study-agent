@@ -13,10 +13,13 @@
 | 职责 | 唯一负责者 | 不负责 |
 | --- | --- | --- |
 | 研究状态与恢复 | `WebLookupRepository` + `WebLookupService`（create / begin_tool_trace / checkpoint / complete / fail / cancel / latest_owned_by_turn）；chat 侧 `research_continuity` | 不做检索决策，不调模型 |
-| 检索及读取调度 | `AutonomousToolBudget`（配额、去重、读身份、缓存、来源表、任务清单）；`run_tool_loop` 的并行分组 | 不决定研究问题，不写最终答案 |
+| 检索及读取调度 | `AutonomousToolBudget`（`src/tools/research_budget.py`：配额、去重、读身份、缓存、来源表、任务清单）；`run_tool_loop` 的并行分组 | 不决定研究问题，不写最终答案 |
 | 模型调用与预算 | `llm_client.run_tool_loop`（轮次/截止/停止原因）+ `llm_spend_guard`（reserve/ledger/scope）+ `llm_usage`（用量归因） | 不解释证据，不持久化研究状态 |
 | 证据整理与发布 | `admit_tool_evidence`、`WebToolTrace.to_dict`、`web_lookup_service.record_tool_trace` 投影、`chat_research_publication` | 不重试研究，不改预算 |
 | 诊断与性能观测 | `stop_state` 键、`recovery_summary`、`exploration_reads`、`provider_errors`、`performance_budget`、shadow telemetry（只读） | 不得成为判定或支付的依据 |
+
+检索调度与预算上限已物理归入 `src/tools/research_budget.py`；`persistent_web_agent.py`
+只保留执行上下文、恢复解析、提示词组装与持久化适配。
 
 `_resolve_autonomous` 只做**组装**：解析恢复状态 → 建/取 run → 建预算闸门 → 组提示词 →
 调一次 `run_tool_loop` → 结算并写最终 trace。它不应再承载上述任何一类职责的实现细节。
