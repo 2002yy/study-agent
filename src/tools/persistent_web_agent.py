@@ -283,6 +283,41 @@ def autonomous_deep_enabled() -> bool:
     return _env_flag("WEB_AUTONOMOUS_DEEP_ENABLED", True)
 
 
+ATTACHMENT_MATERIAL_CHARS = 12_000
+
+
+def attachment_prompt_block(material: list[dict[str, Any]] | None) -> str:
+    """The learner's own files as task material, never as web evidence.
+
+    The text is whatever the attachment pipeline already extracted (documents,
+    source files, tables, or a gated image description). Building the block here
+    spends nothing; it must not trigger parsing or a vision call.
+    """
+
+    items = [
+        item
+        for item in (material or [])
+        if isinstance(item, dict) and str(item.get("text") or "").strip()
+    ]
+    if not items:
+        return ""
+    parts = [
+        "User-provided attachment material (the learner's own files; use it as task",
+        "material and cite it as 附件“filename”. It is not web evidence and must not be",
+        "presented as externally verified):",
+    ]
+    budget = ATTACHMENT_MATERIAL_CHARS
+    for item in items:
+        if budget <= 0:
+            break
+        name = str(item.get("filename") or item.get("attachment_id") or "attachment")
+        chunk = str(item.get("text") or "")[:budget]
+        budget -= len(chunk)
+        suffix = "（已截断）" if item.get("truncated") else ""
+        parts.append(f"\n--- 附件：{name}{suffix} ---\n{chunk}")
+    return "\n".join(parts)
+
+
 def autonomous_budget(deep: bool) -> AutonomousBudget:
     """Loose time and call bounds for the autonomous path.
 
@@ -1443,6 +1478,23 @@ class PersistentWebToolAgent(WebToolAgent):
             prior_state = self._latest_run_state(owner_turn_id)
         prior_run_calls = list(prior_state.get("calls") or [])
         resumed_run_id = str((resume_trace or {}).get("run_id") or "")
+        if not attachment_material and resumed_run_id and service is not None:
+            try:
+                stored_run = service.get(resumed_run_id)
+            except Exception:
+                stored_run = None
+            stored_context = (
+                getattr(stored_run, "research_context", None)
+                if stored_run is not None
+                else None
+            )
+            stored_material = (
+                stored_context.get("attachment_material")
+                if isinstance(stored_context, dict)
+                else None
+            )
+            if isinstance(stored_material, list):
+                attachment_material = stored_material
         if service is not None:
             try:
                 if resumed_run_id:
@@ -1567,6 +1619,9 @@ class PersistentWebToolAgent(WebToolAgent):
                 "constraints; use it to shape the research, never as external "
                 "evidence):\n" + context_block[:4000]
             )
+        attachment_block = attachment_prompt_block(attachment_material)
+        if attachment_block:
+            system_prompt += "\n\n" + attachment_block
         if stripped != query:
             system_prompt += (
                 f"\n\nOriginal request (verbatim): {stripped[:600]}"
