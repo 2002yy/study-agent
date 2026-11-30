@@ -278,17 +278,6 @@ class AutonomousBudget:
         }
 
 
-def deep_backend() -> str:
-    """Which implementation serves a *new* deep research request.
-
-    `autonomous` is the default: the model plans and drives the accepted tool
-    set. `legacy` is the temporary rollback to the frozen RQCE/G18 pipeline;
-    existing legacy runs stay resumable either way.
-    """
-
-    raw = os.getenv("WEB_DEEP_BACKEND", "").strip().lower()
-    return raw if raw in {"autonomous", "legacy"} else "autonomous"
-
 
 def autonomous_deep_enabled() -> bool:
     return _env_flag("WEB_AUTONOMOUS_DEEP_ENABLED", True)
@@ -1129,15 +1118,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     resume_trace=resume_trace,
                     resume_requested=resume_requested,
                 )
-            # Frozen legacy pipeline: rollback switch or a legacy run resume.
-            return self._resolve_deep_research(
-                user_input,
-                owner_thread_id=owner_thread_id,
-                owner_turn_id=owner_turn_id,
-                attachment_material=attachment_material,
-                resume_trace=resume_trace,
-                resume_requested=resume_requested,
-            )
+            return self._retired_deep_trace()
 
         known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
                         and official_plan(user_input) is not None)
@@ -1191,14 +1172,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     resume_trace=resume_trace,
                     resume_requested=resume_requested,
                 )
-            return self._resolve_deep_research(
-                user_input,
-                owner_thread_id=owner_thread_id,
-                owner_turn_id=owner_turn_id,
-                attachment_material=attachment_material,
-                resume_trace=resume_trace,
-                resume_requested=resume_requested,
-            )
+            return self._retired_deep_trace()
         focused_query = conversation_search_query(user_input, conversation_context)
         run = None
         operation_id = ""
@@ -1817,167 +1791,16 @@ class PersistentWebToolAgent(WebToolAgent):
             research_seconds=round(time.monotonic() - started, 3),
         )
 
-    def _resolve_deep_research(
-        self,
-        user_input: str,
-        *,
-        owner_thread_id: str | None = None,
-        owner_turn_id: str | None = None,
-        attachment_material: list[dict[str, Any]] | None = None,
-        resume_trace: dict[str, Any] | None = None,
-        resume_requested: bool = False,
-    ) -> WebToolTrace:
-        """G18 deep-research pipeline (decisions 1-16).
+    @staticmethod
+    def _retired_deep_trace() -> WebToolTrace:
+        """The old RQCE/G18 pipeline is gone; never fall back to it silently."""
 
-        Runs the multi-round WebLookupRun synchronously inside the caller's
-        preparation thread; G12 cancellation semantics apply through the run's
-        cooperative checkpoints. The final source block carries the rolling
-        memo and structured notes so the chat answer is genuinely informed by
-        every round, not just the first page of hits.
-        """
-        started = time.monotonic()
-        stripped = user_input.strip()
-        query = (
-            stripped[len(DEEP_RESEARCH_PREFIX) :].strip() or stripped
-            if stripped.startswith(DEEP_RESEARCH_PREFIX)
-            else normalize_web_query(stripped).canonical_query
+        return WebToolTrace(
+            error=(
+                "旧深度研究引擎已退役：自主引擎是唯一的深度研究路径。"
+                "请新建深度研究；旧引擎创建的研究可以查看或重新生成答案，但不能续跑。"
+            )
         )
-        error = ""
-        calls: list[dict[str, Any]] = []
-        run = None
-        assert self.research_service is not None
-        research_service = self.research_service
-        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
-        if not resumed_run_id and resume_requested and owner_turn_id:
-            loader = getattr(research_service, "latest_owned_by_turn", None)
-            if callable(loader):
-                try:
-                    latest = loader(owner_turn_id)
-                except Exception:
-                    latest = None
-                if latest is not None and str(getattr(latest, "status", "")) != "completed":
-                    resumed_run_id = str(getattr(latest, "id", "") or "")
-        try:
-            completed = None
-            if resumed_run_id:
-                # A deep run persists its plan, notes and rounds. Re-execute
-                # that same run instead of starting a fresh one and paying for
-                # the same searches again.
-                try:
-                    completed = research_service.execute(resumed_run_id)
-                except Exception:
-                    completed = None
-            if completed is None:
-                if attachment_material:
-                    run = research_service.create(
-                        query,
-                        owner_thread_id=owner_thread_id,
-                        owner_turn_id=owner_turn_id,
-                        run_kind="deep_research",
-                        research_mode="deep",
-                        attachment_material=attachment_material,
-                    )
-                else:
-                    run = research_service.create(
-                        query,
-                        owner_thread_id=owner_thread_id,
-                        owner_turn_id=owner_turn_id,
-                        run_kind="deep_research",
-                        research_mode="deep",
-                    )
-                completed = research_service.execute(run.id)
-            run = completed
-            deep = completed.research_context.get("deep") or {}
-            calls.append({"name": "research_steering", "arguments": {}, "result": {
-                "run_id": completed.id,
-                "effective_query": str(deep.get("effective_query") or query),
-                "entries": [
-                    {"content": entry.get("content", ""), "executed": entry.get("executed_in_round") is not None}
-                    for entry in deep.get("steering", []) if isinstance(entry, dict)
-                ],
-                "authority": "user_task_requirements_not_evidence",
-            }})
-            # Project the run's own persistent facts into the shared tool-trace
-            # shape. A deep note is a page this run really read; its round's
-            # search discovered the URL. Summary-shaped calls were silently
-            # dropped by trusted_tool_calls(), so the answer never saw the
-            # research it paid for. Nothing is added for a note that does not
-            # exist, and a failed/empty search keeps an empty candidate list.
-            notes_by_round: dict[int, list[dict[str, Any]]] = {}
-            for note in deep.get("notes", []):
-                if isinstance(note, dict) and str(note.get("url") or "").strip():
-                    notes_by_round.setdefault(int(note.get("round") or 0), []).append(note)
-            for attempt in completed.query_attempts:
-                attempt_round = int(attempt.get("round") or 0)
-                candidates = [
-                    {
-                        "title": str(note.get("title") or note.get("url") or ""),
-                        "url": str(note.get("url") or ""),
-                    }
-                    for note in notes_by_round.get(attempt_round, [])
-                ]
-                status = str(attempt.get("status") or "")
-                calls.append(
-                    {
-                        "name": "web_search",
-                        "arguments": {
-                            "query": str(attempt.get("query", "")),
-                            "round": attempt.get("round"),
-                            "influenced_by_steering": bool(
-                                attempt.get("influenced_by_steering")
-                            ),
-                        },
-                        "result": {
-                            "status": "ok" if candidates else status,
-                            "reason": "deep_round_candidates" if candidates else "",
-                            "results": candidates,
-                            "result_count": int(attempt.get("result_count") or 0),
-                        },
-                    }
-                )
-            for note in deep.get("notes", []):
-                if isinstance(note, dict):
-                    url = str(note.get("url") or "")
-                    facts = str(note.get("facts") or "")
-                    if not url or not facts.strip():
-                        continue
-                    calls.append(
-                        {
-                            "name": "web_read",
-                            "arguments": {"url": url, "round": note.get("round")},
-                            "result": {
-                                "ok": True,
-                                "status": "read",
-                                "url": url,
-                                "title": str(note.get("title") or url),
-                                "content": facts[:4000],
-                            },
-                        }
-                    )
-            return WebToolTrace(
-                query=user_input,
-                calls=tuple(calls),
-                run_id=completed.id,
-                usage=self._observed_usage(completed.id, owner_turn_id),
-                research_seconds=round(time.monotonic() - started, 3),
-            )
-        except Exception as exc:
-            error = f"{type(exc).__name__}: {exc}"
-            cancelled = "ResearchCancelled" in type(exc).__name__ or (
-                "ResearchCancelled" in str(exc)
-            )
-            if cancelled:
-                error = "ResearchCancelled: 深度研究已被用户停止"
-            return WebToolTrace(
-                query=user_input,
-                calls=tuple(calls),
-                error=error,
-                run_id=(run.id if run else ""),
-                usage=self._observed_usage(
-                    run.id if run else "", owner_turn_id
-                ),
-                research_seconds=round(time.monotonic() - started, 3),
-            )
 
     def _resolve_semantic(
         self, user_input: str, *, conversation_context: str,
@@ -2276,7 +2099,7 @@ class PersistentWebToolAgent(WebToolAgent):
         # that surface cannot run it and must fall back to the frozen path.
         if not hasattr(self.research_service, "begin_tool_trace"):
             return False
-        if not autonomous_deep_enabled() or deep_backend() == "legacy":
+        if not autonomous_deep_enabled():
             return False
         run_id = str((resume_trace or {}).get("run_id") or "")
         if run_id:

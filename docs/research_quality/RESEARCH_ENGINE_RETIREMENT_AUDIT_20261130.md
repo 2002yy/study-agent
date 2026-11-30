@@ -47,13 +47,14 @@
 
 ## 2. 批次计划
 
-### 批次 1（下一步，免费）
+### 批次 1（已完成）
 
-1. 把 `frontend/e2e/real-stack-deep-journey.spec.ts` 的夹具从旧引擎迁到自主循环：
-   提供确定性 `run_loop`（搜索→读取→停止），把断言从 `research_context.deep.notes`
-   改为 `tool_trace.calls`（web_read 包含基线 URL），保留停止/重试场景。
-2. 删除 B 组代码与 16 个旧深测文件；`WEB_DEEP_BACKEND=legacy` 随之失效。
-3. 验证：后端全量 pytest + 两个浏览器套件 + Ruff + mypy baseline。
+1. ✅ `frontend/e2e/real-stack-deep-journey.spec.ts` 夹具已迁到自主确定性 `run_loop`
+   （搜索→读取→跟进→读取），断言改为 `tool_trace.calls` 与用户可见行为（#735）。
+2. ✅ 删除 B 组代码（`_execute_deep`、`deep_planner`、`_resolve_deep_research`、
+   `WEB_DEEP_BACKEND`、`planner` 注入）与 9 个旧深测模块 + 3 个 planner 模块；
+   自动升级链（C 组）保留到批次 2。
+3. ✅ 验证：后端全量 pytest（CI）、两个浏览器套件、Ruff、mypy baseline。
 
 ### 批次 2（免费）
 

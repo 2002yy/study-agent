@@ -533,18 +533,7 @@ def get_web_lookup_service():
         ClaimEngineDispatchWebLookupService,
     )
     from src.web.research.backup_query import plan_backup_query
-    from src.web.research.deep_planner import ModelDeepPlanner
     from src.web.semantic_recovery import configured_completion
-
-    # P1: the Deep pipeline needs a real planner in production, otherwise query
-    # decomposition and the compute decision are unreachable (WEB_DEEP_MODEL_PLANNER=0
-    # disables it for a deployment that wants the deterministic fallback only).
-    enabled = (os.getenv("WEB_DEEP_MODEL_PLANNER", "1") or "1").strip().lower() not in {
-        "0",
-        "false",
-        "off",
-    }
-    planner = ModelDeepPlanner() if enabled else None
 
     def backup_query(query: str) -> str:
         # Only reached when a lookup read nothing usable and the deterministic
@@ -553,7 +542,6 @@ def get_web_lookup_service():
 
     return ClaimEngineDispatchWebLookupService(
         get_web_lookup_repository(),
-        planner=planner,
         backup_query=backup_query,
     )
 

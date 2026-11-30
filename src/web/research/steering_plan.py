@@ -1,14 +1,12 @@
-"""Bounded, explicit Deep plan edits; unsupported semantics are not acknowledged.
+"""Classify a mid-run steering message before it is stored.
 
-Free-form additions become research questions. Corrections must identify both
-terms. Source policies, Python, and task replacement need separate executors.
+Only the retired deep executor consumed steering, so this is now a validator
+for old runs: unsupported semantics are refused instead of acknowledged.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
-
 
 def steering_intent(content: str) -> dict[str, str]:
     if re.search(
@@ -46,79 +44,3 @@ def steering_intent(content: str) -> dict[str, str]:
     if re.search(r"不是|改成|换成|instead.of|replace", content, re.I):
         raise ValueError("这条约束替换还不够明确，请写成“不是 X，是 Y”或排队下一轮")
     return {"kind": "addition"}
-
-
-def revise_deep_plan(
-    deep: dict[str, Any], entry: dict[str, Any], *, query: str, cap: int
-) -> bool:
-    """Install a task dependency before exposing an applied receipt."""
-    plan = deep.setdefault("plan", [])
-    if len(plan) >= cap:
-        return False
-    intent = steering_intent(str(entry.get("content", "")))
-    entry_id = str(entry.get("id") or entry.get("received_at") or len(plan))
-    effective = str(deep.get("effective_query") or query)
-    if intent["kind"] == "correction":
-        old, new = intent["old"], intent["new"]
-        if old.casefold() not in effective.casefold():
-            entry["not_applied_reason"] = "correction_target_not_in_current_question"
-            return False
-        effective = re.sub(re.escape(old), lambda _: new, effective, flags=re.I)
-        deep["effective_query"] = effective
-        replacements = deep.setdefault("corrections", [])
-        replacements.append({"old": old, "new": new, "steering_id": entry_id})
-        for task in plan:
-            if task.get("status") == "pending":
-                task["sub_question"] = re.sub(
-                    re.escape(old),
-                    lambda _: new,
-                    str(task.get("sub_question", "")),
-                    flags=re.I,
-                )
-                task["steering_ids"] = [*task.get("steering_ids", []), entry_id]
-    if intent["kind"] == "recompute":
-        # A recompute is a legal supplement target now that the bounded compute
-        # tools exist: keep the execution history but retire the old results so
-        # the next compute decision publishes a new revision.
-        entry["kind"] = "recompute"
-        entry["task_id"] = f"recompute_{entry_id}"
-        deep["recompute_requested"] = entry_id
-        revision = int(deep.get("recompute_epoch") or 0) + 1
-        deep["recompute_epoch"] = revision
-        computations = deep.get("computations")
-        if isinstance(computations, list):
-            deep["computations"] = [
-                {**item, "status": "superseded", "superseded_by_revision": revision}
-                if isinstance(item, dict) and item.get("status") == "succeeded"
-                else item
-                for item in computations
-            ]
-        return True
-    question = (
-        effective
-        if intent["kind"] == "correction"
-        else f"{effective}；新增研究目标：{entry['content']}"
-    )
-    task_id = f"steer_{entry_id}"
-    existing = next(
-        (task for task in plan if task.get("sub_question") == question[:4000]), None
-    )
-    if existing:
-        entry["task_id"] = existing["task_id"]
-        entry["kind"] = intent["kind"]
-        existing["steering_ids"] = [*existing.get("steering_ids", []), entry_id]
-        if existing.get("status") == "done":
-            entry["executed_in_round"] = existing.get("round")
-        return True
-    plan.append(
-        {
-            "task_id": task_id,
-            "sub_question": question[:4000],
-            "status": "pending",
-            "round": None,
-            "steering_ids": [entry_id],
-        }
-    )
-    entry["task_id"] = task_id
-    entry["kind"] = intent["kind"]
-    return True

@@ -15,7 +15,7 @@ from tests.test_autonomous_research import FakeRunLoop, FakeService
 
 
 class UsageRecordingService(FakeService):
-    """Records usage under the run id, as the deep pipeline's scope does."""
+    """Records usage under the run id, as the autonomous scope does."""
 
     def __init__(self, tokens: dict[str, int] | None = None) -> None:
         super().__init__()
@@ -26,14 +26,14 @@ class UsageRecordingService(FakeService):
             "prompt_cache_hit_tokens": 300,
         }
 
-    def execute(self, run_id: str):
+    def record_tool_trace(self, run_id: str, **kwargs) -> None:
         record_usage(
             self.tokens,
-            task_name="deep_research",
+            task_name="autonomous_research",
             seconds=12.0,
             run_id=run_id,
         )
-        return super().execute(run_id)
+        super().record_tool_trace(run_id, **kwargs)
 
 
 def _agent(service=None):
@@ -46,8 +46,7 @@ def _agent(service=None):
     )
 
 
-def test_deep_trace_reports_the_run_bucket_and_seconds(monkeypatch):
-    monkeypatch.setenv("WEB_DEEP_BACKEND", "legacy")
+def test_deep_trace_reports_the_run_bucket_and_seconds():
     reset("run-auto")
 
     trace = _agent(UsageRecordingService()).resolve(

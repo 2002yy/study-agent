@@ -21,6 +21,7 @@ from src.domain.runtime_entities import WebLookupRun
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
 from src.web.research.failure_contracts import (
+    LEGACY_RESEARCH_STOP_REASONS,
     RESEARCH_FAILURE_CODES,
     RESEARCH_STOP_REASONS,
     require_research_stop_reason,
@@ -282,7 +283,10 @@ def test_failure_catalog_has_a_production_writer_surface() -> None:
 def test_stop_writers_and_catalog_are_closed_in_both_directions() -> None:
     writers = _actual_stop_writer_literals()
     assert sorted(writers - RESEARCH_STOP_REASONS) == []
+    # Every writable reason has a live writer, and a retired engine's reason is
+    # readable but unwritable.
     assert sorted(RESEARCH_STOP_REASONS - writers) == []
+    assert sorted(writers & LEGACY_RESEARCH_STOP_REASONS) == []
 
 
 def test_api_preserves_every_canonical_stop_reason_verbatim() -> None:
@@ -310,7 +314,9 @@ def test_ui_display_catalog_exactly_matches_backend_stop_catalog() -> None:
     )
     assert match is not None
     ui_reasons = set(re.findall(r'"([a-z0-9_]+)"', match.group(1)))
-    assert ui_reasons == RESEARCH_STOP_REASONS
+    # The UI keeps labels for stored legacy reasons too; it changes nothing
+    # about which reasons the backend may write.
+    assert ui_reasons == RESEARCH_STOP_REASONS | LEGACY_RESEARCH_STOP_REASONS
 
 
 def test_ui_unknown_reason_has_a_safe_non_echo_fallback() -> None:

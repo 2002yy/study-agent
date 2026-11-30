@@ -94,7 +94,6 @@ RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
         "claim_plan_unavailable",
         "active_runtime_unavailable",
         "user_cancelled",
-        "deadline",
         "providers_failed",
         "providers_returned_no_results",
         "direct_results_found",
@@ -111,6 +110,11 @@ RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
     }
 )
 
+# Stop reasons that only a retired engine (the RQCE/G18 Deep executor) wrote.
+# A durable old run keeps the value it was stored with, so readers still accept
+# it, but no writer may emit it again.
+LEGACY_RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset({"deadline"})
+
 
 def require_research_failure_code(value: str) -> str:
     if not isinstance(value, str) or value not in RESEARCH_FAILURE_CODES:
@@ -119,7 +123,7 @@ def require_research_failure_code(value: str) -> str:
 
 
 def is_research_stop_reason(value: str) -> bool:
-    return value in RESEARCH_STOP_REASONS
+    return value in RESEARCH_STOP_REASONS or value in LEGACY_RESEARCH_STOP_REASONS
 
 
 def require_research_stop_reason(value: str) -> ResearchStopReason:
@@ -135,6 +139,7 @@ __all__ = [
     "RESEARCH_STOP_REASON_CATALOG_VERSION",
     "RESEARCH_FAILURE_CODES",
     "RESEARCH_STOP_REASONS",
+    "LEGACY_RESEARCH_STOP_REASONS",
     "ResearchFailureCode",
     "ResearchStopReason",
     "is_research_stop_reason",

@@ -155,7 +155,7 @@ class SpendIdentity:
     """What a paid call belongs to: the experiment invocation, not just a task.
 
     ``task_name`` alone is not enough - two research runs can both call
-    ``deep_planner``. The identity is composed with the run/operation so the same
+    ``autonomous_research``. The identity is composed with the run/operation so the same
     task in different work is never mistaken for the same paid request.
     """
 
@@ -862,7 +862,7 @@ def compose_request_key(
     """Build the ``request_key`` for one actual send.
 
     The key names experiment / run / operation / task / attempt, so two research
-    runs that both call ``deep_planner`` can never collide, and a retry of a
+    runs that both call ``autonomous_research`` can never collide, and a retry of a
     request that was already sent must pass a new ``attempt`` (its first send may
     already have been billed). ``identity`` defaults to the bound
     :func:`spend_identity`.

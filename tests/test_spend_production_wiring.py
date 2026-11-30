@@ -22,7 +22,6 @@ from src.llm_spend_guard import (
     reset_spend,
     spend_scope,
 )
-from src.web.research.deep_planner import ModelDeepPlanner
 
 EXPERIMENT = "production-wiring"
 
@@ -92,30 +91,34 @@ def _budget(monkeypatch, tmp_path: Path, *, cap="10", experiment=EXPERIMENT):
     return database
 
 
-def test_the_deep_planner_paid_call_is_charged_to_the_bound_run(monkeypatch, tmp_path):
-    """The production chain (planner -> llm_client.chat -> guard) must reserve.
+def test_a_production_call_is_charged_to_the_bound_run(monkeypatch, tmp_path):
+    """The production chain (``llm_client.chat`` -> guard) must reserve.
 
-    This is the control the review asked for: it starts at the planner, not at
-    ``reserve_call``, so a missing identity in production would fail here.
+    This control starts at the client call rather than at ``reserve_call``, so a
+    missing spend identity in production fails here.
     """
 
     _budget(monkeypatch, tmp_path)
-    fake = _FakeClient({"sub_questions": ["photoshop 自动化接口"]})
+    fake = _FakeClient({"answer": "planned"})
     monkeypatch.setattr("src.llm_client.get_client", lambda **_: fake)
     _provider_env(monkeypatch)
 
-    planner = ModelDeepPlanner()
+    from src.llm_client import chat
+
     with spend_scope(
         run_id="web_lookup_run42",
         operation_id="op42",
-        purpose="deep_research",
+        purpose="autonomous_research",
         experiment=EXPERIMENT,
     ):
-        raw = planner.plan("photoshop", {})
+        text = chat(
+            [{"role": "user", "content": "plan the research"}],
+            provider_profile="deepseek",
+            max_tokens=16,
+            request_key="production-plan",
+        )
 
-    # plan() returns the parsed sub-questions; the point is that the paid call
-    # behind it went through the guard.
-    assert raw == ["photoshop 自动化接口"]
+    assert "planned" in (text or "")
     assert len(fake.completions.calls) == 1
     spend = experiment_spend(EXPERIMENT)
     assert spend is not None
@@ -123,21 +126,27 @@ def test_the_deep_planner_paid_call_is_charged_to_the_bound_run(monkeypatch, tmp
     assert spend["reserved_micros"] > 0
 
 
-def test_an_exhausted_budget_stops_the_planner_before_any_request(monkeypatch, tmp_path):
+def test_an_exhausted_budget_refuses_the_call_before_any_request(monkeypatch, tmp_path):
     _budget(monkeypatch, tmp_path, cap="0.0000001")
-    fake = _FakeClient({"sub_questions": []})
+    fake = _FakeClient({"answer": "planned"})
     monkeypatch.setattr("src.llm_client.get_client", lambda **_: fake)
     _provider_env(monkeypatch)
 
-    planner = ModelDeepPlanner()
+    from src.llm_client import chat
+
     with pytest.raises(SpendLimitExceeded):
         with spend_scope(
             run_id="web_lookup_run43",
             operation_id="op43",
-            purpose="deep_research",
+            purpose="autonomous_research",
             experiment=EXPERIMENT,
         ):
-            planner.plan("photoshop", {})
+            chat(
+                [{"role": "user", "content": "plan the research"}],
+                provider_profile="deepseek",
+                max_tokens=16,
+                request_key="exhausted-plan",
+            )
     assert fake.completions.calls == []
 
 
