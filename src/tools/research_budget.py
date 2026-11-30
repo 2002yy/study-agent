@@ -344,7 +344,7 @@ class AutonomousToolBudget:
         Returns how many reads were restored.
         """
 
-        from src.web.research.read_adequacy import classify_reader_result
+        from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
 
         restored = 0
         seen: set[tuple[Any, ...]] = set()
@@ -354,7 +354,7 @@ class AutonomousToolBudget:
             arguments = call.get("arguments")
             arguments = dict(arguments) if isinstance(arguments, dict) else {}
             result = call.get("result")
-            if not isinstance(result, dict) or result.get("ok") is not True:
+            if not isinstance(result, dict):
                 continue
             if result.get("cached"):
                 continue
@@ -381,10 +381,7 @@ class AutonomousToolBudget:
             if dedupe in seen:
                 continue
             seen.add(dedupe)
-            kind = str(result.get("kind") or "web_page")
-            if not body or (
-                kind == "web_page" and not classify_reader_result(result).adequate
-            ):
+            if classify_read_outcome(result) != READ_USABLE:
                 continue
             seeded = dict(result)
             self._record_read(
@@ -755,16 +752,21 @@ class AutonomousToolBudget:
             if query_key and not result.get("provider_errors"):
                 with self._lock:
                     self._search_queries.add(query_key)
-            if identity and result.get("ok") is True:
-                from src.web.research.read_adequacy import classify_reader_result
-
-                kind = str(result.get("kind") or "web_page")
-                body = str(result.get("content") or result.get("readme") or "")
-                usable = bool(body) and (
-                    kind != "web_page" or classify_reader_result(result).adequate
+            if identity:
+                from src.web.research.read_adequacy import (
+                    READ_FAILED,
+                    READ_USABLE,
+                    classify_read_outcome,
                 )
-                self._record_read(result, arguments, usable=usable)
-                if usable:
+
+                outcome = classify_read_outcome(result)
+                if outcome != READ_FAILED:
+                    self._record_read(
+                        result,
+                        arguments,
+                        usable=outcome == READ_USABLE,
+                    )
+                if outcome == READ_USABLE:
                     with self._lock:
                         # The cache keeps the full body; only the copy returned
                         # to the model is shortened to a preview.

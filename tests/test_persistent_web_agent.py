@@ -365,7 +365,7 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     )
 
 
-def test_a_short_read_is_kept_as_exploration_not_answer_evidence(monkeypatch):
+def test_a_short_but_normal_read_remains_answer_evidence(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     service = FakeService()
 
@@ -374,17 +374,17 @@ def test_a_short_read_is_kept_as_exploration_not_answer_evidence(monkeypatch):
             return {
                 "ok": True,
                 "url": url,
-                "title": "Stub",
-                "content": "short shell",
+                "title": "Short note",
+                "content": "Dependency injection keeps construction outside the caller.",
                 "method": "test_read",
             }
 
     def run_loop(_messages, *, execute_tool, **_kwargs):
-        result = execute_tool("web_read", {"url": "https://docs.example/stub"})
+        result = execute_tool("web_read", {"url": "https://docs.example/note"})
         return [
             {
                 "name": "web_read",
-                "arguments": {"url": "https://docs.example/stub"},
+                "arguments": {"url": "https://docs.example/note"},
                 "result": result,
             }
         ]
@@ -394,7 +394,46 @@ def test_a_short_read_is_kept_as_exploration_not_answer_evidence(monkeypatch):
         run_loop=run_loop,
         research_service=service,
     )
-    trace = agent.resolve("Research a stub page", research_intent=True)
+    trace = agent.resolve("Research a short note", research_intent=True)
+
+    assert trace.used is True
+    assert len(trace.evidence_calls) == 1
+    [read] = [call for call in trace.calls if call.get("name") == "web_read"]
+    assert read["result"]["read_usable"] is True
+    assert "answer_eligible" not in read["result"]
+    assert trace.to_dict()["used_sources"][0]["url"] == "https://docs.example/note"
+
+
+def test_a_js_challenge_page_is_not_answer_evidence(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    service = FakeService()
+
+    class ChallengeGateway(FakeGateway):
+        def read(self, url, *, max_chars, timeout=None, **kwargs):
+            return {
+                "ok": True,
+                "url": url,
+                "title": "Challenge",
+                "content": "Please enable JavaScript to continue.",
+                "method": "test_read",
+            }
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        result = execute_tool("web_read", {"url": "https://docs.example/challenge"})
+        return [
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/challenge"},
+                "result": result,
+            }
+        ]
+
+    agent = PersistentWebToolAgent(
+        gateway=ChallengeGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=service,
+    )
+    trace = agent.resolve("Research a challenge page", research_intent=True)
 
     assert trace.used is False
     assert trace.evidence_calls == ()

@@ -50,9 +50,25 @@
 - **恢复标注**：被恢复的调用一律标 `resumed=True`，结果同样带 `resumed`；问题不同（规范化后
   不等）时标 `cross_task=True`，并在提示词里声明这些读取是线索、不能当作本轮新证据。
 - **本轮证据边界**：恢复调用只用于重建来源表/读取表；本轮 `evidence_calls` 只来自本轮采纳结果，
-  恢复调用不重复计数为读取，也不计入 `read_count`。闸门判定不可用的读取（短正文、反沙箱页、
-  空正文）在结果上同时标 `read_usable=False` 与 `answer_eligible=False`，只能作为探索记录，
-  不能进入 `evidence_calls`。
+  恢复调用不重复计数为读取，也不计入 `read_count`。闸门判定不可用的读取（空正文、读取失败、
+  JS/反爬挑战页，或显式 `answer_eligible=False`）在结果上同时标 `read_usable=False` 与
+  `answer_eligible=False`，只能作为探索记录，不能进入 `evidence_calls`。
+
+### 1.1 读取语义分级（2026-12-01 修订，冻结）
+
+五个问题必须分开回答，不能用一个阈值代替：
+
+| # | 问题 | 判定者 | 规则 |
+| --- | --- | --- | --- |
+| 1 | 网络读取是否成功 | reader / provider | `ok` 为真；否则 `failed` |
+| 2 | 返回内容是否真实可用 | `classify_read_outcome` | 空正文、JS shell、反爬挑战页 → `unusable` |
+| 3 | 正文是否足够充分、是否值得继续读 | `classify_reader_result`（`short_doc` 等） | 只是继续读取的提示，不是证据裁决 |
+| 4 | 内容是否具有答案证据资格 | `classify_read_outcome` + admission | 1 成功且 2 可用即可；短正文仍有资格 |
+| 5 | 最终是否被答案采纳 | `admit_tool_evidence` / 引用绑定 | 独立的采纳与引用统计 |
+
+因此：**`SHORT_CHAR_THRESHOLD`（800）不是证据门禁**。短正文可以被引用；只有读取失败、
+空正文、反爬/JS 壳页和显式不可用才被拒绝。`read_usable` 表示“结构上可用”（进入来源表与
+缓存），`answer_eligible` 只在这类不可用时为 `false`。
 - **只读旧 run**：`retry`/`resume` 只接受 `run_kind=autonomous_research`；旧 run 返回 409，
   可查看 / 导出 / `answer_only`，不可续跑。
 - **附件**：续跑优先复用 run 上已存的 `attachment_material`；调用方没有新附件时才回填。
@@ -160,6 +176,7 @@ create(status=pending)
 | 每轮检查点在终态之前 | `tests/test_autonomous_research.py::test_partial_rounds_are_persisted_before_the_final_trace` |
 | 失败仍保留部分证据 | `tests/test_autonomous_research.py::test_provider_failure_keeps_partial_calls_and_reports_the_error` |
 | 损坏的读取不得成为证据 | `tests/test_autonomous_execution_contract.py::test_an_unusable_read_is_exploration_not_answer_evidence` |
+| 短正文仍是证据 | `tests/test_autonomous_execution_contract.py::test_a_short_but_normal_read_remains_answer_evidence` |
 | 研究在实验作用域内 | `tests/test_autonomous_research.py::test_autonomous_loop_runs_inside_the_experiment_spend_scope` |
 | 用量归因 run → turn | `tests/test_research_usage_attribution.py` |
 | 被杀后的检查点恢复 | `tests/test_research_process_recovery.py`、`tests/test_research_sigkill.py` |

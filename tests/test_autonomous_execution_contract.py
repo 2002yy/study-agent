@@ -130,32 +130,62 @@ def test_an_unusable_read_is_exploration_not_answer_evidence():
         lambda name, arguments: {
             "ok": True,
             "url": arguments["url"],
-            "title": "Stub",
-            # Below the 800-character adequacy floor: a shell or error page.
-            "content": "short shell " * 5,
+            "title": "Challenge",
+            "content": "Please enable JavaScript to continue.",
         },
         autonomous_budget(deep=False),
         time.monotonic() + 60.0,
     )
-    result = gate("web_read", {"url": "https://docs.example/stub"})
+    result = gate("web_read", {"url": "https://docs.example/challenge"})
 
     assert result["read_usable"] is False
     assert result["answer_eligible"] is False
     call = {
         "name": "web_read",
-        "arguments": {"url": "https://docs.example/stub"},
+        "arguments": {"url": "https://docs.example/challenge"},
         "result": result,
     }
     admitted, rejected = admit_tool_evidence([call], require_discovery=False)
 
     assert admitted == []
     assert rejected == [
-        {"url": "https://docs.example/stub", "reason": "not_answer_eligible"}
+        {"url": "https://docs.example/challenge", "reason": "not_answer_eligible"}
     ]
     trace = WebToolTrace(
         calls=(call,), evidence_calls=tuple(admitted), require_discovery=False
     )
     assert trace.used is False
+
+
+def test_a_short_but_normal_read_remains_answer_evidence():
+    body = "Dependency injection keeps construction outside the caller."
+    gate = AutonomousToolBudget(
+        lambda name, arguments: {
+            "ok": True,
+            "url": arguments["url"],
+            "title": "Short note",
+            "content": body,
+        },
+        autonomous_budget(deep=False),
+        time.monotonic() + 60.0,
+    )
+    result = gate("web_read", {"url": "https://docs.example/note"})
+
+    assert result["read_usable"] is True
+    assert "answer_eligible" not in result
+    call = {
+        "name": "web_read",
+        "arguments": {"url": "https://docs.example/note"},
+        "result": result,
+    }
+    admitted, rejected = admit_tool_evidence([call], require_discovery=False)
+
+    assert [row["result"]["content"] for row in admitted] == [body]
+    assert rejected == []
+    trace = WebToolTrace(
+        calls=(call,), evidence_calls=tuple(admitted), require_discovery=False
+    )
+    assert trace.used is True
 
 
 def test_a_cancelled_run_ends_with_one_terminal_write(monkeypatch):

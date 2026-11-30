@@ -6,6 +6,22 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 读取语义修订（P0）：短正文不再因长度失去证据资格
+
+- **真实栈根因**：`real_stack_research_test_server` 的模拟正文约 100 字，低于 800 字阈值；
+  2j 把“充分性不足”进一步标成 `answer_eligible=False`，证据被拒，浏览器套件 20 passed / 6 failed。
+- **修订**：新增 `classify_read_outcome`，只拒绝读取失败、空正文、JS/反爬壳页和显式
+  `answer_eligible=False`；`short_doc` 仍是“建议继续读”的提示，不是证据门禁。
+  闸门、`seed_from_calls`、缓存统一使用该判定；`research_completion_gap` 只对壳页要求继续，
+  短正文可以正常结束。
+- **运行时统计**：`WebToolTrace.to_dict()` 改为互斥口径
+  `attempts = failed + unusable + usable`；`short` 是 `usable` 的子集，`body_chars` 是调用返回正文总量。
+- **真实栈定向复测**：`real-stack-deep-journey.spec.ts` 与 `real-stack-research.spec.ts`
+  × desktop/mobile **4/4 passed**（本地，未修改模拟正文）。
+- 定向 Python **267 passed**；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P0`、`loop=static`、`owner=research/read+evidence`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=short_reads_remain_evidence`.
+
 ### 2026-12-01 研究读取批次 2l：`/pdf` 端点不再被 2 MiB HTML 上限拒绝
 
 - 导出警告 `security_refused:response_too_large` 指向 MDPI 的 `.../27/pdf`：共享读取器只把

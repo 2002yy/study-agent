@@ -95,7 +95,7 @@ def test_a_missing_claim_with_unread_candidates_is_continued() -> None:
     assert "never read" in message
 
 
-def test_a_shell_or_short_read_is_an_extraction_failure() -> None:
+def test_a_shell_read_is_an_extraction_failure() -> None:
     message = research_completion_gap(
         [_read("https://a.example", content="Please enable JavaScript to continue.")],
         "The page did not contain the answer.",
@@ -104,6 +104,15 @@ def test_a_shell_or_short_read_is_an_extraction_failure() -> None:
     assert message is not None
     assert "extraction failure" in message
     assert 'mode="browse"' in message
+
+
+def test_a_short_but_normal_read_is_evidence_not_an_extraction_failure() -> None:
+    message = research_completion_gap(
+        [_read("https://a.example", content="A short but valid answer body.")],
+        "The answer is X.",
+        "stop",
+    )
+    assert message is None
 
 
 def test_one_adequate_read_accepts_a_confident_answer_even_with_unread_candidates() -> None:
