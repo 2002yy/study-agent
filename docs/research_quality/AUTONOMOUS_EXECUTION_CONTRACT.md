@@ -50,7 +50,9 @@
 - **恢复标注**：被恢复的调用一律标 `resumed=True`，结果同样带 `resumed`；问题不同（规范化后
   不等）时标 `cross_task=True`，并在提示词里声明这些读取是线索、不能当作本轮新证据。
 - **本轮证据边界**：恢复调用只用于重建来源表/读取表；本轮 `evidence_calls` 只来自本轮采纳结果，
-  恢复调用不重复计数为读取，也不计入 `read_count`。
+  恢复调用不重复计数为读取，也不计入 `read_count`。闸门判定不可用的读取（短正文、反沙箱页、
+  空正文）在结果上同时标 `read_usable=False` 与 `answer_eligible=False`，只能作为探索记录，
+  不能进入 `evidence_calls`。
 - **只读旧 run**：`retry`/`resume` 只接受 `run_kind=autonomous_research`；旧 run 返回 409，
   可查看 / 导出 / `answer_only`，不可续跑。
 - **附件**：续跑优先复用 run 上已存的 `attachment_material`；调用方没有新附件时才回填。
@@ -157,6 +159,7 @@ create(status=pending)
 | 被取代的写者不能写 | `tests/test_research_run_recovery.py::test_stale_owner_cannot_write_after_new_operation_takes_over`、`tests/test_research_sigkill.py::test_the_killed_process_cannot_write_after_being_replaced` |
 | 每轮检查点在终态之前 | `tests/test_autonomous_research.py::test_partial_rounds_are_persisted_before_the_final_trace` |
 | 失败仍保留部分证据 | `tests/test_autonomous_research.py::test_provider_failure_keeps_partial_calls_and_reports_the_error` |
+| 损坏的读取不得成为证据 | `tests/test_autonomous_execution_contract.py::test_an_unusable_read_is_exploration_not_answer_evidence` |
 | 研究在实验作用域内 | `tests/test_autonomous_research.py::test_autonomous_loop_runs_inside_the_experiment_spend_scope` |
 | 用量归因 run → turn | `tests/test_research_usage_attribution.py` |
 | 被杀后的检查点恢复 | `tests/test_research_process_recovery.py`、`tests/test_research_sigkill.py` |

@@ -511,6 +511,8 @@ def admit_tool_evidence(
             reason = "read_failed"
         elif not str(result.get("content") or result.get("readme") or "").strip():
             reason = "empty_content"
+        elif result.get("answer_eligible") is False:
+            reason = "not_answer_eligible"
         elif result.get("requested_url") and str(
             result["requested_url"]
         ) != (_public_url(arguments.get("url")) or str(result["requested_url"])):

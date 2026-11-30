@@ -19,6 +19,8 @@ from src.tools.persistent_web_agent import (
     DEEP_RESEARCH_PREFIX,
     autonomous_budget,
 )
+from src.tools.web_agent import WebToolTrace
+from src.web.tool_evidence import admit_tool_evidence
 from tests.support.autonomous import FakeRunLoop, FakeService, autonomous_agent
 
 
@@ -121,6 +123,39 @@ def test_the_continuity_snapshot_has_no_page_bodies():
         ]
     )
     assert hydrated[0]["result"]["content"] == "full body " * 200
+
+
+def test_an_unusable_read_is_exploration_not_answer_evidence():
+    gate = AutonomousToolBudget(
+        lambda name, arguments: {
+            "ok": True,
+            "url": arguments["url"],
+            "title": "Stub",
+            # Below the 800-character adequacy floor: a shell or error page.
+            "content": "short shell " * 5,
+        },
+        autonomous_budget(deep=False),
+        time.monotonic() + 60.0,
+    )
+    result = gate("web_read", {"url": "https://docs.example/stub"})
+
+    assert result["read_usable"] is False
+    assert result["answer_eligible"] is False
+    call = {
+        "name": "web_read",
+        "arguments": {"url": "https://docs.example/stub"},
+        "result": result,
+    }
+    admitted, rejected = admit_tool_evidence([call], require_discovery=False)
+
+    assert admitted == []
+    assert rejected == [
+        {"url": "https://docs.example/stub", "reason": "not_answer_eligible"}
+    ]
+    trace = WebToolTrace(
+        calls=(call,), evidence_calls=tuple(admitted), require_discovery=False
+    )
+    assert trace.used is False
 
 
 def test_a_cancelled_run_ends_with_one_terminal_write(monkeypatch):

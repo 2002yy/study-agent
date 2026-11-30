@@ -6,6 +6,25 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-11-30 研究执行批次 2j：不可用读取不再进入答案证据
+
+- **真实导出审计**：`_evidence/t1/attribution/run_export.json`（旧 Deep 引擎、同题）22 条
+  trace 读取里有 6 条正文 <800 字仍被当作成功证据（93/168/213/222/433/571 字）。
+- **缺陷**：自主闸门此前只把这类读取排除出来源表（`read_usable=False`），但证据采纳
+  （`admit_tool_evidence` / `evidence_tool_calls`）仍会收下，答案可能引用一个从未进入
+  来源表的短壳页。
+- **修复**：闸门对不可用读取同时标 `answer_eligible=False`；采纳层已有的
+  `answer_eligible is False` 检查立即生效。拒绝原因从误导性的 `source_not_established`
+  改为 `not_answer_eligible`。
+- **测试**：`test_autonomous_execution_contract.py` 端到端验证“短读取只进探索记录、
+  `used=False`、`evidence_calls` 为空”；`test_persistent_web_agent.py` 验证 agent 路径；
+  `test_evidence_admission.py` 更新拒绝原因断言。
+- 验证：定向 **43 passed**；影响集 **139 passed**；Ruff 干净；mypy **110/125**（新增 0）；
+  无付费调用。
+- 这不是新引擎的 T1 质量结论：导出属于已退役的旧引擎；本批修的是共享采纳层。
+- `priority=P2`、`loop=static`、`owner=research/evidence`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=inadequate_reads_not_answer_evidence`.
+
 ### 2026-11-30 研究执行精简批次 2i：检索调度与预算上限独立成模块
 
 - 新增 `src/tools/research_budget.py`：`AutonomousBudget`、`autonomous_budget`、

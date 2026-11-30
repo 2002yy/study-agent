@@ -252,6 +252,11 @@ class AutonomousToolBudget:
                 )
                 self._skipped_reads = self._skipped_reads[-20:]
                 result["read_usable"] = False
+                # The retrieval gate already decided this body cannot support
+                # the answer (short shell, anti-bot page, no body). Admission
+                # must see the same decision; otherwise a read that never
+                # entered the source table could still be cited as evidence.
+                result["answer_eligible"] = False
                 return
             source_id = str(result.get("source_id") or "").strip()
             if not source_id:

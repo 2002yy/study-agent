@@ -365,6 +365,45 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     )
 
 
+def test_a_short_read_is_kept_as_exploration_not_answer_evidence(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    service = FakeService()
+
+    class StubGateway(FakeGateway):
+        def read(self, url, *, max_chars, timeout=None, **kwargs):
+            return {
+                "ok": True,
+                "url": url,
+                "title": "Stub",
+                "content": "short shell",
+                "method": "test_read",
+            }
+
+    def run_loop(_messages, *, execute_tool, **_kwargs):
+        result = execute_tool("web_read", {"url": "https://docs.example/stub"})
+        return [
+            {
+                "name": "web_read",
+                "arguments": {"url": "https://docs.example/stub"},
+                "result": result,
+            }
+        ]
+
+    agent = PersistentWebToolAgent(
+        gateway=StubGateway(),  # type: ignore[arg-type]
+        run_loop=run_loop,
+        research_service=service,
+    )
+    trace = agent.resolve("Research a stub page", research_intent=True)
+
+    assert trace.used is False
+    assert trace.evidence_calls == ()
+    [read] = [call for call in trace.calls if call.get("name") == "web_read"]
+    assert read["result"]["read_usable"] is False
+    assert read["result"]["answer_eligible"] is False
+    assert trace.to_dict()["used_sources"] == []
+
+
 def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
