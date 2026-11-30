@@ -23,6 +23,11 @@ def test_only_consuming_executors_advertise_steering():
     assert not steering_supported({"research_mode": "standard"})
     assert steering_supported({"research_mode": "deep"})
     assert steering_supported({"claim_engine": {"mode": "active"}})
+    # Autonomous runs continue through the queue, never through mid-run
+    # steering, so the channel is not advertised for them.
+    assert not steering_supported(
+        {"research_mode": "deep", "run_kind": "autonomous_research"}
+    )
 
 
 def test_receipts_distinguish_waiting_applied_and_terminal_unapplied():
