@@ -134,7 +134,7 @@ jobs:
                   operation_id=operation,final=False,stop_reason="sources_partially_read")
               assert partial.status=="running"
               terminal=service.record_tool_trace(run.id,calls=calls,source_block=trace.context_block(),
-                  operation_id=operation,final=True,stop_reason="completed")
+                  operation_id=operation,final=True,stop_reason="read_backed_tool_evidence_found")
               restored=WebLookupRepository(RuntimeDatabase(root/f"{mode}-{label}.db")).get(run.id)
               assert restored is not None and restored==terminal
               effects.append({
