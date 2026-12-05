@@ -1,0 +1,42 @@
+name: Project 10x B-Search validation
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-bsearch-validation.yml
+permissions:
+  contents: read
+env:
+  BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
+  CANDIDATE: adae84d82ad8b1b9d03caed62ac7fe88783017e5
+  PYTHONPATH: .
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install locked dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and affected B-Search contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --check "$BASELINE" HEAD
+          ruff check src tests tools
+          mapfile -t tests < <(git grep -l -E 'research_tool_agent|run_tool_agent|research_shadow_seam|test_deep_page_candidates|test_goal_derivation|test_goal_evidence|test_research_notebook|test_toc_and_action_budget' -- 'tests/test_*.py')
+          test "${#tests[@]}" -gt 10
+          printf 'IMPACT_SET %s\n' "${tests[@]}"
+          python -m pytest -q --tb=short "${tests[@]}"
