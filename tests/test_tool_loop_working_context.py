@@ -202,7 +202,13 @@ def test_metadata_only_when_one_pass_is_still_over_budget(monkeypatch):
     )
 
     def execute(_name, arguments):
-        return {"ok": True, "url": arguments["url"], "content": _body("w")}
+        index = arguments["url"].rsplit("/", 1)[-1]
+        return {
+            "ok": True,
+            "url": arguments["url"],
+            "content": _body("w"),
+            "source_id": f"S{index}",
+        }
 
     _run(
         monkeypatch,
@@ -215,3 +221,93 @@ def test_metadata_only_when_one_pass_is_still_over_budget(monkeypatch):
     old = _tool_messages(completions.requests[2])[:4]
     assert all('"excerpt"' not in row["content"] for row in old)
     assert all('"content_chars": 5000' in row["content"] for row in old)
+    # Dropping the excerpt must not drop the identity the citation binds.
+    assert all('"source_id"' in row["content"] for row in old)
+
+def test_compressed_reads_keep_identity_usability_and_completeness(monkeypatch):
+    completions = FakeCompletions(
+        [
+            _message([_tool_call("c1", "https://a.example/1")]),
+            _message([_tool_call("c2", "https://a.example/2")]),
+            _message(),
+        ]
+    )
+
+    def execute(_name, arguments):
+        return {
+            "ok": True,
+            "url": arguments["url"],
+            "content": _body("q"),
+            "kind": "web_page",
+            "source_id": "S03",
+            "read_id": "R07",
+            "read_usable": True,
+            "answer_eligible": True,
+            "page_count": 4,
+            "pages_with_text": 3,
+            "content_truncated": True,
+        }
+
+    _run(
+        monkeypatch,
+        completions,
+        execute,
+        context_budget=6000,
+        context_keep_rounds=1,
+    )
+
+    compressed = _tool_messages(completions.requests[2])[0]
+    payload = json.loads(compressed["content"])
+
+    assert payload["_compressed"] is True
+    assert payload["source_id"] == "S03"
+    assert payload["read_id"] == "R07"
+    assert payload["read_usable"] is True
+    assert payload["answer_eligible"] is True
+    assert payload["kind"] == "web_page"
+    assert payload["page_count"] == 4
+    assert payload["pages_with_text"] == 3
+    assert payload["content_truncated"] is True
+    assert payload["content_chars"] == 5000
+
+
+def test_compressed_directory_reads_keep_a_bounded_entry_index(monkeypatch):
+    completions = FakeCompletions(
+        [
+            _message([_tool_call("c1", "https://github.com/o/r/tree/main/src")]),
+            _message([_tool_call("c2", "https://a.example/2")]),
+            _message(),
+        ]
+    )
+
+    def execute(_name, arguments):
+        return {
+            "ok": True,
+            "url": arguments["url"],
+            "kind": "directory",
+            "content": _body("d"),
+            "entries": [
+                {
+                    "name": f"file{index}.py",
+                    "path": f"src/file{index}.py",
+                    "type": "file",
+                }
+                for index in range(12)
+            ],
+        }
+
+    _run(
+        monkeypatch,
+        completions,
+        execute,
+        context_budget=6000,
+        context_keep_rounds=1,
+    )
+
+    payload = json.loads(_tool_messages(completions.requests[2])[0]["content"])
+
+    assert payload["entries_total"] == 12
+    assert [row["name"] for row in payload["entries"]] == [
+        f"file{index}.py" for index in range(5)
+    ]
+    assert payload["entries"][0]["type"] == "file"

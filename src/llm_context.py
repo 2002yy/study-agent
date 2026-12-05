@@ -10,6 +10,9 @@ This implementation stays deterministic:
 * the most recent rounds keep their results verbatim;
 * older tool results become a stable summary (url, status, size, digest-sized
   excerpt) that still answers "what did this call return";
+* identity and usability fields (source_id, read_id, kind, answer eligibility,
+  page completeness) survive even when the excerpt is dropped, so citations
+  and evidence judgments remain possible after compression;
 * superseded research-state blocks collapse to a one-line note.
 
 Raw results are already durable in the run trace, so shrinking the transcript
@@ -21,7 +24,6 @@ from __future__ import annotations
 import json
 from typing import Any, Sequence
 
-COMPRESSED_NOTE = "【较早的工具结果已压缩；完整正文保存在研究记录中】"
 STATE_NOTE = "【早期研究状态已由最新状态块替代】"
 _SUMMARY_KEYS = (
     "ok",
@@ -30,12 +32,27 @@ _SUMMARY_KEYS = (
     "final_url",
     "title",
     "method",
+    "kind",
+    "source_id",
+    "read_id",
+    "read_usable",
+    "answer_eligible",
+    "content_kind",
     "chars",
     "chars_total",
+    "page_count",
+    "pages_with_text",
     "error",
+    "error_code",
     "reason",
     "adequacy_reason",
     "truncated",
+    "content_truncated",
+    "readme_truncated",
+    "read",
+    "total",
+    "may_be_partial",
+    "subtitle_type",
 )
 
 
@@ -70,6 +87,20 @@ def _summarize(content: str, excerpt_chars: int) -> str:
             if isinstance(item, dict)
         ]
         summary["results_total"] = len(results)
+    entries = payload.get("entries")
+    if isinstance(entries, list):
+        # Directory listings are an index, not evidence: keep the newest names
+        # so a later round can still choose a file to read.
+        summary["entries"] = [
+            {
+                key: str(item.get(key))[:200]
+                for key in ("name", "path", "type")
+                if item.get(key)
+            }
+            for item in entries[:5]
+            if isinstance(item, dict)
+        ]
+        summary["entries_total"] = len(entries)
     errors = payload.get("provider_errors")
     if isinstance(errors, list):
         summary["provider_errors"] = [str(value)[:200] for value in errors[:3]]
@@ -146,7 +177,6 @@ def compress_working_context(
 
 
 __all__ = [
-    "COMPRESSED_NOTE",
     "STATE_NOTE",
     "compress_working_context",
     "transcript_chars",
