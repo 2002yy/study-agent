@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: c4037f647fcd24516a55ae4b07777b639c7da292
+  CANDIDATE: 7406646283151a83dd578b0b087c5c0b870b7ee5
   BASE_SNAPSHOT: f9b16fae2fbadd2c24d06ec1c7cd119dc375d5ad
   PYTHONPATH: .
 jobs:
@@ -41,16 +41,16 @@ jobs:
           assert current.returncode==1,(current.stdout,current.stderr)
           old_refs=subprocess.run(["git","grep","-l","-E",exact,old,"--","src","tests","tools","scripts","frontend"],text=True,capture_output=True)
           assert old_refs.returncode==0,old_refs.stderr
-          allowed={"src/web/github_work_items.py","src/web/github_paginated_base.py","tests/test_github_work_items.py"}
+          allowed={"src/web/github_work_items.py","src/web/github_paginated_base.py","tests/test_github_work_items.py","tests/test_provider_cache_repository.py"}
           paths={line.split(":",1)[1] for line in old_refs.stdout.splitlines()}
           assert paths==allowed,("unexpected legacy callers",paths-allowed,"missing",allowed-paths)
-          path="tests/test_github_work_items.py"
           def asserts(source):
               return {n.name:[ast.dump(a,include_attributes=False) for a in ast.walk(n) if isinstance(a,ast.Assert)] for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name.startswith("test_")}
-          before=asserts(subprocess.check_output(["git","show",old+":"+path]).decode())
-          after=asserts(pathlib.Path(path).read_text())
-          assert before==after,(before.keys(),after.keys())
-          print("RETAINED_MIGRATED_TESTS",len(after),"ASSERTIONS",sum(map(len,after.values())))
+          for path in ("tests/test_github_work_items.py","tests/test_provider_cache_repository.py"):
+              before=asserts(subprocess.check_output(["git","show",old+":"+path]).decode())
+              after=asserts(pathlib.Path(path).read_text())
+              assert before==after,(before.keys(),after.keys())
+              print("RETAINED_MIGRATED_TESTS",path,len(after),"ASSERTIONS",sum(map(len,after.values())))
           # Exact surviving class bodies: only the deleted methods may disappear.
           def methods(source,name):
               c=next(n for n in ast.parse(source).body if isinstance(n,ast.ClassDef) and n.name==name)
