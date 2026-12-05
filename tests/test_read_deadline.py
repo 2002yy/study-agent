@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pypdf
 
-from src.news import raw_content
+from src.news import article_fetcher, raw_content
 from src.news.article_fetcher import fetch_article_read_result
 
 
@@ -86,10 +86,10 @@ def test_article_read_reports_pdf_parse_timeout_instead_of_hanging(monkeypatch):
         time.sleep(0.3)
         assert deadline is not None, "the parser must receive the read deadline"
         assert time.monotonic() >= deadline
-        return ""
+        return raw_content.PdfTextResult(reason="pdf_parse_timeout")
 
     monkeypatch.setattr(
-        "src.news.article_fetcher.raw_content.pdf_text", _slow_parse
+        "src.news.article_fetcher.raw_content.extract_pdf_text", _slow_parse
     )
 
     result = fetch_article_read_result(
@@ -101,3 +101,167 @@ def test_article_read_reports_pdf_parse_timeout_instead_of_hanging(monkeypatch):
 
     assert result.ok is False
     assert result.reason == "pdf_parse_timeout"
+
+def test_a_failed_plain_extraction_is_recovered_by_the_layout_pass(monkeypatch):
+    class _LayoutOnlyPage:
+        def extract_text(self, *args, **kwargs):
+            if kwargs.get("extraction_mode") == "layout":
+                return "recovered body " * 20
+            raise ValueError("plain extraction failed")
+
+    class _Reader:
+        def __init__(self, _data) -> None:
+            self.pages = [_LayoutOnlyPage()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Reader)
+
+    result = raw_content.extract_pdf_text(b"pdf", deadline=time.monotonic() + 1.0)
+
+    assert result.reason == ""
+    assert "recovered body" in result.text
+    assert result.pages_with_text == 1
+    assert result.pages_failed == 0
+
+
+def test_an_empty_plain_page_is_recovered_by_the_layout_pass(monkeypatch):
+    class _Page:
+        def extract_text(self, *args, **kwargs):
+            if kwargs.get("extraction_mode") == "layout":
+                return "layout text"
+            return ""
+
+    class _Reader:
+        def __init__(self, _data) -> None:
+            self.pages = [_Page()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Reader)
+
+    result = raw_content.extract_pdf_text(b"pdf")
+
+    assert "layout text" in result.text
+    assert result.pages_empty == 0
+
+
+def test_the_recovery_pass_shares_the_read_deadline(monkeypatch):
+    layout_calls: list[str] = []
+
+    class _Page:
+        def extract_text(self, *args, **kwargs):
+            if kwargs.get("extraction_mode") == "layout":
+                layout_calls.append("layout")
+                return "late recovery"
+            time.sleep(0.05)
+            return ""
+
+    class _Reader:
+        def __init__(self, _data) -> None:
+            self.pages = [_Page()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Reader)
+
+    result = raw_content.extract_pdf_text(b"pdf", deadline=time.monotonic() + 0.01)
+
+    assert layout_calls == []
+    assert result.reason == "pdf_parse_timeout"
+    assert result.truncated is True
+
+
+def test_invalid_encrypted_and_scanned_pdfs_are_attributed(monkeypatch):
+    class _Invalid:
+        def __init__(self, _data) -> None:
+            raise ValueError("not a pdf")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Invalid)
+    assert raw_content.extract_pdf_text(b"nope").reason == "pdf_invalid"
+
+    class _Encrypted:
+        def __init__(self, _data) -> None:
+            self.is_encrypted = True
+            self.pages = []
+
+        def decrypt(self, _password) -> int:
+            return 0
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Encrypted)
+    assert raw_content.extract_pdf_text(b"enc").reason == "pdf_encrypted"
+
+    class _EmptyPage:
+        def extract_text(self, *args, **kwargs) -> str:
+            return ""
+
+    class _Scanned:
+        def __init__(self, _data) -> None:
+            self.pages = [_EmptyPage(), _EmptyPage()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Scanned)
+    scanned = raw_content.extract_pdf_text(b"scan")
+    assert scanned.reason == "pdf_no_text_layer"
+    assert scanned.pages_empty == 2
+
+
+def test_every_page_raising_is_a_parse_error_not_a_scanned_document(monkeypatch):
+    class _BrokenPage:
+        def extract_text(self, *args, **kwargs) -> str:
+            raise ValueError("broken page")
+
+    class _Reader:
+        def __init__(self, _data) -> None:
+            self.pages = [_BrokenPage(), _BrokenPage()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Reader)
+
+    result = raw_content.extract_pdf_text(b"pdf")
+
+    assert result.reason == "pdf_parse_error"
+    assert result.pages_failed == 2
+
+
+def test_truncation_reports_page_coverage_not_only_a_flag(monkeypatch):
+    class _Page:
+        def extract_text(self, *args, **kwargs) -> str:
+            return "text"
+
+    class _Reader:
+        def __init__(self, _data) -> None:
+            self.pages = [_Page(), _Page(), _Page()]
+            self.metadata = SimpleNamespace(title="")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Reader)
+
+    result = raw_content.extract_pdf_text(b"pdf", max_pages=2)
+
+    assert result.truncated is True
+    assert result.total_pages == 3
+    assert result.pages_with_text == 2
+    assert "only the first 2 pages were parsed" in result.text
+
+
+def test_a_cached_pdf_read_keeps_its_completeness(monkeypatch):
+    article_fetcher._ARTICLE_CACHE.clear()
+    monkeypatch.setattr(
+        article_fetcher,
+        "_fetch_binary_payload",
+        lambda url, timeout=8, max_bytes=0: (b"pdf-bytes", url, "application/pdf", ""),
+    )
+    monkeypatch.setattr(
+        article_fetcher.raw_content,
+        "extract_pdf_text",
+        lambda data, max_chars=0, max_pages=20, deadline=None: raw_content.PdfTextResult(
+            text="[pdf] 10 pages; extracted 8/10 as plain text",
+            total_pages=10,
+            pages_with_text=8,
+            truncated=True,
+        ),
+    )
+
+    first = fetch_article_read_result("https://example.com/paper.pdf", max_chars=4000)
+    second = fetch_article_read_result("https://example.com/paper.pdf", max_chars=4000)
+
+    assert first.truncated and second.truncated
+    assert second.page_count == 10
+    assert second.pages_with_text == 8
