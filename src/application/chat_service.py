@@ -1163,6 +1163,10 @@ class ChatService:
             self.fail_turn(prepared)
             raise TimeoutError("research_model_call_budget_exhausted")
 
+    def _generation_start_snapshots(self, prepared: PreparedChatTurn) -> dict[str, Any]:
+        """The base path has no additional outbound-audit snapshot to persist."""
+        return {}
+
     def _begin_generation_call(self, prepared: PreparedChatTurn) -> bool:
         """Durably record one server-initiated generation call before invocation.
 
@@ -1173,6 +1177,7 @@ class ChatService:
         operation_id = prepared.turn.operation_id or ""
         next_calls = _route_generation_calls(prepared.route) + 1
         self._check_research_model_budget(prepared, next_calls)
+        extra_snapshots = self._generation_start_snapshots(prepared)
         route_snapshot = {
             **prepared.route,
             "answer_generation_calls": next_calls,
@@ -1183,6 +1188,7 @@ class ChatService:
                 assistant_message=prepared.turn.assistant_message,
                 status="streaming",
                 route_snapshot=route_snapshot,
+                **extra_snapshots,
                 expected_operation_id=operation_id,
                 enforce_operation_owner=True,
                 expected_status="streaming",

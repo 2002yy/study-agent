@@ -27,7 +27,6 @@ from src.application.chat_service import (
     require_turn_attachment_material,
     inline_research_validation_plan,
     attachment_context_block,
-    _route_generation_calls,
     _session_settings,
     _tool_context,
     _web_context_provenance,
@@ -891,38 +890,10 @@ class ExternalDataPolicyChatService(ChatService):
             forbid_cancel_requested=True,
         )
 
-    def _begin_generation_call(self, prepared: PreparedChatTurn) -> bool:
-        """Atomically reserve provider start and persist G16 answer egress truth."""
-        operation_id = prepared.turn.operation_id or ""
-        next_calls = _route_generation_calls(prepared.route) + 1
-        self._check_research_model_budget(prepared, next_calls)
+    def _generation_start_snapshots(self, prepared: PreparedChatTurn) -> dict[str, Any]:
+        """Stage G16 egress in memory; the shared generation fence commits it."""
         self._record_answer_call(prepared, "attempted")
-        route_snapshot = {
-            **prepared.route,
-            "answer_generation_calls": next_calls,
-        }
-        try:
-            updated = self.repository.update_chat_turn(
-                prepared.turn.id,
-                assistant_message=prepared.turn.assistant_message,
-                status="streaming",
-                route_snapshot=route_snapshot,
-                rag_snapshot=prepared.rag,
-                expected_operation_id=operation_id,
-                enforce_operation_owner=True,
-                expected_status="streaming",
-                forbid_cancel_requested=True,
-            )
-        except ValueError:
-            if operation_id and self.repository.turn_cancel_requested(
-                prepared.turn.id, operation_id
-            ):
-                return False
-            raise
-        if updated is None:
-            raise RuntimeError(f"Chat turn disappeared: {prepared.turn.id}")
-        prepared.route["answer_generation_calls"] = next_calls
-        return True
+        return {"rag_snapshot": prepared.rag}
 
     def generate(self, prepared: PreparedChatTurn) -> str:
         return super().generate(prepared)
