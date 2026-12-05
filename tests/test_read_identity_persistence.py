@@ -75,7 +75,8 @@ def _checkpoint(repository: WebLookupRepository, run_id: str, *, sources, contex
     )
 
 
-def test_the_read_identity_survives_a_real_reload(tmp_path: Path) -> None:
+def _start_recorded_read(tmp_path: Path):
+    """Create the same running record and normalize its first read attempt."""
     repository = _repository(tmp_path)
     run = _running_run(repository)
 
@@ -89,6 +90,11 @@ def test_the_read_identity_survives_a_real_reload(tmp_path: Path) -> None:
         at=NOW,
     )
     stored = with_attempt_recorded(record, read)
+    return repository, run, record, read, stored
+
+
+def test_the_read_identity_survives_a_real_reload(tmp_path: Path) -> None:
+    repository, run, record, read, stored = _start_recorded_read(tmp_path)
     event = build_read_event(
         run_id=run.id,
         records=[stored],
@@ -117,19 +123,7 @@ def test_the_read_identity_survives_a_real_reload(tmp_path: Path) -> None:
 def test_a_failed_checkpoint_leaves_the_previous_state_and_replays_the_same_identity(
     tmp_path: Path,
 ) -> None:
-    repository = _repository(tmp_path)
-    run = _running_run(repository)
-
-    record = _record()
-    read = normalize_read_result(
-        _read(),
-        run_id=run.id,
-        url="https://example.com/a",
-        round_index=2,
-        record=record,
-        at=NOW,
-    )
-    stored = with_attempt_recorded(record, read)
+    repository, run, record, read, stored = _start_recorded_read(tmp_path)
 
     import src.repositories.web_lookup_repository as module
 

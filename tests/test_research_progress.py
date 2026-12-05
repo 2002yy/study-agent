@@ -95,6 +95,19 @@ def _checkpoint(repository, *, owner="worker-1", index=0, status=STATE_CHECKPOIN
     return state
 
 
+def _commit_observations(repository, *, index, evidence, urls):
+    """Commit one ordinary round and release only that round's fenced lease."""
+    claimed = repository.claim(RESEARCH, owner="worker-1")
+    repository.checkpoint(
+        RESEARCH,
+        _round(RESEARCH, index, evidence=evidence, urls=urls),
+        owner="worker-1",
+        fencing_token=claimed.fencing_token,
+        expected_state_version=claimed.state_version,
+    )
+    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+
+
 def evidence_of(index):
     return (f"fact-{index}",)
 
@@ -119,26 +132,10 @@ def test_progress_is_measured_against_every_earlier_round(repository):
     _checkpoint(repository, index=0)
 
     # Round 1 sees something new.
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-1",), urls=("https://source/1",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-1",), urls=("https://source/1",))
 
     # Round 2 goes back to round 0's finding. That is not new to the research.
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 2, evidence=("fact-0",), urls=("https://source/0",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=2, evidence=("fact-0",), urls=("https://source/0",))
 
     progress = repository.progress_since(RESEARCH)
 
@@ -155,15 +152,7 @@ def test_a_round_with_a_genuinely_new_finding_is_progress(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-1",), urls=("https://source/1",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-1",), urls=("https://source/1",))
 
     progress = repository.progress_since(RESEARCH)
 
@@ -186,15 +175,7 @@ def test_reading_the_same_page_again_is_not_progress(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-0",), urls=("https://source/0",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-0",), urls=("https://source/0",))
 
     progress = repository.progress_since(RESEARCH)
 
@@ -218,20 +199,11 @@ def test_a_reworded_fact_is_not_new_evidence(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(
-            RESEARCH,
-            1,
-            evidence=("Fact 0, but capitalised and with a period.",),
-            urls=("https://source/0",),
-        ),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
+    _commit_observations(
+        repository, index=1,
+        evidence=("Fact 0, but capitalised and with a period.",),
+        urls=("https://source/0",),
     )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
 
     progress = repository.progress_since(RESEARCH)
 
@@ -264,20 +236,11 @@ def test_a_new_source_with_no_new_finding_is_not_progress(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(
-            RESEARCH,
-            1,
-            evidence=(),  # nothing new was learned
-            urls=("https://source/1",),  # but a page not read before
-        ),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
+    _commit_observations(
+        repository, index=1,
+        evidence=(),  # nothing new was learned
+        urls=("https://source/1",),  # but a page not read before
     )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
 
     progress = repository.progress_since(RESEARCH)
 
@@ -293,15 +256,7 @@ def test_an_empty_round_is_not_progress(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=(), urls=()),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=(), urls=())
 
     progress = repository.progress_since(RESEARCH)
 
@@ -325,15 +280,7 @@ def test_progress_comes_from_the_persisted_record_not_from_a_claim(repository):
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-0",), urls=("https://source/0",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-0",), urls=("https://source/0",))
 
     progress = repository.progress_since(RESEARCH)
 
@@ -407,15 +354,7 @@ def test_a_fresh_page_with_a_finding_still_keeps_the_research_running(repository
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-1",), urls=("https://source/1",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-1",), urls=("https://source/1",))
 
     assert repository.stop_if_no_progress(RESEARCH) is None
     state = repository.load(RESEARCH)
@@ -433,15 +372,7 @@ def test_two_rounds_without_gain_stop_the_research_but_keep_the_findings(reposit
     _create(repository)
     _checkpoint(repository, index=0)
 
-    claimed = repository.claim(RESEARCH, owner="worker-1")
-    repository.checkpoint(
-        RESEARCH,
-        _round(RESEARCH, 1, evidence=("fact-0",), urls=("https://source/0",)),
-        owner="worker-1",
-        fencing_token=claimed.fencing_token,
-        expected_state_version=claimed.state_version,
-    )
-    repository.release(RESEARCH, owner="worker-1", fencing_token=claimed.fencing_token)
+    _commit_observations(repository, index=1, evidence=("fact-0",), urls=("https://source/0",))
 
     state = repository.stop_if_no_progress(RESEARCH)
 
