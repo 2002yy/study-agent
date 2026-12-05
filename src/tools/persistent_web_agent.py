@@ -687,21 +687,14 @@ class PersistentWebToolAgent(WebToolAgent):
         persistence_error = ""
         if self.research_service is not None:
             try:
+                create_kwargs: dict[str, Any] = {
+                    "owner_thread_id": owner_thread_id,
+                    "owner_turn_id": owner_turn_id,
+                    "run_kind": "chat_tool_loop",
+                }
                 if attachment_material:
-                    run = self.research_service.create(
-                        focused_query or user_input,
-                        owner_thread_id=owner_thread_id,
-                        owner_turn_id=owner_turn_id,
-                        run_kind="chat_tool_loop",
-                        attachment_material=attachment_material,
-                    )
-                else:
-                    run = self.research_service.create(
-                        focused_query or user_input,
-                        owner_thread_id=owner_thread_id,
-                        owner_turn_id=owner_turn_id,
-                        run_kind="chat_tool_loop",
-                    )
+                    create_kwargs["attachment_material"] = attachment_material
+                run = self.research_service.create(focused_query or user_input, **create_kwargs)
                 operation_id = self.research_service.begin_tool_trace(run.id)
             except Exception as exc:
                 persistence_error = (
@@ -760,25 +753,9 @@ class PersistentWebToolAgent(WebToolAgent):
                         )
                     ),
                 )
-                trace_error = persistence_error
-                if run is not None:
-                    preview = WebToolTrace(
-                        query=user_input, calls=tuple(calls), run_id=run.id
-                    )
-                    trace_error = self._record_trace(
-                        run.id,
-                        calls=calls,
-                        source_block=preview.context_block(),
-                        operation_id=operation_id,
-                    )
-                return WebToolTrace(
-                    query=user_input,
-                    calls=tuple(calls),
-                    answer_deadline=answer_deadline,
-                    error=("ResearchCancelled: Research cancelled by user"
-                           if calls[-1].get("result", {}).get("status") == "cancelled"
-                           else trace_error),
-                    run_id=(run.id if run else ""),
+                return self._finish_fallback_trace(
+                    user_input, calls, run, operation_id, persistence_error,
+                    answer_deadline=answer_deadline, recovery=True,
                 )
 
             total_budget = _web_tool_total_budget()
@@ -849,22 +826,8 @@ class PersistentWebToolAgent(WebToolAgent):
             finally:
                 if executor is not None:
                     executor.shutdown(wait=False, cancel_futures=True)
-            trace_error = persistence_error
-            if run is not None:
-                preview = WebToolTrace(
-                    query=user_input, calls=tuple(calls), run_id=run.id
-                )
-                trace_error = self._record_trace(
-                    run.id,
-                    calls=calls,
-                    source_block=preview.context_block(),
-                    operation_id=operation_id,
-                )
-            return WebToolTrace(
-                query=user_input,
-                calls=tuple(calls),
-                error=trace_error,
-                run_id=(run.id if run else ""),
+            return self._finish_fallback_trace(
+                user_input, calls, run, operation_id, persistence_error,
             )
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -890,6 +853,26 @@ class PersistentWebToolAgent(WebToolAgent):
                 if persistence_error:
                     error = f"{error}; {persistence_error}"
             return WebToolTrace(error=error, run_id=(run.id if run else ""))
+
+    def _finish_fallback_trace(
+        self, user_input: str, calls: list[dict[str, Any]], run: Any | None,
+        operation_id: str, persistence_error: str, *,
+        answer_deadline: float | None = None, recovery: bool = False,
+    ) -> WebToolTrace:
+        """Persist one completed fallback loop before reporting its result."""
+        trace_error = persistence_error
+        if run is not None:
+            preview = WebToolTrace(query=user_input, calls=tuple(calls), run_id=run.id)
+            trace_error = self._record_trace(
+                run.id, calls=calls, source_block=preview.context_block(),
+                operation_id=operation_id,
+            )
+        if recovery and calls[-1].get("result", {}).get("status") == "cancelled":
+            trace_error = "ResearchCancelled: Research cancelled by user"
+        return WebToolTrace(
+            query=user_input, calls=tuple(calls), error=trace_error,
+            answer_deadline=answer_deadline, run_id=(run.id if run else ""),
+        )
 
     def _autonomous_parallel_safe(
         self, name: str, arguments: dict[str, Any],
