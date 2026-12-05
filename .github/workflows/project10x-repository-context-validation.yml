@@ -1,0 +1,185 @@
+name: Project 10x repository context merge validation
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-repository-context-validation.yml
+permissions:
+  contents: read
+env:
+  BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
+  MAIN_SNAPSHOT: 52e044e9bacd7fa5d2bc6611345b9b868f08f323
+  CANDIDATE: 9db2c47d76a924ae02b3601ecc97ca90bdbfcec4
+  PYTHONPATH: .
+jobs:
+  closure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify retired references and retained historical contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$MAIN_SNAPSHOT" HEAD
+          git diff --check "$BASELINE" HEAD
+          git diff --stat "$MAIN_SNAPSHOT" HEAD
+          pattern='(^|[^[:alnum:]_])(research_shadow_seam|research_tool_agent|run_tool_agent|research_claims|research_claim_verifier|research_gap_planner|research_notebook|BSEARCH_(STANDARD|LOOKUP|DEEP)_SHADOW|research_brief_projection|synthesis_assembler|final_answer_auditor|ResearchBriefProjection|build_research_brief_projection|assemble_synthesis_draft|validate_synthesis_draft|audit_final_answer|src[.]web[.]research[.](runtime|scheduler|candidate_resolution|evidence_gain|lead_discovery|deep_runtime)|src/web/research/(runtime|scheduler|candidate_resolution|evidence_gain|lead_discovery|deep_runtime)[.]py|src[.]web[.]research[.](active_semantics|claim_planner|candidate_assessment|candidate_ranking|source_cluster|active_adapter|provider_search|read_retry|deeper_targeting|page_intent|discovery_observability|health_breaker|progressive_routing)|src/web/research/(active_semantics|claim_planner|candidate_assessment|candidate_ranking|source_cluster|active_adapter|provider_search|read_retry|deeper_targeting|page_intent|discovery_observability|health_breaker|progressive_routing)[.]py|PerRunBreaker|run_chain|ActiveResearchGateway|ResearchProviderSearch|read_with_bounded_retry|RuntimeClaimPlanner|RuntimeCandidateAssessor|RuntimeEvidenceExtractor|CandidateSemanticAssessment|ResearchRuntimeCursor|RuntimeReadOutcome|load_runtime_cursor|ReadWavePlan|ReadSchedulerPolicy|plan_read_wave|evaluate_evidence_gain|test_(health_breaker|progressive_routing|chain_executor|deeper_targeting|page_intent|discovery_observability|health_breaker|progressive_routing|research_active_adapter|research_provider_search|read_retry|claim_planner_execution_budget|research_candidate_assessment|research_candidate_ranking|research_source_cluster|candidate_resolution|scheduling|research_scheduler|research_candidate_pipeline|research_runtime_failure_contracts|evidence_gain|research_brief_projection|synthesis_assembler|final_answer_auditor|evidence_loop|goal_completion|research_notebook|window_qualification))([^[:alnum:]_]|$)'
+          rc=0
+          # CI classification deliberately tests removed path strings; that file is
+          # independently parsed and executed below, not exempted from import checks.
+          git grep -nE "$pattern" -- . ':!docs/**' ':!*.md' ':!*.jsonl' ':!tests/test_ci_scope.py' || rc=$?
+          test "$rc" -eq 1
+          python - <<'PY'
+          import ast,json,pathlib,subprocess
+          for raw in subprocess.check_output(["git","ls-files","-z"]).split(b"\0"):
+              if raw and raw.endswith(b".py"):
+                  p=pathlib.Path(raw.decode())
+                  ast.parse(p.read_text(encoding="utf-8-sig"),filename=str(p))
+          gates=json.loads(pathlib.Path("tests/stage_gates.json").read_text())
+          for group in ("impact_sets","stage_gates"):
+              for name,paths in gates[group].items():
+                  for p in paths:
+                      assert pathlib.Path(p).exists(), (group,name,p)
+          # The CI classifier must still handle deletion diffs for retired filenames.
+          # Ensure its references are strings, never imports of retired modules.
+          ci = ast.parse(pathlib.Path("tests/test_ci_scope.py").read_text())
+          retired = {"src.web.research."+name for name in (
+              "runtime", "scheduler", "candidate_resolution", "evidence_gain", "lead_discovery",
+              "deep_runtime", "active_semantics", "claim_planner", "candidate_assessment",
+              "active_adapter", "provider_search", "read_retry",
+              "deeper_targeting", "page_intent", "discovery_observability", "health_breaker", "progressive_routing",
+              "candidate_ranking", "source_cluster")}
+          for node in ast.walk(ci):
+              if isinstance(node, ast.Import):
+                  assert all(a.name not in retired for a in node.names)
+              if isinstance(node, ast.ImportFrom):
+                  assert node.module not in retired
+                  if node.module == "src.web.research":
+                      assert all("src.web.research."+a.name not in retired for a in node.names)
+          print("AST and stage-gate paths verified; runtime import check belongs to backend job")
+          PY
+      - name: Verify historical tools and next candidate references
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git grep -n 'claim_engine_runtime' -- tools/rq1c_qualification_guardrails.py
+          git grep -nE 'RESEARCH_LLM_PROPOSAL|crawl4ai_worker|crawl4ai_specialist|wigolo_http_executor|CandidateSemanticAssessment|RuntimeCandidateAssessor|RuntimeClaimPlanner' -- . ':!docs/**' ':!*.md' ':!*.jsonl' || test "$?" -eq 1
+
+      - name: Inventory standalone retrieval entrypoints and deployment settings
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Tracked non-document references (including Windows scripts, config, Docker, CI) ==="
+          git grep -nEi 'crawl4ai|wigolo|progressive_routing|health_breaker|retrieval_backends|chain_executor|browser_honesty|RESEARCH_READ_BREAKER|RESEARCH_READ_ESCALATION' -- . ':!docs/**' ':!*.md' ':!*.jsonl' ':!package-lock.json' ':!frontend/package-lock.json' || test "$?" -eq 1
+          echo "=== Tracked filenames, including standalone workers and startup scripts ==="
+          git ls-files | grep -Ei 'crawl4ai|wigolo|retrieval|browser|\.ps1$|\.bat$|\.cmd$|docker' || test "$?" -eq 1
+
+      - name: Preserve publication scenario assertions and inventory repeated setup blocks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ast, collections, pathlib, subprocess
+          path="tests/test_answer_publication_gate.py"
+          def assertions(source):
+              return {n.name:[ast.dump(a,include_attributes=False) for a in ast.walk(n) if isinstance(a,ast.Assert)] for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name.startswith("test_")}
+          before=assertions(subprocess.check_output(["git","show","0501cad119a6045cc6e67d2b31696be90bec51bd:"+path]).decode())
+          after=assertions(pathlib.Path(path).read_text())
+          assert before==after, "test identities or assertion syntax changed"
+          print("UNCHANGED_PUBLICATION_SCENARIOS",len(after),"ASSERTIONS",sum(map(len,after.values())))
+          for path in ("tests/test_research_tier_authorization.py","tests/test_research_authorization_safety.py"):
+              before=assertions(subprocess.check_output(["git","show","934a88b3c2ef7bd0208d5f8dd11de546a0659154:"+path]).decode())
+              after=assertions(pathlib.Path(path).read_text())
+              assert before==after, (path,"test identities or assertion syntax changed")
+              print("UNCHANGED_AUTHORIZATION_SCENARIOS",path,len(after),"ASSERTIONS",sum(map(len,after.values())))
+          for path in ("tests/test_research_progress.py","tests/test_tool_trace_partial.py","tests/test_read_identity_persistence.py","tests/test_firecrawl_reader.py","tests/test_reader_backends.py"):
+              before=assertions(subprocess.check_output(["git","show","8234e5e86af8307d7a0df35293a8f6b87d38863f:"+path]).decode())
+              after=assertions(pathlib.Path(path).read_text())
+              assert before==after, (path,"test identities or assertion syntax changed")
+              print("UNCHANGED_CHECKPOINT_SCENARIOS",path,len(after),"ASSERTIONS",sum(map(len,after.values())))
+          # Find repeated exact multi-statement test setups. This ranks candidates,
+          # not safe-to-delete code; semantic context is still reviewed manually.
+          groups=collections.defaultdict(list)
+          for file in sorted(pathlib.Path("tests").glob("test_*.py")):
+              tree=ast.parse(file.read_text(encoding="utf-8-sig"))
+              for node in ast.walk(tree):
+                  if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) or not node.name.startswith("test_"):
+                      continue
+                  for i in range(len(node.body)-2):
+                      seq=node.body[i:i+3]
+                      if any(isinstance(x,(ast.Assert,ast.Return,ast.Raise,ast.If,ast.Try,ast.With,ast.AsyncWith)) for x in seq):
+                          continue
+                      if seq[-1].end_lineno-seq[0].lineno+1<9:
+                          continue
+                      key=ast.dump(ast.Module(body=seq,type_ignores=[]),include_attributes=False)
+                      groups[key].append((str(file),node.name,seq[0].lineno,seq[-1].end_lineno))
+          candidates=[v for v in groups.values() if len(v)>1]
+          candidates.sort(key=lambda v:sum(b-a+1 for _,_,a,b in v)-max(b-a+1 for _,_,a,b in v),reverse=True)
+          for group in candidates[:35]:
+              print("SETUP_CANDIDATE",group[:12],"occurrences",len(group))
+          print("SETUP_CANDIDATE_GROUPS",len(candidates))
+          PY
+
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and retained production contracts
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          ruff check src tests tools
+          python -c 'from src.web.research.contracts import ResearchBrief; from src.web.research import ResearchBrief as FacadeBrief; assert ResearchBrief is FacadeBrief'
+          git diff --check "$MAIN_SNAPSHOT" HEAD
+          python -m pytest -q --tb=short tests/test_answer_claim_binder.py tests/test_answer_claim_crosslingual.py tests/test_answer_claim_partial_commit.py tests/test_chat_research_publication.py tests/test_answer_evidence.py tests/test_autonomous_attachments.py tests/test_autonomous_execution_contract.py tests/test_research_recovery.py tests/test_persistent_web_agent.py tests/test_research_completion.py tests/test_research_state_block.py tests/test_stage_gates_policy.py tests/test_historical_research_context.py tests/test_autonomous_research.py tests/test_research_process_recovery.py tests/test_research_failure_state_matrix.py tests/test_research_failure_contracts.py tests/test_ci_scope.py tests/test_research_structured_output_capabilities.py tests/test_rq1c_planner_remediation.py tests/test_search_fallback_contract.py tests/test_web_search_strategy.py tests/test_web_search_flow.py tests/test_read_deadline.py tests/test_read_size_policy.py tests/test_raw_content_read.py tests/test_platform_readers.py tests/test_wigolo_reader_policy.py tests/test_source_assessment.py tests/test_research_recovery.py tests/test_research_gateway_trace.py tests/test_wigolo_http_executor.py tests/test_crawl4ai_worker_protocol.py tests/test_browser_honesty.py tests/test_retrieval_backends.py tests/test_failure_taxonomy.py tests/test_tool_loop_working_context.py tests/test_web_search_ddg_first.py
+          mapfile -t learning_tests < <(git grep -l -E 'learning_source_evidence|learning_closure_truth|learning_truth_repository|learning_resume|learner_model' -- 'tests/test_*.py')
+          test "${#learning_tests[@]}" -gt 0
+          python -m pytest -q --tb=short "${learning_tests[@]}"
+          python -m pytest -q --tb=short tests/test_spend_boundary_controls.py tests/test_spend_admission_boundary.py tests/test_llm_spend_guard.py tests/test_spend_guard_experiment.py tests/test_spend_production_wiring.py tests/test_spend_settlement.py tests/test_settlement_assembly_recovery.py tests/test_admitted_chat.py tests/test_settlement_chain_offline.py tests/test_tool_loop_lifecycle.py tests/test_tool_loop_working_context.py
+          python -m pytest -q --tb=short tests/test_chat_turn_cancellation.py tests/test_chat_service.py tests/test_answer_publication_gate.py tests/test_external_data_policy.py tests/test_pr143_sync_cancel_fence.py tests/test_pr143_binder_cancel_fence.py tests/test_chat_lifecycle_e2e.py tests/test_research_authorization_safety.py tests/test_research_tier_authorization.py tests/test_tier_request_atomicity.py tests/test_research_scenarios.py
+          python -m pytest -q --tb=short tests/test_research_progress.py tests/test_tool_trace_partial.py tests/test_read_identity_persistence.py tests/test_firecrawl_reader.py tests/test_reader_backends.py
+          python -m pytest -q --tb=short tests/test_answer_publication_gate.py tests/test_chat_turn_cancellation.py tests/test_chat_service.py tests/test_external_data_policy.py tests/test_pr143_sync_cancel_fence.py tests/test_pr143_binder_cancel_fence.py tests/test_spend_production_wiring.py tests/test_admitted_chat.py
+          python -m pytest -q --tb=short tests/test_research_steering.py tests/test_steering_replies.py tests/test_steering_reply_merge.py tests/test_web_lookup_evidence.py tests/test_read_identity_persistence.py tests/test_tool_trace_partial.py tests/test_research_process_recovery.py tests/test_research_failure_state_matrix.py
+          python tools/run_stage_gate.py --stage p2-a-retrieval-stack
+      - name: Mypy baseline
+        shell: bash
+        run: |
+          outcome=success
+          timeout 120s mypy --explicit-package-bases src/ > mypy.log 2>&1 || outcome=failure
+          python tools/check_mypy_baseline.py --log mypy.log --baseline config/mypy_baseline.json --outcome "$outcome"
+      - name: Full backend regression
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest tests -q --tb=short --durations=20 2>&1 | tee pytest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-repository-context-backend
+          path: |
+            pytest.log
+            mypy.log
+          retention-days: 14
