@@ -10,7 +10,7 @@ from src.repositories.provider_cache_repository import (
     provider_cache_key,
     reusable_ttl_seconds,
 )
-from src.web.github_work_items import GitHubWorkItemService
+from src.web.github_paginated_work_items import PaginatedGitHubWorkItemService
 
 
 REPOSITORY = "openai/example"
@@ -144,12 +144,12 @@ def test_checks_cache_reuses_immutable_evidence_after_service_restart(tmp_path):
         "commit_sha": COMMIT_SHA,
         "provider_request_budget": {"max_requests": 12},
     }
-    first = GitHubWorkItemService(
+    first = PaginatedGitHubWorkItemService(
         cache_repository=ProviderCacheRepository(database)
     )
     first._cache_put(raw_key, payload)
 
-    restarted = GitHubWorkItemService(
+    restarted = PaginatedGitHubWorkItemService(
         cache_repository=ProviderCacheRepository(database)
     )
     restored = restarted._cache_get(raw_key)
@@ -163,7 +163,7 @@ def test_checks_cache_reuses_immutable_evidence_after_service_restart(tmp_path):
 def test_moving_work_item_key_remains_memory_only(tmp_path):
     database = RuntimeDatabase(tmp_path / "runtime.db")
     raw_key = f"pr-v2:{REPOSITORY}:42:20:10000:20:20:1:12:3"
-    first = GitHubWorkItemService(
+    first = PaginatedGitHubWorkItemService(
         cache_repository=ProviderCacheRepository(database)
     )
     first._cache_put(
@@ -176,7 +176,7 @@ def test_moving_work_item_key_remains_memory_only(tmp_path):
         },
     )
 
-    restarted = GitHubWorkItemService(
+    restarted = PaginatedGitHubWorkItemService(
         cache_repository=ProviderCacheRepository(database)
     )
 
