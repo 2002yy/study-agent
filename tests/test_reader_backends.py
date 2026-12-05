@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.support.article_readers import patch_empty_local_article
+
 from src.news.readers.jina_reader import build_jina_reader_url
 from src.news.readers.local_reader import read_html_locally
 
@@ -40,18 +42,7 @@ def test_article_fetcher_does_not_call_jina_by_default(monkeypatch):
     calls: list[str] = []
 
     monkeypatch.delenv("NEWS_ENABLE_JINA_READER", raising=False)
-    monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda url: True)
-    monkeypatch.setattr(
-        article_fetcher,
-        "_fetch_html_payload",
-        lambda url, timeout, max_bytes: ("<html><body>too short</body></html>", url, "text/html", ""),
-    )
-    monkeypatch.setattr(
-        article_fetcher,
-        "read_html_locally",
-        lambda html, url, max_chars: ReaderResult(),
-    )
+    patch_empty_local_article(monkeypatch)
     monkeypatch.setattr(
         article_fetcher,
         "read_with_jina_reader",
@@ -72,18 +63,7 @@ def test_article_fetcher_calls_jina_when_enabled(monkeypatch):
     calls: list[str] = []
 
     monkeypatch.setenv("NEWS_ENABLE_JINA_READER", "true")
-    monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda url: True)
-    monkeypatch.setattr(
-        article_fetcher,
-        "_fetch_html_payload",
-        lambda url, timeout, max_bytes: ("<html><body>too short</body></html>", url, "text/html", ""),
-    )
-    monkeypatch.setattr(
-        article_fetcher,
-        "read_html_locally",
-        lambda html, url, max_chars: ReaderResult(),
-    )
+    patch_empty_local_article(monkeypatch)
     monkeypatch.setattr(
         article_fetcher,
         "read_with_jina_reader",
