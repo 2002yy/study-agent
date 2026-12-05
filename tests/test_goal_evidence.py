@@ -1,5 +1,4 @@
-"""The candidate rule can NEVER grant support; only the claim verifier can (see
-tests/test_evidence_loop.py). These tests pin the narrowed contract."""
+"""Candidate classification never grants semantic evidence authority."""
 from __future__ import annotations
 
 from src.web.link_discovery import classify_goal_candidate

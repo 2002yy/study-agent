@@ -130,3 +130,21 @@ def test_video_or_audio_reads_are_not_judged_as_short_pages() -> None:
         kind="video",
     )
     assert research_completion_gap([reading], "The video says X.", "stop") is None
+
+def test_an_ok_read_with_an_empty_body_is_not_usable_evidence():
+    reading = _read("https://a.example", content="")
+    message = research_completion_gap([reading], "The answer is X.", "stop")
+    assert message is not None
+    assert "no usable body" in message
+
+
+def test_unusable_reads_with_unread_candidates_point_elsewhere():
+    evidence = [
+        _search("q", ["https://other.example/page"]),
+        _read("https://a.example", content="Just a moment... checking your browser"),
+    ]
+    message = research_completion_gap(evidence, "The answer is X.", "stop")
+    assert message is not None
+    assert "no usable body" in message
+    assert "anti_bot_or_error" in message
+    assert "https://other.example/page" in message

@@ -6,18 +6,31 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-01 研究状态与完成判定统一到读取语义（P1）
+
+- `build_research_state` 与 `research_completion_gap` 不再用 `ok is True` 判断“读到可用正文”，
+  统一改用 `classify_read_outcome`：失败、空正文、JS/反爬壳页、显式不合格才算不可用。
+- 模型状态块新增 `read_unusable: <domain> (<reason>)`；短正文仍列在 `read_ok` 并标 `(short)`；
+  已尝试但失败的 URL 不再重复出现在 `seen_unread`。
+- 完成判定：空正文/壳页要求继续（`extraction failure`），短正文仍可正常结束；
+  有未读候选时提示改读候选。原先按 `ok` 收集后判断 blocked shapes 的死分支已删除。
+- 测试：`test_research_state_block.py`、`test_research_completion.py` 新增 6 项；
+  定向 **155 passed**（23 + 132）；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P1`、`loop=static`、`owner=research/state+completion`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=model_side_read_semantics_unified`.
+
 ### 2026-12-01 研究观测：导出结构审计工具（只读、与运行时同口径）
 
-- 新增 	ools/audit_research_run.py：读一份 run export，汇总搜索/site_key、读取
-  失败/不可用/可用/短正文、来源状态、警告分类、用量与未完成任务；--json 输出结构化结果。
+- 新增 `tools/audit_research_run.py`：读一份 run export，汇总搜索/site_key、读取
+  失败/不可用/可用/短正文、来源状态、警告分类、用量与未完成任务；`--json` 输出结构化结果。
   不联网、不调模型、不读写账本，也不是门禁。
-- 判定直接调用共享的 classify_read_outcome：ttempts = failed + unusable + usable；
-  short 是 usable 子集，empty 是 unusable 子集；ody_chars 是返回正文总量。
+- 判定直接调用共享的 `classify_read_outcome`：`attempts = failed + unusable + usable`；
+  `short` 是 `usable` 子集，`empty` 是 `unusable` 子集；`body_chars` 是返回正文总量。
 - 用真实旧导出与真实自主引擎导出各验证一次：旧导出 22 次读取中 6 条短正文；
-  自主导出 web_lookup_014cb7... 为 2 次可用短读取、0 失败。审计工具能消费两种结构。
-- 测试 	ests/test_audit_research_run.py **5 passed**。
-- priority=P1、loop=static、owner=research/observation、dynamic_evidence=none、
-  udget_authorization=unchanged、decision=research_run_audit_tool_shared_semantics.
+  自主导出 `web_lookup_014cb7...` 为 2 次可用短读取、0 失败。审计工具能消费两种结构。
+- 测试 `tests/test_audit_research_run.py` **5 passed**。
+- `priority=P1`、`loop=static`、`owner=research/observation`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=research_run_audit_tool_shared_semantics`.
 
 ### 2026-12-01 读取语义修订（P0）：短正文不再因长度失去证据资格
 
