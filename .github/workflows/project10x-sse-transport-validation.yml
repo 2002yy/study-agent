@@ -1,0 +1,101 @@
+name: Project 10x shared SSE transport and structural inventory
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-sse-transport-validation.yml
+permissions:
+  contents: read
+env:
+  CANDIDATE: d992861de837a3ec645851fddcf52984b4be37ef
+  BASE_SNAPSHOT: 77213d9f16129710271ea65b4730da79f1876882
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Verify exact slice
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --check "$BASE_SNAPSHOT" HEAD
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Full frontend unit tests and production build
+        working-directory: frontend
+        run: |
+          npm test
+          npm run build
+  architecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rank live code concentration and exact multi-statement structural clones
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ast, collections, json, pathlib, subprocess
+          files=subprocess.check_output(["git","ls-files","-z"]).decode().split("\0")
+          selected=[pathlib.Path(p) for p in files if p and (p.startswith("src/") and p.endswith(".py") or p.startswith("frontend/src/") and p.endswith((".ts",".tsx")))]
+          totals=collections.Counter()
+          funcs=[]
+          groups=collections.defaultdict(list)
+          for file in selected:
+              source=file.read_text(encoding="utf-8-sig")
+              parts=file.parts
+              bucket="/".join(parts[:2] if parts[0]=="src" else parts[:4])
+              totals[bucket]+=len(source.splitlines())
+              if file.suffix!=".py": continue
+              tree=ast.parse(source)
+              for node in ast.walk(tree):
+                  if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)): continue
+                  funcs.append((str(file),node.name,node.lineno,node.end_lineno,node.end_lineno-node.lineno+1))
+                  # Exact contiguous statements; exclude trivial lines and docstrings.
+                  for i in range(len(node.body)-2):
+                      block=node.body[i:i+3]
+                      if any(isinstance(x,(ast.Return,ast.Raise,ast.Pass)) for x in block): continue
+                      if isinstance(block[0],ast.Expr) and isinstance(block[0].value,ast.Constant): continue
+                      if block[-1].end_lineno-block[0].lineno+1<12: continue
+                      key=ast.dump(ast.Module(body=block,type_ignores=[]),include_attributes=False)
+                      groups[key].append((str(file),node.name,block[0].lineno,block[-1].end_lineno))
+          clones=[]
+          for locations in groups.values():
+              if len(locations)<2: continue
+              nonoverlap=[]
+              for row in sorted(locations,key=lambda x:(x[0],x[2],x[3])):
+                  if nonoverlap and row[0]==nonoverlap[-1][0] and row[2]<=nonoverlap[-1][3]: continue
+                  nonoverlap.append(row)
+              if len(nonoverlap)<2: continue
+              lengths=[row[3]-row[2]+1 for row in nonoverlap]
+              clones.append({"candidate_repeated_lines":sum(lengths)-max(lengths),"locations":nonoverlap})
+          clones.sort(key=lambda x:x["candidate_repeated_lines"],reverse=True)
+          funcs.sort(key=lambda x:x[-1],reverse=True)
+          report={"scope":"tracked src Python + frontend src TS/TSX, physical lines; test-in-frontend included", "module_lines":totals, "largest_functions":funcs[:60],"exact_clone_candidates":clones[:100]}
+          pathlib.Path("architecture-inventory.json").write_text(json.dumps(report,indent=2))
+          print("MODULE_CONCENTRATION",totals.most_common(20))
+          print("LARGEST_FUNCTIONS",funcs[:20])
+          for row in clones[:20]: print("PRODUCTION_CLONE",json.dumps(row))
+          print("CLONE_GROUPS",len(clones),"not additive: overlapping groups, not deletable-code estimates")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: architecture-inventory
+          path: architecture-inventory.json
+          retention-days: 14
