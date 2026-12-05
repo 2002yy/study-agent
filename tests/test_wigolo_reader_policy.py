@@ -155,53 +155,6 @@ def test_browser_tier_requires_its_own_flag(monkeypatch: pytest.MonkeyPatch) -> 
     assert browser_tier_allowed() is True
 
 
-class _UnexpectedWigoloBackend:
-    """A native adapter read must never call the second chain backend."""
-
-    def __init__(self) -> None:
-        self.calls: list[ReadRequest] = []
-
-    def fetch(self, request: ReadRequest) -> None:
-        self.calls.append(request)
-        raise AssertionError("native adapter bypassed the explicit reader chain")
-
-
-def test_adapter_never_escalates_even_when_the_mode_allows_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """§105 A2d-4: the reader chain owns escalation, the adapter never does.
-
-    Before the cutover this asserted the adapter *did* escalate. It is inverted
-    here because the hidden path is retired: even with ``ESCALATION_ENV=http``
-    the adapter is a plain native delegation.
-    """
-
-    from src.web.research.active_adapter import ActiveResearchGateway
-
-    class _Inner:
-        def __init__(self, payload: Mapping[str, Any]) -> None:
-            self.payload = payload
-            self.calls = 0
-
-        def read(self, url: str, *, max_chars: int = 6000):
-            self.calls += 1
-            return dict(self.payload)
-
-    monkeypatch.setenv(ESCALATION_ENV, "http")
-    backend = _UnexpectedWigoloBackend()
-
-    inner = _Inner(_reader_ok("z" * 120))
-    gateway = ActiveResearchGateway(
-        read_gateway=inner, escalation_backend=backend
-    )
-    result = gateway.read("https://x.example/", max_chars=20000)
-    assert inner.calls == 1
-    # the backend is never executed and no escalation signal is written
-    assert backend.calls == []
-    assert len(result["content"]) == 120
-    assert "escalation" not in result
-
-
 def test_backend_enforces_the_binding_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """§71B2: a slow call must not punch through the caller's envelope."""
 

@@ -135,7 +135,7 @@
       "tests/test_web_search_ddg_first.py",
       "tests/test_web_query_normalizer.py",
       "tests/test_research_gateway_trace.py",
-      "tests/test_research_provider_search.py",
+      "tests/test_search_fallback_contract.py",
       "tests/test_web_tool_agent.py",
       "tests/test_source_assessment.py",
       "tests/test_searxng_source.py",
@@ -190,7 +190,9 @@
       "tests/test_stage_gates_policy.py"
     ],
     "discovery_platform_contracts_v1": [
-      "tests/test_research_provider_search.py",
+      "tests/test_search_fallback_contract.py",
+      "tests/test_web_search_strategy.py",
+      "tests/test_web_search_flow.py",
       "tests/test_source_assessment.py",
       "tests/test_web_tool_agent.py"
     ],
@@ -231,7 +233,8 @@
       "tests/test_chain_executor.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_read_retry.py"
+      "tests/test_read_deadline.py",
+      "tests/test_autonomous_research.py"
     ],
     "a3_browser": [
       "tests/test_browser_honesty.py",
@@ -258,7 +261,9 @@
       "tests/test_release_benchmark_plan.py"
     ],
     "runtime_read_loop": [
-      "tests/test_research_active_adapter.py",
+      "tests/test_read_deadline.py",
+      "tests/test_research_gateway_trace.py",
+      "tests/test_persistent_web_agent.py",
       "tests/test_reader_backends.py"
     ],
     "retention_review_read": [
@@ -868,10 +873,10 @@
       "tests/test_chain_executor.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_read_retry.py",
+      "tests/test_read_deadline.py",
       "tests/test_browser_honesty.py",
       "tests/test_crawl4ai_worker_protocol.py",
-      "tests/test_research_active_adapter.py",
+      "tests/test_research_gateway_trace.py",
       "tests/test_reader_backends.py"
     ],
     "retention-review-turns": [
