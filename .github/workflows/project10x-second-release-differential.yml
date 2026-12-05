@@ -1,0 +1,181 @@
+name: Project 10x R11-R20 durable trace differential
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-second-release-differential.yml
+permissions:
+  contents: read
+env:
+  MAIN_SNAPSHOT: 8601cdf80586e7d2f61f956dbd4dc5c9e9b96498
+  CANDIDATE: 107c6ff6fef70dce3e9fecaf2fab4db578f2a6f1
+  PYTHONPATH: .
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exact snapshots and migration diff
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$MAIN_SNAPSHOT" HEAD
+          git diff --exit-code "$MAIN_SNAPSHOT" HEAD -- src/infrastructure/sqlite
+          git worktree add --detach "$RUNNER_TEMP/main-snapshot" "$MAIN_SNAPSHOT"
+          mkdir -p "$RUNNER_TEMP/trace-differential"
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: Replay provider input and actual durable state, then open baseline-created database on candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/trace-differential"
+          cat > "$RUNNER_TEMP/trace_replay.py" <<'PY'
+          import dataclasses
+          import datetime
+          import itertools
+          import json
+          import os
+          import pathlib
+          import socket
+          import sqlite3
+          import sys
+          import uuid
+
+          from src.domain import runtime_entities as domain
+          from src.application.web_lookup_service import WebLookupService
+          from src.infrastructure.sqlite.database import RuntimeDatabase
+          from src.repositories.web_lookup_repository import WebLookupRepository
+          from src.tools.web_agent import WebToolTrace
+          from src.web.research_recovery import recover_public_research
+          from tests.test_research_recovery import Gateway, item
+
+          # Freeze only known nondeterminism. Do not discard IDs, timestamps,
+          # errors, content, source decisions or persistence fields from comparison.
+          class FrozenDatetime(datetime.datetime):
+              @classmethod
+              def now(cls, tz=None):
+                  fixed=cls(2026,11,1,12,0,0,tzinfo=datetime.timezone.utc)
+                  return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+          domain.datetime=FrozenDatetime
+          # The recovery module owns read-start/read-completion wall clock calls.
+          import src.web.research_recovery as recovery_module
+          recovery_module.datetime=FrozenDatetime
+          ids=itertools.count(1)
+          domain.uuid4=lambda:uuid.UUID(int=next(ids))
+
+          def forbidden(*args, **kwargs):
+              raise AssertionError("unexpected external network access")
+          socket.create_connection=forbidden
+          socket.socket.connect=forbidden
+          socket.socket.connect_ex=forbidden
+
+          mode, directory=sys.argv[1:]
+          root=pathlib.Path(directory)
+          now=domain.utc_now()
+          historical_path=root/"historical.db"
+          def dump(name, payload):
+              (root/name).write_text(json.dumps(payload,ensure_ascii=False,sort_keys=True,indent=2)+"\n",encoding="utf-8")
+          def historical_rows(repo):
+              rows=[]
+              for version in (1,2):
+                  run=repo.get(f"historical-v{version}")
+                  assert run is not None
+                  rows.append(dataclasses.asdict(run))
+              return rows
+          if mode=="old":
+              repo=WebLookupRepository(RuntimeDatabase(historical_path))
+              for version in (1,2):
+                  repo.create(domain.WebLookupRun(
+                      id=f"historical-v{version}", query="historical record",
+                      status="completed", stage="completed",
+                      research_context={
+                          "run_kind":"chat_tool_loop",
+                          "claim_engine_runtime":{"schema_version":f"research-runtime-v{version}",
+                              "failures":[{"code":"HistoricalProviderFailure","phase":"reading"}],
+                              "future_field":{"original":["do not rewrite"]}},
+                          "claim_engine_metrics":{"search_discovery":{"schema_version":"rq1c-search-discovery-v1","queries":[]}},
+                          "deep":{"execution":{"schema_version":"deep-execution-v1"},
+                              "seed":{"schema_version":"deep-seed-v1"},
+                              "notes":[{"text":"historical note"}]},
+                      },
+                      created_at=now, updated_at=now, completed_at=now,
+                  ))
+              dump("historical-old.json",historical_rows(repo))
+              # Make a proper SQLite backup, including committed WAL contents.
+              with sqlite3.connect(historical_path) as source, sqlite3.connect(root/"historical-copy.db") as dest:
+                  source.backup(dest)
+          else:
+              repo=WebLookupRepository(RuntimeDatabase(root/"historical-copy.db"))
+              dump("historical-new.json",historical_rows(repo))
+
+          scenarios=[
+              ("alternate_after_timeout", [[item("timeout"),item("release")]],
+               {"timeout":TimeoutError("page_timeout"),"release":"Claude Opus 5.5 release details."}),
+              ("unrelated_then_retarget",[[item("wrong")],[item("release")]],
+               {"wrong":"unrelated body","release":"Claude Opus 5.5 release details."}),
+          ]
+          effects=[]
+          for label, searches, bodies in scenarios:
+              gateway=Gateway(searches,bodies)
+              calls=recover_public_research(gateway,"opus5.5",monotonic=lambda:1000.0)
+              trace=WebToolTrace(calls=tuple(calls),query="opus5.5")
+              assert trace.used, (label,calls)
+              service=WebLookupService(WebLookupRepository(RuntimeDatabase(root/f"{mode}-{label}.db")),gateway)
+              run=service.create("opus5.5",run_kind="autonomous_research",research_mode="standard",
+                                 owner_thread_id="thread-fixed",owner_turn_id="turn-fixed")
+              operation=service.begin_tool_trace(run.id)
+              partial=service.record_tool_trace(run.id,calls=calls,source_block=trace.context_block(),
+                  operation_id=operation,final=False,stop_reason="sources_partially_read")
+              assert partial.status=="running"
+              terminal=service.record_tool_trace(run.id,calls=calls,source_block=trace.context_block(),
+                  operation_id=operation,final=True,stop_reason="read_backed_tool_evidence_found")
+              restored=WebLookupRepository(RuntimeDatabase(root/f"{mode}-{label}.db")).get(run.id)
+              assert restored is not None and restored==terminal
+              effects.append({
+                  "scenario":label,"gateway_queries":gateway.queries,"gateway_reads":gateway.reads,
+                  "raw_calls":calls,"trace":trace.to_dict(),"answer_context":trace.context_block(),
+                  "partial":dataclasses.asdict(partial),"terminal":dataclasses.asdict(restored),
+              })
+          dump(f"trace-{mode}.json",effects)
+          PY
+          (cd "$RUNNER_TEMP/main-snapshot" && PYTHONPATH=. python "$RUNNER_TEMP/trace_replay.py" old "$out")
+          PYTHONPATH=. python "$RUNNER_TEMP/trace_replay.py" new "$out"
+          diff -u "$out/historical-old.json" "$out/historical-new.json"
+          diff -u "$out/trace-old.json" "$out/trace-new.json"
+          echo 'DURABLE_TRACE_DIFFERENTIAL_PASS: 2 recovery trajectories, full stored checkpoints, baseline-created historical database'
+      - name: Compare identical retained streaming, steering, learning and transaction scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/trace-differential"
+          tests=(tests/test_research_answer_streaming.py tests/test_research_steering.py tests/test_steering_replies.py tests/test_steering_reply_merge.py tests/test_chat_service.py tests/test_external_data_policy.py tests/test_chat_turn_cancellation.py tests/test_pr143_binder_cancel_fence.py tests/test_pr143_sync_cancel_fence.py)
+          mapfile -t learning < <(git grep -l -E 'learning_truth_repository|LearningTruthRepository|learning_closure_truth|commit_semantic_closure|commit_review_attempt|create_goal_for_thread|bind_goal_context' -- 'tests/test_*.py')
+          test "${#learning[@]}" -gt 0
+          tests+=("${learning[@]}")
+          (cd "$RUNNER_TEMP/main-snapshot" && PYTHONPATH=. python -m pytest -q --tb=short --junitxml="$out/main.xml" "${tests[@]}") | tee "$out/main.log"
+          python -m pytest -q --tb=short --junitxml="$out/candidate.xml" "${tests[@]}" | tee "$out/candidate.log"
+          python - <<'PY'
+          import collections, os, pathlib, xml.etree.ElementTree as ET
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"trace-differential"
+          def cases(path):
+              return collections.Counter((tc.attrib.get("classname"),tc.attrib["name"],next((tag for tag in ("failure","error","skipped") if tc.find(tag) is not None),"passed")) for tc in ET.parse(path).getroot().iter("testcase"))
+          old,new=cases(root/"main.xml"),cases(root/"candidate.xml")
+          assert old==new, (old-new,new-old)
+          assert old and all(key[-1]=="passed" for key in old),old
+          print("SECOND_RELEASE_PAIRED_IDENTICAL_OUTCOMES",sum(old.values()))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-second-release-traces
+          path: ${{ runner.temp }}/trace-differential/
+          retention-days: 14
