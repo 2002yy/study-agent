@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from typing import Any, Mapping
+from typing import Any
 
 import pytest
 
