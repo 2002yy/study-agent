@@ -360,45 +360,9 @@ def append_documents_to_index_with_stages(
         max_chars=max_chars,
         overlap_chars=overlap_chars,
     )
-    target = Path(index_path)
-    if target.is_file():
-        existing = load_rag_index(target)
-    else:
-        existing = RagIndex(version=new_index.version, documents=(), chunks=())
-
-    merged = _merge_document_revisions(
-        existing,
-        new_index,
-        version=target_version or (
-            existing.version + 1 if target.is_file() else 1
-        ),
-    )
-    vector_stage = _vector_stage(merged)
-    if vector_stage["status"] not in {"completed", "blocked_by_policy"}:
-        return RagIndexWriteResult(
-            index=merged,
-            stages=[
-                _staged_local_stage(merged, target),
-                vector_stage,
-                _activation_stage(
-                    merged,
-                    target,
-                    status="skipped",
-                    detail="required vector stage failed",
-                ),
-            ],
-            activated=False,
-            active_version=existing.version if target.is_file() else 0,
-        )
-    _transactional_save_index(merged, target)
-    return RagIndexWriteResult(
-        index=merged,
-        stages=[
-            _completed_local_stage(merged, target),
-            vector_stage,
-            _activation_stage(merged, target, status="completed"),
-        ],
-        active_version=merged.version,
+    return _merge_index_with_stages(
+        new_index, Path(index_path), empty_version=new_index.version,
+        target_version=target_version,
     )
 
 
@@ -418,16 +382,28 @@ def attach_document_to_index_with_stages(
     incoming = RagIndex(
         version=1, documents=(document,), chunks=tuple(chunks)
     )
-    target = Path(index_path)
+    return _merge_index_with_stages(incoming, Path(index_path), empty_version=0)
+
+
+def _merge_index_with_stages(
+    incoming: RagIndex,
+    target: Path,
+    *,
+    empty_version: int,
+    target_version: int | None = None,
+) -> RagIndexWriteResult:
+    """Merge parsed documents, then activate only after the required vector stage."""
     if target.is_file():
         existing = load_rag_index(target)
     else:
-        existing = RagIndex(version=0, documents=(), chunks=())
+        existing = RagIndex(version=empty_version, documents=(), chunks=())
 
     merged = _merge_document_revisions(
         existing,
         incoming,
-        version=existing.version + 1 if target.is_file() else 1,
+        version=target_version or (
+            existing.version + 1 if target.is_file() else 1
+        ),
     )
     vector_stage = _vector_stage(merged)
     if vector_stage["status"] not in {"completed", "blocked_by_policy"}:
