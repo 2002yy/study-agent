@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.support.web_search import patch_providers as _patch_providers
 from src.web import tool_gateway
 from src.web.tool_gateway import GeneralWebGateway
 
@@ -22,15 +23,6 @@ def _row(title: str, url: str, snippet: str = "") -> dict[str, str]:
 @pytest.fixture(autouse=True)
 def _no_searxng(monkeypatch):
     monkeypatch.setattr(tool_gateway, "searxng_enabled", lambda: False)
-
-
-def _patch_providers(monkeypatch, bing, ddg):
-    monkeypatch.setattr(
-        GeneralWebGateway, "_search_bing_rss", staticmethod(lambda *a, **k: bing())
-    )
-    monkeypatch.setattr(
-        GeneralWebGateway, "_search_duckduckgo", staticmethod(lambda *a, **k: ddg())
-    )
 
 
 def test_the_default_strategy_is_research():

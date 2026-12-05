@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Callable, Protocol
 
+from src.domain.learning_truth import latest_revision_per_claim as _latest_revision_per_claim
 from src.domain.learner_model import (
     ConfirmedLearnerPreference,
     LearnerClaimState,
@@ -187,20 +188,6 @@ def parse_confirmed_profile(text: str) -> tuple[ConfirmedLearnerPreference, ...]
             seen.add(key)
             items.append(ConfirmedLearnerPreference(category, value))
     return tuple(items)
-
-
-def _latest_revision_per_claim(
-    revisions: list[ClaimRevisionBundle],
-) -> list[ClaimRevisionBundle]:
-    latest: dict[str, ClaimRevisionBundle] = {}
-    order: list[str] = []
-    for bundle in revisions:
-        claim_id = bundle.revision.claim_id
-        if claim_id in latest:
-            order.remove(claim_id)
-        order.append(claim_id)
-        latest[claim_id] = bundle
-    return [latest[claim_id] for claim_id in order]
 
 
 def _evaluation_summary(

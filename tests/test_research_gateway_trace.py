@@ -17,6 +17,7 @@ import threading
 
 import pytest
 
+from tests.support.web_search import patch_providers as _patch_providers
 from src.web import tool_gateway
 from src.web.research_gateway import ResearchSearchUnavailable, ResearchWebGateway
 from src.web.tool_gateway import GeneralWebGateway
@@ -33,15 +34,6 @@ def _no_searxng(monkeypatch):
     # tests are about the trace, so keep the browser out of the provider list.
     monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: False)
     monkeypatch.delenv("WEB_DEEPSEEK_SEARCH_ENABLED", raising=False)
-
-
-def _patch_providers(monkeypatch, bing, ddg):
-    monkeypatch.setattr(
-        GeneralWebGateway, "_search_bing_rss", staticmethod(lambda *a, **k: bing())
-    )
-    monkeypatch.setattr(
-        GeneralWebGateway, "_search_duckduckgo", staticmethod(lambda *a, **k: ddg())
-    )
 
 
 def _patch_providers_by_query(monkeypatch, bing, ddg):
@@ -213,5 +205,3 @@ def test_a_failed_search_carries_the_trace_of_what_it_attempted(monkeypatch):
         "duckduckgo_html",
     ]
     assert caught.value.search_trace["ranked_urls"] == []
-
-

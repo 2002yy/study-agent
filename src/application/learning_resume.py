@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from src.domain.learning_truth import latest_revision_per_claim as _latest_revision_per_claim
 from src.application.learning_authority_projection import (
     SOURCE_DURABLE_CLAIM_STATE,
     SOURCE_DURABLE_UNDERSTANDING,
@@ -316,20 +317,6 @@ def _freshness_detail(payload: Any, *, drift: bool) -> dict[str, Any]:
         "error",
     )
     return {key: payload.get(key) for key in keys if key in payload}
-
-
-def _latest_revision_per_claim(
-    revisions: list[ClaimRevisionBundle],
-) -> list[ClaimRevisionBundle]:
-    latest: dict[str, ClaimRevisionBundle] = {}
-    order: list[str] = []
-    for bundle in revisions:
-        claim_id = bundle.revision.claim_id
-        if claim_id in latest:
-            order.remove(claim_id)
-        order.append(claim_id)
-        latest[claim_id] = bundle
-    return [latest[claim_id] for claim_id in order]
 
 
 def _select_next_steps(

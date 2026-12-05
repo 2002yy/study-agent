@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Sequence
 
+from src.domain.learning_truth import source_identity as _source_identity
 from src.domain.learning_truth import (
     ClaimRevision,
     ClaimRevisionBundle,
@@ -1124,21 +1125,6 @@ class LearningTruthRepository:
         if row is None:
             raise ValueError(f"Claim revision not found: {revision_id}")
         return row
-
-
-def _source_identity(source: SourceEvidence) -> tuple[object, ...]:
-    return (
-        source.repository,
-        source.commit_sha,
-        source.tree_sha,
-        source.path,
-        source.file_sha,
-        source.symbol,
-        source.symbol_kind,
-        source.start_line,
-        source.end_line,
-        source.evidence_kind,
-    )
 
 
 def _validate_source_evidence(source: SourceEvidence) -> None:
