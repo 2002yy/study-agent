@@ -214,14 +214,18 @@
       "tests/test_health_breaker.py"
     ],
     "a2a_lifecycle": [
-      "tests/test_candidate_resolution.py"
+      "tests/test_autonomous_research.py",
+      "tests/test_persistent_web_agent.py",
+      "tests/test_research_process_recovery.py",
+      "tests/test_historical_research_context.py"
     ],
     "a2b_routing": [
       "tests/test_progressive_routing.py"
     ],
     "a2c_scheduling": [
-      "tests/test_scheduling.py",
-      "tests/test_research_scheduler.py"
+      "tests/test_autonomous_research.py",
+      "tests/test_autonomous_execution_contract.py",
+      "tests/test_research_recovery.py"
     ],
     "a2d_chain": [
       "tests/test_chain_executor.py",
@@ -420,7 +424,10 @@
     ],
     "identity_evidence_binding": [
       "tests/test_identity_evidence_binding.py",
-      "tests/test_candidate_resolution.py",
+      "tests/test_autonomous_research.py",
+      "tests/test_persistent_web_agent.py",
+      "tests/test_research_process_recovery.py",
+      "tests/test_historical_research_context.py",
       "tests/test_web_query_normalizer.py",
       "tests/test_python_release_binding.py",
       "tests/test_official_source_quality.py",
@@ -434,7 +441,10 @@
       "tests/test_official_transport.py",
       "tests/test_opus_version_binding.py",
       "tests/test_identity_evidence_binding.py",
-      "tests/test_candidate_resolution.py",
+      "tests/test_autonomous_research.py",
+      "tests/test_persistent_web_agent.py",
+      "tests/test_research_process_recovery.py",
+      "tests/test_historical_research_context.py",
       "tests/test_web_query_normalizer.py",
       "tests/test_python_release_binding.py",
       "tests/test_official_source_quality.py",
@@ -448,7 +458,6 @@
       "tests/test_release_link_ranking.py",
       "tests/test_chat_service.py",
       "tests/test_chat_stream_cancellation.py",
-      "tests/test_persistent_web_agent.py",
       "tests/test_answer_claim_turn_lifecycle.py",
       "tests/test_answer_claim_partial_commit.py"
     ],
@@ -458,7 +467,10 @@
       "tests/test_official_transport.py",
       "tests/test_opus_version_binding.py",
       "tests/test_identity_evidence_binding.py",
-      "tests/test_candidate_resolution.py",
+      "tests/test_autonomous_research.py",
+      "tests/test_persistent_web_agent.py",
+      "tests/test_research_process_recovery.py",
+      "tests/test_historical_research_context.py",
       "tests/test_web_query_normalizer.py",
       "tests/test_python_release_binding.py",
       "tests/test_official_source_quality.py",
@@ -472,7 +484,6 @@
       "tests/test_release_link_ranking.py",
       "tests/test_chat_service.py",
       "tests/test_chat_stream_cancellation.py",
-      "tests/test_persistent_web_agent.py",
       "tests/test_answer_claim_turn_lifecycle.py",
       "tests/test_answer_claim_partial_commit.py"
     ],
@@ -847,10 +858,13 @@
     "p2-a-retrieval-stack": [
       "tests/test_failure_taxonomy.py",
       "tests/test_health_breaker.py",
-      "tests/test_candidate_resolution.py",
+      "tests/test_autonomous_research.py",
+      "tests/test_persistent_web_agent.py",
+      "tests/test_research_process_recovery.py",
+      "tests/test_historical_research_context.py",
       "tests/test_progressive_routing.py",
-      "tests/test_scheduling.py",
-      "tests/test_research_scheduler.py",
+      "tests/test_autonomous_execution_contract.py",
+      "tests/test_research_recovery.py",
       "tests/test_chain_executor.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
