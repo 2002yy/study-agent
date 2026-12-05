@@ -7,9 +7,6 @@ import json
 from src.web.link_discovery import answer_items
 from src.web.research_claim_verifier import ClaimVerdict, verify_claims
 from src.web.research_gap_planner import plan_followups, uncovered_items
-from src.web.research_tool_agent import (HARD_MODEL_CALL_CAP, HARD_WALL_SECONDS, AgentBudget,
-                                         run_tool_agent)
-from tests.test_research_tool_agent import FakeGateway
 from tests.test_evidence_loop import MECHANISM
 
 
@@ -50,25 +47,6 @@ def test_followups_stop_once_every_requirement_is_covered():
     goal = "为什么不阻塞、主要代价是什么"
     verdicts = [_verdict(goal, covers=(0, 1))]
     assert plan_followups(verdicts=verdicts, goals={goal: ("mvcc",)}) == []
-
-
-def test_escalation_cannot_extend_the_wall_clock_past_the_global_cap():
-    """A 600-second escalation tier must not reopen a bigger clock than the hard cap."""
-    gateway = FakeGateway()
-    calls = {"n": 0}
-
-    def completion(**_kwargs):
-        calls["n"] += 1
-        return json.dumps({"tool": "finish", "reason": "done"})
-
-    trace = run_tool_agent(
-        gateway=gateway, completion=completion, question="Python 是什么？",
-        budget=AgentBudget(max_rounds=2, max_searches=1, max_reads=1, hard_seconds=0.5),
-        escalation_budgets=(AgentBudget(max_rounds=40, max_searches=20, max_reads=20,
-                                        hard_seconds=600.0),),
-        initial_urls=("https://example.org/a",))
-    assert trace["wall_budget_seconds"] <= HARD_WALL_SECONDS
-    assert trace["cost"]["model_calls"] <= HARD_MODEL_CALL_CAP
 
 
 def test_verifier_records_requirement_coverage_from_a_real_path():

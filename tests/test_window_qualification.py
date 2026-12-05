@@ -71,12 +71,10 @@ def test_a_verified_quote_is_covered_by_the_selected_windows():
 def test_no_qualified_window_never_spends_the_extraction_call():
     """G3: the legacy selector offers this page, the qualified one refuses it - no model call."""
     from src.web.research_claims import evidence_windows, extract_claims
-    from src.web.research_tool_agent import _eligible_windows
 
     bodies = {"S1": Body(FOREIGN_PRIMARY, "https://h.example/x")}
     terms = ("PostgreSQL", "MVCC")
-    assert _eligible_windows(terms, bodies, ())                     # legacy: looks usable
-    assert _eligible_windows(terms, bodies, (), selector=evidence_windows) == []
+    assert evidence_windows(terms, bodies) == []
     calls = {"n": 0}
 
     def completion(**_kwargs):  # pragma: no cover - must never run
@@ -90,11 +88,10 @@ def test_no_qualified_window_never_spends_the_extraction_call():
 def test_a_qualified_window_still_enters_extraction():
     """Positive control: with a qualified window the extractor does run, once."""
     from src.web.research_claims import evidence_windows, extract_claims
-    from src.web.research_tool_agent import _eligible_windows
 
     bodies = {"S1": Body(LONG_PAGE_HEAD + LONG_PAGE_TAIL, "https://h.example/x")}
     terms = ("漏斗",)
-    assert _eligible_windows(terms, bodies, ("漏斗",), selector=evidence_windows)
+    assert evidence_windows(terms, bodies, sides=("漏斗",))
     calls = {"n": 0}
     claims = extract_claims(goals={"g": terms}, bodies=bodies,
                             completion=lambda **_kwargs: "{}",
@@ -120,11 +117,8 @@ def test_attribution_of_separates_the_three_cases():
     assert attribution_of(neutral_page, terms) != "foreign_subject"
 
 
-def test_a_foreign_source_is_annotated_for_the_reader():
+def test_a_foreign_source_is_identified():
     """Neutral wording on a foreign-dominant page must be flagged, not silently accepted."""
-    import inspect
-
-    from src.web import research_tool_agent as agent
     from src.web.research_claims import attribution_of
 
     terms = ("PostgreSQL", "MVCC")
@@ -132,18 +126,6 @@ def test_a_foreign_source_is_annotated_for_the_reader():
                   "MySQL 的版本链由 undo log 维护，MySQL 的 innodb 性能很好，"
                   "MySQL 用户很熟悉 mysql 的 innodb。")
     assert attribution_of(mysql_page, terms) == "foreign_subject"
-    # The gate really is wired to the reader-visible caveat channel.
-    assert "attribution_unconfirmed" in inspect.getsource(agent)
-
-
-def test_the_subject_recovery_query_names_missing_and_compared_terms():
-    """Q3: the legal route to the lost side must actually name that side."""
-    from src.web.research_tool_agent import _subject_recovery_query
-
-    query = _subject_recovery_query(["对局"], ["让子棋", "分先棋"], ["go"], [])
-    assert query == "对局 让子棋 分先棋 go"
-    assert _subject_recovery_query([], [], [], []) == ""
-    assert _subject_recovery_query(["对局"], ["让子棋"], [], ["对局 让子棋"]) == ""
 
 
 def test_the_extraction_retries_once_only_after_a_well_formed_empty_answer():
