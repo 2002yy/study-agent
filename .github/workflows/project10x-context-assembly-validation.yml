@@ -1,0 +1,46 @@
+name: Project 10x shared context assembly
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-context-assembly-validation.yml
+permissions:
+  contents: read
+env:
+  CANDIDATE: f9b16fae2fbadd2c24d06ec1c7cd119dc375d5ad
+  BASE_SNAPSHOT: ce984b6f19b0b3659be5a4e30e6843e6508748fd
+  PYTHONPATH: .
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and authorized context assembly impact set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE_SNAPSHOT" HEAD
+          git diff --check "$BASE_SNAPSHOT" HEAD
+          ruff check src tests tools
+          mapfile -t tests < <(git grep -l -E 'build_messages|resolve_command_restore|restore_context_block|attachment_context_block|evidence_disclosure|history_allowed' -- 'tests/test_*.py')
+          test "${#tests[@]}" -gt 0
+          mapfile -t tests < <(printf '%s\n' "${tests[@]}" tests/test_chat_service.py tests/test_external_data_policy.py tests/test_chat_turn_cancellation.py tests/test_pr143_binder_cancel_fence.py tests/test_pr143_sync_cancel_fence.py tests/test_research_answer_streaming.py tests/test_chat_attachment_binding.py tests/test_autonomous_attachments.py | sort -u)
+          printf 'IMPACT %s\n' "${tests[@]}"
+          python -m pytest -q --tb=short "${tests[@]}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Mypy baseline
+        run: |
+          outcome=success
+          timeout 120s mypy --explicit-package-bases src/ > mypy.log 2>&1 || outcome=failure
+          python tools/check_mypy_baseline.py --log mypy.log --baseline config/mypy_baseline.json --outcome "$outcome"
