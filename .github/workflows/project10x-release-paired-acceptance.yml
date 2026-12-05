@@ -1,0 +1,99 @@
+name: Project 10x release candidate paired offline acceptance
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-release-paired-acceptance.yml
+permissions:
+  contents: read
+env:
+  MAIN_SNAPSHOT: 52e044e9bacd7fa5d2bc6611345b9b868f08f323
+  CANDIDATE: 40c9c5bd1084daf89930d50de4307a187540b553
+  PYTHONPATH: .
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Exact ancestry and complete test-diff inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$MAIN_SNAPSHOT" HEAD
+          git diff --check "$MAIN_SNAPSHOT" HEAD
+          git worktree add --detach "$RUNNER_TEMP/main-snapshot" "$MAIN_SNAPSHOT"
+          mkdir -p "$RUNNER_TEMP/paired"
+          python - <<'PY'
+          import ast, collections, json, os, pathlib
+          def inventory(root):
+              out={}
+              for path in sorted((root/"tests").rglob("test_*.py")):
+                  tree=ast.parse(path.read_text(encoding="utf-8-sig"))
+                  for node in ast.walk(tree):
+                      if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+                          # Include all function syntax, decorators, and assertions;
+                          # record the location independently so moved tests can be found.
+                          key=(str(path.relative_to(root)),node.name,node.lineno)
+                          out[key]=ast.dump(node,include_attributes=False)
+              return out
+          old=inventory(pathlib.Path(os.environ["RUNNER_TEMP"])/"main-snapshot")
+          new=inventory(pathlib.Path("."))
+          old_counts=collections.Counter(old.values())
+          new_counts=collections.Counter(new.values())
+          common=old_counts & new_counts
+          unmatched_old=old_counts-common
+          unmatched_new=new_counts-common
+          report={"main_functions":len(old),"candidate_functions":len(new),
+                  "identical_ast_multiset":sum(common.values()),
+                  "removed_or_changed":[list(k) for k,v in old.items() if v in unmatched_old],
+                  "added_or_changed":[list(k) for k,v in new.items() if v in unmatched_new]}
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"paired"/"test-ast-inventory.json"
+          out.write_text(json.dumps(report,indent=2))
+          print("TEST_FUNCTION_INVENTORY",json.dumps({k:v for k,v in report.items() if isinstance(v,int)}))
+          print("Unmatched entries include intentionally retired tests, changed fixtures/test bodies and additions; AST equality alone is not semantic equivalence.")
+          PY
+      - name: Install common dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: Same offline production scenarios on both immutable snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests=(tests/test_autonomous_research.py tests/test_persistent_web_agent.py tests/test_research_recovery.py tests/test_answer_claim_binder.py tests/test_answer_claim_crosslingual.py tests/test_answer_evidence.py tests/test_platform_readers.py tests/test_read_deadline.py tests/test_tool_loop_working_context.py tests/test_research_completion.py tests/test_research_state_block.py)
+          out="$RUNNER_TEMP/paired"
+          (cd "$RUNNER_TEMP/main-snapshot" && python -m pytest -q --tb=short --junitxml="$out/main.xml" "${tests[@]}") | tee "$out/main.log"
+          python -m pytest -q --tb=short --junitxml="$out/candidate.xml" "${tests[@]}" | tee "$out/candidate.log"
+          python - <<'PY'
+          import collections, os, pathlib, xml.etree.ElementTree as ET
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"paired"
+          def cases(path):
+              result=collections.Counter()
+              for tc in ET.parse(path).getroot().iter("testcase"):
+                  state=next((tag for tag in ("failure","error","skipped") if tc.find(tag) is not None),"passed")
+                  result[(tc.attrib.get("classname"),tc.attrib["name"],state)]+=1
+              return result
+          main,candidate=cases(root/"main.xml"),cases(root/"candidate.xml")
+          assert main==candidate, (main-candidate,candidate-main)
+          assert main and all(key[-1]=="passed" for key in main), main
+          print("PAIRED_IDENTICAL_OUTCOMES",sum(main.values()))
+          PY
+      - name: Historical raw context and stage policy on candidate
+        run: python -m pytest -q --tb=short tests/test_historical_research_context.py tests/test_stage_gates_policy.py tests/test_research_failure_state_matrix.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-paired-acceptance
+          path: ${{ runner.temp }}/paired/
+          retention-days: 14
