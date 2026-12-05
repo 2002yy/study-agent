@@ -136,26 +136,6 @@ from src.web.research.candidate_pool import (
     execute_candidate_pool_batch,
     merge_candidate_pool,
 )
-from src.web.research.source_cluster import (
-    CandidateClusterAssignment,
-    CandidateClusteringResult,
-    CandidateSourceCluster,
-    CandidateSourceProfile,
-    cluster_candidate_sources,
-)
-from src.web.research.candidate_ranking import (
-    CandidateEligibility,
-    CandidateSemanticAssessment,
-    RankedCandidate,
-    SemanticRelevance,
-    rank_candidate_pool,
-)
-from src.web.research.candidate_assessment import (
-    CANDIDATE_ASSESSMENT_SCHEMA_VERSION,
-    CandidateAssessmentRequest,
-    build_candidate_assessment_request,
-    parse_candidate_assessment_response,
-)
 from src.web.research.failure_contracts import (
     RESEARCH_FAILURE_CATALOG_VERSION,
     RESEARCH_FAILURE_CODES,
@@ -268,20 +248,6 @@ __all__ = [
     "QuerySearchOutcome",
     "execute_candidate_pool_batch",
     "merge_candidate_pool",
-    "CandidateClusterAssignment",
-    "CandidateClusteringResult",
-    "CandidateSourceCluster",
-    "CandidateSourceProfile",
-    "cluster_candidate_sources",
-    "CandidateEligibility",
-    "CandidateSemanticAssessment",
-    "RankedCandidate",
-    "SemanticRelevance",
-    "rank_candidate_pool",
-    "CANDIDATE_ASSESSMENT_SCHEMA_VERSION",
-    "CandidateAssessmentRequest",
-    "build_candidate_assessment_request",
-    "parse_candidate_assessment_response",
     "RESEARCH_FAILURE_CATALOG_VERSION",
     "RESEARCH_FAILURE_CODES",
     "RESEARCH_STOP_REASON_CATALOG_VERSION",

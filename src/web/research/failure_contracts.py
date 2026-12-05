@@ -126,9 +126,9 @@ LEGACY_RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
     }
 )
 
-LEGACY_RESEARCH_FAILURE_CODES: Final[frozenset[str]] = frozenset(
-    {"model_attempts_exhausted", "policy_blocked"}
-)
+# The last RQCE RuntimeFailure writer is retired. Preserve the complete v1
+# vocabulary for historical records and standalone validation.
+LEGACY_RESEARCH_FAILURE_CODES: Final[frozenset[str]] = RESEARCH_FAILURE_CODES
 
 
 def require_research_failure_code(value: str) -> str:
