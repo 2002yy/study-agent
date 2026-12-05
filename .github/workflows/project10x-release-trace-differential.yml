@@ -66,6 +66,9 @@ jobs:
                   fixed=cls(2026,11,1,12,0,0,tzinfo=datetime.timezone.utc)
                   return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
           domain.datetime=FrozenDatetime
+          # The recovery module owns read-start/read-completion wall clock calls.
+          import src.web.research_recovery as recovery_module
+          recovery_module.datetime=FrozenDatetime
           ids=itertools.count(1)
           domain.uuid4=lambda:uuid.UUID(int=next(ids))
 
