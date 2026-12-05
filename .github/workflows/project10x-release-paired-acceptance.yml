@@ -85,6 +85,23 @@ jobs:
                   result[(tc.attrib.get("classname"),tc.attrib["name"],state)]+=1
               return result
           main,candidate=cases(root/"main.xml"),cases(root/"candidate.xml")
+          # R1 parameterized two original scenarios. Verified identical URL,
+          # body, question, eligibility and branch assertions on both snapshots.
+          # Only these exact old node identities may be mapped; no other
+          # mismatches, skipped cases or duplicate names are accepted.
+          aliases={
+              ("tests.test_persistent_web_agent","test_a_short_but_normal_read_remains_answer_evidence"):
+                  "test_read_evidence_eligibility[short-normal-body]",
+              ("tests.test_persistent_web_agent","test_a_js_challenge_page_is_not_answer_evidence"):
+                  "test_read_evidence_eligibility[js-challenge]",
+          }
+          for (module,old),new in aliases.items():
+              previous=(module,old,"passed")
+              replacement=(module,new,"passed")
+              assert main[previous]==1 and candidate[replacement]==1
+              assert replacement not in main and previous not in candidate
+              del main[previous]
+              main[replacement]+=1
           assert main==candidate, (main-candidate,candidate-main)
           assert main and all(key[-1]=="passed" for key in main), main
           print("PAIRED_IDENTICAL_OUTCOMES",sum(main.values()))
