@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
-import os
 import re
 import time
 from typing import Any, Callable
@@ -16,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from src.env_config import env_int as _env_int
 from src.web.github_reader import (
     GitHubTarget,
     _api,
@@ -30,14 +30,6 @@ _HUNK = re.compile(
     r"^@@\s+-(?P<old_start>\d+)(?:,(?P<old_count>\d+))?\s+"
     r"\+(?P<new_start>\d+)(?:,(?P<new_count>\d+))?\s+@@"
 )
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 def _focused(value: str) -> str:

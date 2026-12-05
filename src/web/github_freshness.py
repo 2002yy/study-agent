@@ -8,22 +8,14 @@ the same repository/commit.
 from __future__ import annotations
 
 import base64
-import os
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
+from src.env_config import env_int as _env_int
 from src.web.github_history import GitHubHistoryService
 from src.web.github_reader import _api, _request_json, parse_github_url
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 def _http_error(exc: Exception) -> str:

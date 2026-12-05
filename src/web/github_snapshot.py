@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import base64
 from dataclasses import asdict, dataclass
-import os
 from pathlib import PurePosixPath
 import re
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import quote
 
+from src.env_config import env_int as _env_int
 from src.web.github_history import GitHubHistoryService
 from src.web.github_reader import (
     GitHubTarget,
@@ -71,14 +71,6 @@ _SOURCE_DIRS = {
     "src",
     "tests",
 }
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 @dataclass(frozen=True)

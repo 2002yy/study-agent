@@ -8,13 +8,13 @@ credential forms from workflow logs before returning them to a model or API.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import os
 import re
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError
 from urllib.parse import quote
 
+from src.env_config import env_int as _env_int
 from src.repositories.provider_cache_repository import (
     ProviderCacheRepository,
     provider_cache_key,
@@ -37,14 +37,6 @@ _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"(?i)([\"']?(?:token|api[_-]?key|secret)[\"']?\s*[:=]\s*[\"'])[^\"'\s]+"),
 )
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 def _http_error(exc: HTTPError) -> str:

@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 from xml.etree import ElementTree
 
+from src.env_config import env_flag as _env_flag
 from src.news.article_fetcher import fetch_article_read_result
 from src.news.search_sources.searxng_source import (
     get_last_searxng_error,
@@ -35,13 +36,6 @@ from src.web.read_budget import read_budget_seconds
 from src.web.research.read_adequacy import classify_video_page
 from src.web.search_router import DUAL, route_search
 from src.web.site_pool import SiteProfile, enabled_platforms, platform_index_domain, platform_search_query, take_outcomes
-
-
-def _env_flag(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_float(

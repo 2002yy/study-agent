@@ -8,6 +8,7 @@ import threading
 from urllib.parse import urlencode, urljoin
 from urllib.request import Request, urlopen
 
+from src.env_config import env_flag as _env_flag
 from src.news.search_sources.base import SearchSourceResult
 from src.news.url_normalizer import is_probable_article_page_url
 from src.web.security import validate_service_endpoint
@@ -23,13 +24,6 @@ def get_last_searxng_error() -> str:
 
 def _set_last_error(reason: str) -> None:
     _LAST_SEARXNG.error = reason
-
-
-def _env_flag(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def searxng_enabled() -> bool:

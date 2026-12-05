@@ -12,6 +12,7 @@ import os
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from src.env_config import env_flag as _env_flag
 from src.news.article_extractor import clean_article_text
 from src.news.readers.base import ReaderResult
 from src.news.url_normalizer import is_public_http_url
@@ -19,13 +20,6 @@ from src.web.security import validate_service_endpoint
 
 
 MAX_FIRECRAWL_RESPONSE_BYTES = 2 * 1024 * 1024
-
-
-def _env_flag(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def firecrawl_enabled() -> bool:
