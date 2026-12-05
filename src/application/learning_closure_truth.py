@@ -33,7 +33,6 @@ from src.domain.learning_truth import (
     LearningGoal,
     LearningTopic,
     NextStep,
-    SourceEvidence,
     UnderstandingEvidence,
 )
 from src.pedagogy.evaluation import PedagogyEvalRun

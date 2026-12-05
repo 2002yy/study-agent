@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.spend import clean_spend_environment
 from src.application.admitted_chat import (
     admitted_async_stream_chat,
     admitted_chat,
@@ -24,7 +25,7 @@ from src.application.spend_admission_factory import (
     ASSEMBLY_FLAG,
     build_settlement_admission,
 )
-from src.llm_spend_guard import reset_spend, reserve_call, spend_identity
+from src.llm_spend_guard import reserve_call, spend_identity
 from src.infrastructure.sqlite.database import RuntimeDatabase
 
 EXPERIMENT = "chat-chain"
@@ -33,21 +34,7 @@ MODEL = "deepseek-chat"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    reset_spend()
-    for name in (
-        ASSEMBLY_FLAG,
-        "LLM_SPEND_CAP_CNY",
-        "LLM_SPEND_INPUT_CNY_PER_MTOK",
-        "LLM_SPEND_OUTPUT_CNY_PER_MTOK",
-        "LLM_SPEND_DEFAULT_MAX_TOKENS",
-        "LLM_SPEND_EXPERIMENT_ID",
-        "LLM_SPEND_EXPERIMENT_CAP_CNY",
-        "LLM_SPEND_LEDGER_DB",
-        "LLM_EXPERIMENT_ALLOWED_MODELS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    yield
-    reset_spend()
+    yield from clean_spend_environment(monkeypatch, extra_names=(ASSEMBLY_FLAG,))
 
 
 def _chain(monkeypatch, tmp_path: Path):

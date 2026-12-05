@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.spend import clean_spend_environment
 from src.llm_spend_guard import (
     SpendConfigurationError,
     SpendLimitExceeded,
@@ -18,14 +19,7 @@ from src.llm_spend_guard import (
 
 @pytest.fixture(autouse=True)
 def _clean_ledger(monkeypatch):
-    reset_spend()
-    for name in ("LLM_SPEND_CAP_CNY", "LLM_SPEND_INPUT_CNY_PER_MTOK",
-                 "LLM_SPEND_OUTPUT_CNY_PER_MTOK", "LLM_SPEND_DEFAULT_MAX_TOKENS",
-                 "LLM_SPEND_EXPERIMENT_ID", "LLM_SPEND_EXPERIMENT_CAP_CNY",
-                 "LLM_SPEND_LEDGER_DB", "LLM_EXPERIMENT_ALLOWED_MODELS"):
-        monkeypatch.delenv(name, raising=False)
-    yield
-    reset_spend()
+    yield from clean_spend_environment(monkeypatch)
 
 
 def _configure(monkeypatch, cap="10", input_price="2", output_price="8"):
