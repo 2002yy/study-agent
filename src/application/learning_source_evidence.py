@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
+from src.domain.learning_truth import source_identity as _source_identity
 from src.application.github_graph_service import GitHubGraphService
 from src.application.github_snapshot_service import GitHubSnapshotService
 from src.domain.learning_truth import EvidenceBinding, SourceEvidence
@@ -352,21 +353,6 @@ def _candidate_rank(candidate: SourceEvidenceCandidate) -> tuple[object, ...]:
         0 if candidate.origin == "search" else 1,
         candidate.ordinal,
         _source_identity(candidate.source),
-    )
-
-
-def _source_identity(source: SourceEvidence) -> tuple[object, ...]:
-    return (
-        source.repository,
-        source.commit_sha,
-        source.tree_sha,
-        source.path,
-        source.file_sha,
-        source.symbol,
-        source.symbol_kind,
-        source.start_line,
-        source.end_line,
-        source.evidence_kind,
     )
 
 

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.spend import clean_spend_environment
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.infrastructure.sqlite.spend_ledger import (
     MICROS_PER_CNY,
@@ -27,7 +28,6 @@ from src.infrastructure.sqlite.spend_ledger import (
 from src.llm_spend_guard import (
     SpendIdentity,
     experiment_spend,
-    reset_spend,
     reserve_call,
     spend_identity,
     spend_scope,
@@ -44,20 +44,7 @@ EXPERIMENT = "boundary-experiment"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    reset_spend()
-    for name in (
-        "LLM_SPEND_CAP_CNY",
-        "LLM_SPEND_INPUT_CNY_PER_MTOK",
-        "LLM_SPEND_OUTPUT_CNY_PER_MTOK",
-        "LLM_SPEND_DEFAULT_MAX_TOKENS",
-        "LLM_SPEND_EXPERIMENT_ID",
-        "LLM_SPEND_EXPERIMENT_CAP_CNY",
-        "LLM_SPEND_LEDGER_DB",
-        "LLM_EXPERIMENT_ALLOWED_MODELS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    yield
-    reset_spend()
+    yield from clean_spend_environment(monkeypatch)
 
 
 def _provider_env(monkeypatch) -> None:

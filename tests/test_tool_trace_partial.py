@@ -32,7 +32,8 @@ def _read_call(url: str = "https://example.org/a") -> dict:
     }
 
 
-def test_partial_checkpoint_keeps_the_run_open_then_failure_keeps_the_calls(tmp_path):
+def _start_trace(tmp_path):
+    """A new real repository and open trace for each independent scenario."""
     service = WebLookupService(
         WebLookupRepository(RuntimeDatabase(tmp_path / "runtime.db"))
     )
@@ -42,6 +43,11 @@ def test_partial_checkpoint_keeps_the_run_open_then_failure_keeps_the_calls(tmp_
         research_mode="standard",
     )
     operation = service.begin_tool_trace(run.id)
+    return service, run, operation
+
+
+def test_partial_checkpoint_keeps_the_run_open_then_failure_keeps_the_calls(tmp_path):
+    service, run, operation = _start_trace(tmp_path)
 
     partial = service.record_tool_trace(
         run.id,
@@ -71,15 +77,7 @@ def test_partial_checkpoint_keeps_the_run_open_then_failure_keeps_the_calls(tmp_
 
 
 def test_recorded_trace_admits_a_user_supplied_url_without_a_search(tmp_path):
-    service = WebLookupService(
-        WebLookupRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    )
-    run = service.create(
-        "topic",
-        run_kind="autonomous_research",
-        research_mode="standard",
-    )
-    operation = service.begin_tool_trace(run.id)
+    service, run, operation = _start_trace(tmp_path)
     url = "https://user.example/doc"
 
     completed = service.record_tool_trace(
@@ -97,15 +95,7 @@ def test_recorded_trace_admits_a_user_supplied_url_without_a_search(tmp_path):
 
 
 def test_rejected_exploratory_read_body_survives_in_the_durable_trace(tmp_path):
-    service = WebLookupService(
-        WebLookupRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    )
-    run = service.create(
-        "topic",
-        run_kind="autonomous_research",
-        research_mode="standard",
-    )
-    operation = service.begin_tool_trace(run.id)
+    service, run, operation = _start_trace(tmp_path)
     admitted_url = "https://example.org/a"
     explored_url = "https://random.example/x"
 

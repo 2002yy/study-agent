@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 
+from src.domain.learning_truth import source_identity as _source_identity
 from src.domain.learning_truth import (
     ClaimRevision,
     ClaimRevisionBundle,
@@ -32,6 +34,18 @@ _ALLOWED_EVIDENCE_ROLES = {
 _ALLOWED_UNDERSTANDING_RESULTS = {"pass", "partial", "fail"}
 _ALLOWED_GOAL_STATUSES = {"active", "blocked", "completed", "abandoned"}
 _TERMINAL_GOAL_STATUSES = {"completed", "abandoned"}
+
+
+@contextmanager
+def _immediate_transaction(connection: sqlite3.Connection) -> Iterator[None]:
+    """Preserve the explicit immediate-write boundary within the caller's connection."""
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
 
 
 class LearningTruthRepository:
@@ -86,8 +100,7 @@ class LearningTruthRepository:
 
         self._validate_goal(goal)
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_topic(connection, goal.topic_id)
                 self._require_thread(connection, thread_id)
                 self._insert_goal(connection, goal)
@@ -100,10 +113,6 @@ class LearningTruthRepository:
                     focus_pinned=focus_pinned,
                 )
                 self._insert_goal_context(connection, context)
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return goal, context
 
     def bind_goal_context(
@@ -115,8 +124,7 @@ class LearningTruthRepository:
         focused_at: str | None = None,
     ) -> LearningGoalContext:
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_goal(connection, goal_id)
                 self._require_thread(connection, thread_id)
                 existing = connection.execute(
@@ -144,10 +152,6 @@ class LearningTruthRepository:
                         """,
                         (context.focused_at, int(context.focus_pinned), goal_id),
                     )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return context
 
     def get_goal_context(self, goal_id: str) -> LearningGoalContext | None:
@@ -165,8 +169,7 @@ class LearningTruthRepository:
         pinned: bool | None = None,
     ) -> LearningGoalContext:
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 goal = self._require_goal(connection, goal_id)
                 if str(goal["status"]) not in {"active", "blocked"}:
                     raise ValueError("Only active or blocked Goals can become current focus")
@@ -189,10 +192,6 @@ class LearningTruthRepository:
                     """,
                     (focused_at, int(next_pinned), goal_id),
                 )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return LearningGoalContext(
             goal_id=goal_id,
             thread_id=thread_id,
@@ -241,8 +240,7 @@ class LearningTruthRepository:
             raise ValueError("Unsupported Learning Goal status")
         now = utc_now()
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_goal(connection, goal_id)
                 connection.execute(
                     "UPDATE learning_goals SET status = ?, updated_at = ? WHERE id = ?",
@@ -258,10 +256,6 @@ class LearningTruthRepository:
                         (goal_id,),
                     )
                 row = self._require_goal(connection, goal_id)
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return _goal_from_row(row)
 
     def get_goal(self, goal_id: str) -> LearningGoal | None:
@@ -286,8 +280,7 @@ class LearningTruthRepository:
         if goal_id == prerequisite_goal_id:
             raise ValueError("Learning goal cannot require itself")
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_goal(connection, goal_id)
                 self._require_goal(connection, prerequisite_goal_id)
                 if self._would_create_prerequisite_cycle(
@@ -303,10 +296,6 @@ class LearningTruthRepository:
                     """,
                     (goal_id, prerequisite_goal_id),
                 )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
 
     def list_prerequisite_ids(self, goal_id: str) -> list[str]:
         with self.database.connect() as connection:
@@ -345,8 +334,7 @@ class LearningTruthRepository:
             raise ValueError("New learning claim must start with an initial revision")
 
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_topic(connection, claim.topic_id)
                 if goal_id is not None:
                     goal = self._require_goal(connection, goal_id)
@@ -359,10 +347,6 @@ class LearningTruthRepository:
                     normalized,
                     goal_id=goal_id,
                 )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return bundle
 
     def get_claim(self, claim_id: str) -> LearningClaim | None:
@@ -395,8 +379,7 @@ class LearningTruthRepository:
         self._validate_revision_text(revision)
 
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 claim = self._require_claim(connection, revision.claim_id)
                 if goal_id is not None:
                     goal = self._require_goal(connection, goal_id)
@@ -408,10 +391,6 @@ class LearningTruthRepository:
                     normalized,
                     goal_id=goal_id,
                 )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return bundle
 
     def get_revision(self, revision_id: str) -> ClaimRevisionBundle | None:
@@ -529,8 +508,7 @@ class LearningTruthRepository:
 
         now = utc_now()
         with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
+            with _immediate_transaction(connection):
                 self._require_goal(connection, goal_id)
                 if understanding is not None:
                     for item in normalized:
@@ -565,10 +543,6 @@ class LearningTruthRepository:
                 if next_step is not None:
                     self._insert_next_step(connection, next_step)
                 goal_row = self._require_goal(connection, goal_id)
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
         return understanding, next_step, _goal_from_row(goal_row)
 
     def get_understanding_evidence(
@@ -1124,21 +1098,6 @@ class LearningTruthRepository:
         if row is None:
             raise ValueError(f"Claim revision not found: {revision_id}")
         return row
-
-
-def _source_identity(source: SourceEvidence) -> tuple[object, ...]:
-    return (
-        source.repository,
-        source.commit_sha,
-        source.tree_sha,
-        source.path,
-        source.file_sha,
-        source.symbol,
-        source.symbol_kind,
-        source.start_line,
-        source.end_line,
-        source.evidence_kind,
-    )
 
 
 def _validate_source_evidence(source: SourceEvidence) -> None:

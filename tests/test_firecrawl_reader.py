@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from tests.support.article_readers import patch_empty_local_article
+
 from src.news.readers.firecrawl_reader import build_firecrawl_scrape_url
 
 
@@ -117,18 +119,7 @@ def test_article_fetcher_does_not_call_firecrawl_by_default(monkeypatch):
 
     monkeypatch.delenv("NEWS_ENABLE_FIRECRAWL_READER", raising=False)
     monkeypatch.delenv("NEWS_ENABLE_JINA_READER", raising=False)
-    monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda url: True)
-    monkeypatch.setattr(
-        article_fetcher,
-        "_fetch_html_payload",
-        lambda url, timeout, max_bytes: ("<html><body>too short</body></html>", url, "text/html", ""),
-    )
-    monkeypatch.setattr(
-        article_fetcher,
-        "read_html_locally",
-        lambda html, url, max_chars: ReaderResult(),
-    )
+    patch_empty_local_article(monkeypatch)
     monkeypatch.setattr(
         article_fetcher,
         "read_with_firecrawl",
@@ -150,18 +141,7 @@ def test_article_fetcher_uses_firecrawl_before_jina_when_enabled(monkeypatch):
 
     monkeypatch.setenv("NEWS_ENABLE_FIRECRAWL_READER", "true")
     monkeypatch.setenv("NEWS_ENABLE_JINA_READER", "true")
-    monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda url: True)
-    monkeypatch.setattr(
-        article_fetcher,
-        "_fetch_html_payload",
-        lambda url, timeout, max_bytes: ("<html><body>too short</body></html>", url, "text/html", ""),
-    )
-    monkeypatch.setattr(
-        article_fetcher,
-        "read_html_locally",
-        lambda html, url, max_chars: ReaderResult(),
-    )
+    patch_empty_local_article(monkeypatch)
     monkeypatch.setattr(
         article_fetcher,
         "read_with_firecrawl",

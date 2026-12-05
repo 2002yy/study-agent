@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
+from src.domain.learning_truth import source_identity as _source_identity
 from src.application.learning_outcome_commit import (
     LearningOutcomeCommitResult,
     LearningOutcomeCommitService,
@@ -32,7 +33,6 @@ from src.domain.learning_truth import (
     LearningGoal,
     LearningTopic,
     NextStep,
-    SourceEvidence,
     UnderstandingEvidence,
 )
 from src.pedagogy.evaluation import PedagogyEvalRun
@@ -549,18 +549,3 @@ def _stable_id(prefix: str, *parts: str) -> str:
 
 def _normalize(value: str) -> str:
     return " ".join(str(value or "").split()).casefold()
-
-
-def _source_identity(source: SourceEvidence) -> tuple[object, ...]:
-    return (
-        source.repository,
-        source.commit_sha,
-        source.tree_sha,
-        source.path,
-        source.file_sha,
-        source.symbol,
-        source.symbol_kind,
-        source.start_line,
-        source.end_line,
-        source.evidence_kind,
-    )

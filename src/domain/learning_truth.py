@@ -136,3 +136,32 @@ class LearnerMisconception:
     source_eval_ref: str = ""
     first_seen_at: str = field(default_factory=utc_now)
     last_seen_at: str = field(default_factory=utc_now)
+
+
+def source_identity(source: SourceEvidence) -> tuple[object, ...]:
+    return (
+        source.repository,
+        source.commit_sha,
+        source.tree_sha,
+        source.path,
+        source.file_sha,
+        source.symbol,
+        source.symbol_kind,
+        source.start_line,
+        source.end_line,
+        source.evidence_kind,
+    )
+
+
+def latest_revision_per_claim(
+    revisions: list[ClaimRevisionBundle],
+) -> list[ClaimRevisionBundle]:
+    latest: dict[str, ClaimRevisionBundle] = {}
+    order: list[str] = []
+    for bundle in revisions:
+        claim_id = bundle.revision.claim_id
+        if claim_id in latest:
+            order.remove(claim_id)
+        order.append(claim_id)
+        latest[claim_id] = bundle
+    return [latest[claim_id] for claim_id in order]

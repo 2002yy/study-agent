@@ -76,6 +76,32 @@ def _create_research(db, research_id=RESEARCH, *, operation_id=OPERATION, tier="
     return states
 
 
+def _approved_request(repository, db, *, valid_seconds):
+    """Create a fresh research and record the bounded user grant."""
+    _create_research(db)
+    request = repository.request_upgrade(
+        RESEARCH,
+        operation_id=OPERATION,
+        from_tier="standard",
+        to_tier="deep",
+        reason="need more calls",
+        requested_calls=10,
+        requested_cost=1.25,
+        now=_now(),
+    )
+
+    repository.approve(
+        request.request_id,
+        approver="user-1",
+        scope="this research only",
+        valid_until=_now(valid_seconds),
+        max_calls=10,
+        max_cost=1.25,
+        now=_now(),
+    )
+    return request
+
+
 # --- the request is a request ------------------------------------------------------------
 
 
@@ -138,27 +164,7 @@ def test_an_approved_request_allows_the_upgrade(repository, db):
     every upgrade.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approved_request(repository, db, valid_seconds=3600)
 
     state = repository.apply_upgrade(RESEARCH, operation_id=OPERATION, now=_now())
 
@@ -200,26 +206,7 @@ def test_an_expired_authorisation_does_not_allow_the_upgrade(repository, db):
     approved.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(60),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approved_request(repository, db, valid_seconds=60)
 
     with pytest.raises(TierAuthorizationDenied) as refused:
         repository.apply_upgrade(RESEARCH, operation_id=OPERATION, now=_now(3600))
@@ -332,26 +319,7 @@ def test_a_cancelled_research_cannot_be_upgraded(repository, db):
     from src.repositories.research_state_repository import ResearchStateRepository
 
     states = ResearchStateRepository(db)
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approved_request(repository, db, valid_seconds=3600)
     states.cancel(RESEARCH, reason="user_cancelled")
 
     with pytest.raises(TierAuthorizationDenied) as refused:
@@ -373,26 +341,7 @@ def test_the_approval_is_kept_even_if_the_event_log_is_cleared(repository, db):
     a log that still holds an old "approved" event would re-grant one.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approved_request(repository, db, valid_seconds=3600)
 
     with db.connect() as connection:
         connection.execute("DELETE FROM research_events")
@@ -447,26 +396,7 @@ def test_a_grant_that_reached_its_deadline_is_written_down_as_expired(repository
     "approved" row and cannot tell it was spent against.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(60),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    request = _approved_request(repository, db, valid_seconds=60)
 
     expired = repository.expire(request.request_id, now=_now(3600))
 
@@ -482,26 +412,7 @@ def test_a_live_grant_cannot_be_marked_expired(repository, db):
     built to keep separate.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    request = _approved_request(repository, db, valid_seconds=3600)
 
     with pytest.raises(TierAuthorizationDenied) as refused:
         repository.expire(request.request_id, now=_now())
@@ -518,26 +429,7 @@ def test_the_request_row_agrees_with_the_expired_authorisation(repository, db):
     table exists to avoid.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(60),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    request = _approved_request(repository, db, valid_seconds=60)
 
     repository.expire(request.request_id, now=_now(3600))
 
@@ -603,26 +495,7 @@ def test_an_expired_grant_does_not_allow_a_later_upgrade(repository, db):
     deadline passed from being reusable.
     """
 
-    _create_research(db)
-    request = repository.request_upgrade(
-        RESEARCH,
-        operation_id=OPERATION,
-        from_tier="standard",
-        to_tier="deep",
-        reason="need more calls",
-        requested_calls=10,
-        requested_cost=1.25,
-        now=_now(),
-    )
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(60),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    request = _approved_request(repository, db, valid_seconds=60)
     repository.expire(request.request_id, now=_now(3600))
 
     with pytest.raises(TierAuthorizationDenied) as refused:

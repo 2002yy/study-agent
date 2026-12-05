@@ -21,6 +21,13 @@ def test_retired_runtime_context_is_preserved_by_repository_reads(tmp_path, sche
             "failures": [{"code": "HistoricalProviderFailure", "phase": "reading"}],
             "future_field": {"original": ["do not rewrite"]},
         },
+        "claim_engine_metrics": {
+            "search_discovery": {
+                "schema_version": "rq1c-search-discovery-v1",
+                "outcome": "observability_only",
+                "queries": [{"slot_index": 2, "results": [{"url": "https://example.test/"}]}],
+            },
+        },
         "deep": {
             "execution": {"schema_version": "deep-execution-v1"},
             "seed": {"schema_version": "deep-seed-v1"},

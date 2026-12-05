@@ -107,6 +107,21 @@ def _request(repository, **overrides):
     return repository.request_upgrade(RESEARCH, **arguments)
 
 
+def _approve_standard_upgrade(repository, db):
+    """Establish a live grant for the ceiling tests, without applying it."""
+    _create_research(db)
+    request = _request(repository)
+    repository.approve(
+        request.request_id,
+        approver="user-1",
+        scope="this research only",
+        valid_until=_now(3600),
+        max_calls=10,
+        max_cost=1.25,
+        now=_now(),
+    )
+
+
 # --- hole 1: an approval with no expiry and no ceiling is not an approval -----------------
 
 
@@ -466,17 +481,7 @@ def test_the_upgrade_writes_the_tier_when_everything_is_in_order(repository, db)
     everything, the guard would be indistinguishable from a broken feature.
     """
 
-    _create_research(db)
-    request = _request(repository)
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approve_standard_upgrade(repository, db)
 
     state = repository.apply_upgrade(RESEARCH, operation_id=OPERATION, now=_now())
 
@@ -495,17 +500,7 @@ def test_an_upgrade_beyond_the_approved_ceiling_is_refused(repository, db):
     had never been executed. A guard nobody has run is not a guard.
     """
 
-    _create_research(db)
-    request = _request(repository)
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approve_standard_upgrade(repository, db)
 
     with pytest.raises(TierAuthorizationDenied) as refused:
         repository.apply_upgrade(
@@ -523,17 +518,7 @@ def test_an_upgrade_within_the_approved_ceiling_is_allowed(repository, db):
     "Sufficient to cover" means *at least*, not *more than*.
     """
 
-    _create_research(db)
-    request = _request(repository)
-    repository.approve(
-        request.request_id,
-        approver="user-1",
-        scope="this research only",
-        valid_until=_now(3600),
-        max_calls=10,
-        max_cost=1.25,
-        now=_now(),
-    )
+    _approve_standard_upgrade(repository, db)
 
     state = repository.apply_upgrade(
         RESEARCH, operation_id=OPERATION, calls=10, cost=1.25, now=_now()

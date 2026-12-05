@@ -142,6 +142,37 @@ def _with_operation(context: dict[str, Any], **updates: Any) -> dict[str, Any]:
     return result
 
 
+def _merge_concurrent_context(
+    pending: dict[str, Any], durable: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep API-thread supplements, queued follow-ups and provisional replies.
+
+    The order matters: steering and follow-ups are merged before their replies,
+    and equal-version reply conflicts must still be raised by the reply merger.
+    Every checkpoint and completion/failure CAS attempt uses the current row.
+    """
+    from src.web.research.steering_replies import merge_steering_replies
+
+    merged = merge_active_steering_context(pending, durable)
+    merged = merge_deep_steering_context(merged, durable)
+    merged = merge_queued_followups(merged, durable)
+    return merge_steering_replies(merged, durable)
+
+
+def _terminal_operation_context(
+    context: dict[str, Any], *, max_items: int
+) -> dict[str, Any]:
+    """Clear completion/failure ownership; cancellation has its own contract."""
+    return _with_operation(
+        context,
+        active_operation_id=None,
+        active_operation_started_at=None,
+        stage_started_at=None,
+        cancel_requested_at=None,
+        max_items=max_items,
+    )
+
+
 def _parse_timestamp(value: Any) -> datetime | None:
     if not value:
         return None
@@ -896,23 +927,7 @@ class WebLookupRepository:
             run = self._required(run_id)
             load_ms += (_monotonic() - load_started) * 1000.0
             self._assert_running_owner(run, operation_id)
-            checkpoint_context = merge_active_steering_context(
-                checkpoint_context,
-                run.research_context,
-            )
-            # Deep (legacy) steering lives in ``deep["steering"]``; a concurrent
-            # append must survive this checkpoint too.
-            checkpoint_context = merge_deep_steering_context(
-                checkpoint_context,
-                run.research_context,
-            )
-            checkpoint_context = merge_queued_followups(checkpoint_context, run.research_context)
-            # Provisional replies are written by the API thread while this
-            # executor checkpoints; an equal content version with different
-            # content is a conflict, never a silent tie-break.
-            from src.web.research.steering_replies import merge_steering_replies
-
-            checkpoint_context = merge_steering_replies(
+            checkpoint_context = _merge_concurrent_context(
                 checkpoint_context, run.research_context
             )
             if run.cancel_requested_at:
@@ -1165,8 +1180,6 @@ class WebLookupRepository:
         # not drop a reply another writer appended meanwhile. So each attempt
         # re-reads the row, merges the reply section, freezes it for the status
         # actually being written, and only then commits under a version CAS.
-        from src.web.research.steering_replies import merge_steering_replies
-
         for _attempt in range(4):
             run = self._required(run_id)
             if operation_id is not None:
@@ -1176,17 +1189,8 @@ class WebLookupRepository:
             # The same merge chain a checkpoint uses: a supplement the API thread
             # accepted after the executor's last snapshot must survive the
             # terminal write, in the plan history as well as in its reply.
-            merged_context = merge_active_steering_context(
+            merged_context = _merge_concurrent_context(
                 supplied_context or run.research_context, run.research_context
-            )
-            merged_context = merge_deep_steering_context(
-                merged_context, run.research_context
-            )
-            merged_context = merge_queued_followups(
-                merged_context, run.research_context
-            )
-            merged_context = merge_steering_replies(
-                merged_context, run.research_context
             )
             # A supplement accepted after the executor's snapshot is only visible
             # here, in the merged context. If it never executed, the answer must
@@ -1198,14 +1202,7 @@ class WebLookupRepository:
                 if unexecuted
                 else warnings
             )
-            context = _with_operation(
-                merged_context,
-                active_operation_id=None,
-                active_operation_started_at=None,
-                stage_started_at=None,
-                cancel_requested_at=None,
-                max_items=run.max_items,
-            )
+            context = _terminal_operation_context(merged_context, max_items=run.max_items)
             try:
                 context = _freeze_replies_for_terminal(
                     context, run_id=run_id, run_status=attempt_status
@@ -1276,34 +1273,16 @@ class WebLookupRepository:
         now = utc_now()
         # Like completion: re-read, merge what the API thread accepted meanwhile,
         # freeze for the terminal status, then commit under a version CAS.
-        from src.web.research.steering_replies import merge_steering_replies
-
         for _attempt in range(4):
             run = self._required(run_id)
             if operation_id is not None:
                 self._assert_running_owner(run, operation_id)
             elif run.status != "running":
                 raise ValueError(f"WebLookupRun is not fail-able: {run_id}")
-            merged_context = merge_active_steering_context(
+            merged_context = _merge_concurrent_context(
                 research_context or run.research_context, run.research_context
             )
-            merged_context = merge_deep_steering_context(
-                merged_context, run.research_context
-            )
-            merged_context = merge_queued_followups(
-                merged_context, run.research_context
-            )
-            merged_context = merge_steering_replies(
-                merged_context, run.research_context
-            )
-            context = _with_operation(
-                merged_context,
-                active_operation_id=None,
-                active_operation_started_at=None,
-                stage_started_at=None,
-                cancel_requested_at=None,
-                max_items=run.max_items,
-            )
+            context = _terminal_operation_context(merged_context, max_items=run.max_items)
             # The freeze belongs to this transition, never to an earlier checkpoint.
             try:
                 context = _freeze_replies_for_terminal(

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.spend import clean_spend_environment
 from src.application.admitted_chat import admitted_completion_for, admitted_stream_chat
 from src.application.spend_admission_factory import (
     ASSEMBLY_FLAG,
@@ -30,7 +31,7 @@ from src.application.spend_admission_factory import (
 )
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.infrastructure.sqlite.spend_settlement import SettlementUnavailable
-from src.llm_spend_guard import reset_spend, reserve_call, spend_identity
+from src.llm_spend_guard import reserve_call, spend_identity
 from src.web.semantic_recovery import ResearchSemanticSession
 
 EXPERIMENT = "assembly-recovery"
@@ -40,21 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    reset_spend()
-    for name in (
-        ASSEMBLY_FLAG,
-        "LLM_SPEND_CAP_CNY",
-        "LLM_SPEND_INPUT_CNY_PER_MTOK",
-        "LLM_SPEND_OUTPUT_CNY_PER_MTOK",
-        "LLM_SPEND_DEFAULT_MAX_TOKENS",
-        "LLM_SPEND_EXPERIMENT_ID",
-        "LLM_SPEND_EXPERIMENT_CAP_CNY",
-        "LLM_SPEND_LEDGER_DB",
-        "LLM_EXPERIMENT_ALLOWED_MODELS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    yield
-    reset_spend()
+    yield from clean_spend_environment(monkeypatch, extra_names=(ASSEMBLY_FLAG,))
 
 
 def _configure(monkeypatch, database: Path) -> None:

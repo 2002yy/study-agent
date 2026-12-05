@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.tool_loop import patch_client as _patch_client
 from src.llm_client import run_tool_loop
 
 
@@ -40,19 +41,6 @@ class FakeCompletions:
         if isinstance(item, Exception):
             raise item
         return item
-
-
-def _patch_client(monkeypatch, completions: FakeCompletions) -> None:
-    monkeypatch.setattr(
-        "src.llm_client.get_client",
-        lambda **_kwargs: SimpleNamespace(
-            chat=SimpleNamespace(completions=completions)
-        ),
-    )
-    monkeypatch.setattr(
-        "src.llm_client.get_model_name",
-        lambda *_args, **_kwargs: "test-model",
-    )
 
 
 def _run(monkeypatch, completions, execute, **kwargs):

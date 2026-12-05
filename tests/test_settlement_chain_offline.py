@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.spend import clean_spend_environment
 from src.application.spend_admission_factory import (
     ASSEMBLY_FLAG,
     build_settlement_admission,
@@ -26,7 +27,6 @@ from src.application.spend_settlement_adapter import SettlementLedgerAdapter
 from src.llm_client import effective_attempts
 from src.llm_spend_guard import (
     SpendAuthorizationError,
-    reset_spend,
     reserve_call,
     serialized_request_chars,
     spend_identity,
@@ -41,21 +41,7 @@ ESTIMATE = 100
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    reset_spend()
-    for name in (
-        ASSEMBLY_FLAG,
-        "LLM_SPEND_CAP_CNY",
-        "LLM_SPEND_INPUT_CNY_PER_MTOK",
-        "LLM_SPEND_OUTPUT_CNY_PER_MTOK",
-        "LLM_SPEND_DEFAULT_MAX_TOKENS",
-        "LLM_SPEND_EXPERIMENT_ID",
-        "LLM_SPEND_EXPERIMENT_CAP_CNY",
-        "LLM_SPEND_LEDGER_DB",
-        "LLM_EXPERIMENT_ALLOWED_MODELS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    yield
-    reset_spend()
+    yield from clean_spend_environment(monkeypatch, extra_names=(ASSEMBLY_FLAG,))
 
 
 def _configure(monkeypatch, tmp_path: Path) -> Path:

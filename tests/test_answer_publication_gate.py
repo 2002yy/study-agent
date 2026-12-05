@@ -658,7 +658,10 @@ def test_strong_factual_claim_without_eligible_binding_is_not_published_as_verif
     assert _delivery(turn)["outcome"] == "no_answer"
 
 
-def test_web_policy_denied_never_calls_the_binder(tmp_path) -> None:
+def _offline_policy_service(
+    tmp_path, chat_fn: Callable[..., str],
+) -> tuple[ExternalDataPolicyChatService, RuntimeRepository]:
+    """One fresh, offline policy service per publication or audit scenario."""
     from src.pedagogy.evaluation import SemanticEvaluation
     from src.task_contract import (
         TaskAwarePedagogyEngine,
@@ -669,15 +672,6 @@ def test_web_policy_denied_never_calls_the_binder(tmp_path) -> None:
     class _FailingSemanticEvaluator:
         def evaluate(self, **kwargs: Any) -> SemanticEvaluation:
             raise AssertionError("semantic evaluation must not run in this test")
-
-    calls = {"binding": 0, "generation": 0}
-
-    def chat_fn(*args: Any, **kwargs: Any) -> str:
-        if kwargs.get("task_name") == "answer_claim_binding":
-            calls["binding"] += 1
-            raise AssertionError("binder must not run when web is denied")
-        calls["generation"] += 1
-        return ANSWER
 
     def retrieve(_query: str, **kwargs: Any) -> Any:
         return _FakeRagResult()
@@ -701,6 +695,20 @@ def test_web_policy_denied_never_calls_the_binder(tmp_path) -> None:
         chat_max_tokens=lambda performance_mode: 1000,
     )
     service = ExternalDataPolicyChatService(repository, dependencies)
+    return service, repository
+
+
+def test_web_policy_denied_never_calls_the_binder(tmp_path) -> None:
+    calls = {"binding": 0, "generation": 0}
+
+    def chat_fn(*args: Any, **kwargs: Any) -> str:
+        if kwargs.get("task_name") == "answer_claim_binding":
+            calls["binding"] += 1
+            raise AssertionError("binder must not run when web is denied")
+        calls["generation"] += 1
+        return ANSWER
+
+    service, repository = _offline_policy_service(tmp_path, chat_fn)
     base = _command(rows=[_row()], policy_service=True)
     assert isinstance(base, PolicyChatCommand)
     denied_kwargs = {**base.__dict__, "web_policy": "off", "web_consent": False}
@@ -722,44 +730,12 @@ def test_web_policy_denied_never_calls_the_binder(tmp_path) -> None:
 
 
 def test_policy_service_production_path_publishes_passed_candidate(tmp_path) -> None:
-    from src.pedagogy.evaluation import SemanticEvaluation
-    from src.task_contract import (
-        TaskAwarePedagogyEngine,
-        TaskAwarePedagogyEvaluationService,
-        route_request_with_task_contract,
-    )
-
-    class _FailingSemanticEvaluator:
-        def evaluate(self, **kwargs: Any) -> SemanticEvaluation:
-            raise AssertionError("semantic evaluation must not run in this test")
-
     calls = [_binding_payload([_segment_entry("s1", support=(EVIDENCE_ID,))])]
 
     def chat_fn(*args: Any, **kwargs: Any) -> str:
         return calls.pop(0) if kwargs.get("task_name") == "answer_claim_binding" else ANSWER
 
-    def retrieve(_query: str, **kwargs: Any) -> Any:
-        return _FakeRagResult()
-
-    repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    dependencies = ChatDependencies(
-        route_request=route_request_with_task_contract,
-        read_memory_bundle=lambda _mode: {},
-        retrieve_local_knowledge=retrieve,
-        resolve_web_tools=lambda *args, **kwargs: WebToolTrace(enabled=False),
-        build_messages=lambda **kwargs: [
-            {"role": "system", "content": kwargs.get("rag_context", "")},
-            {"role": "user", "content": kwargs["user_input"]},
-        ],
-        pedagogy_engine=TaskAwarePedagogyEngine(),
-        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
-            _FailingSemanticEvaluator()
-        ),
-        build_role_prompt=lambda *_args, **_kwargs: "ROLE",
-        chat=chat_fn,
-        chat_max_tokens=lambda performance_mode: 1000,
-    )
-    service = ExternalDataPolicyChatService(repository, dependencies)
+    service, repository = _offline_policy_service(tmp_path, chat_fn)
     reply, turn = _run_turn(
         service, repository, _command(rows=[_row()], policy_service=True)
     )
@@ -769,44 +745,12 @@ def test_policy_service_production_path_publishes_passed_candidate(tmp_path) -> 
 
 
 def test_g16_audit_records_binding_outbound_on_passed_policy_turn(tmp_path) -> None:
-    from src.pedagogy.evaluation import SemanticEvaluation
-    from src.task_contract import (
-        TaskAwarePedagogyEngine,
-        TaskAwarePedagogyEvaluationService,
-        route_request_with_task_contract,
-    )
-
-    class _FailingSemanticEvaluator:
-        def evaluate(self, **kwargs: Any) -> SemanticEvaluation:
-            raise AssertionError("semantic evaluation must not run in this test")
-
     calls = [_binding_payload([_segment_entry("s1", support=(EVIDENCE_ID,))])]
 
     def chat_fn(*args: Any, **kwargs: Any) -> str:
         return calls.pop(0) if kwargs.get("task_name") == "answer_claim_binding" else ANSWER
 
-    def retrieve(_query: str, **kwargs: Any) -> Any:
-        return _FakeRagResult()
-
-    repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    dependencies = ChatDependencies(
-        route_request=route_request_with_task_contract,
-        read_memory_bundle=lambda _mode: {},
-        retrieve_local_knowledge=retrieve,
-        resolve_web_tools=lambda *args, **kwargs: WebToolTrace(enabled=False),
-        build_messages=lambda **kwargs: [
-            {"role": "system", "content": kwargs.get("rag_context", "")},
-            {"role": "user", "content": kwargs["user_input"]},
-        ],
-        pedagogy_engine=TaskAwarePedagogyEngine(),
-        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
-            _FailingSemanticEvaluator()
-        ),
-        build_role_prompt=lambda *_args, **_kwargs: "ROLE",
-        chat=chat_fn,
-        chat_max_tokens=lambda performance_mode: 1000,
-    )
-    service = ExternalDataPolicyChatService(repository, dependencies)
+    service, repository = _offline_policy_service(tmp_path, chat_fn)
     reply, turn = _run_turn(
         service, repository, _command(rows=[_row()], policy_service=True)
     )
@@ -838,44 +782,12 @@ def test_g16_audit_records_binding_outbound_on_passed_policy_turn(tmp_path) -> N
 
 
 def test_g16_audit_records_rejected_binding_outcome(tmp_path) -> None:
-    from src.pedagogy.evaluation import SemanticEvaluation
-    from src.task_contract import (
-        TaskAwarePedagogyEngine,
-        TaskAwarePedagogyEvaluationService,
-        route_request_with_task_contract,
-    )
-
-    class _FailingSemanticEvaluator:
-        def evaluate(self, **kwargs: Any) -> SemanticEvaluation:
-            raise AssertionError("semantic evaluation must not run in this test")
-
     def chat_fn(*args: Any, **kwargs: Any) -> str:
         if kwargs.get("task_name") == "answer_claim_binding":
             return json.dumps({"refused": True, "segments": []})
         return ANSWER
 
-    def retrieve(_query: str, **kwargs: Any) -> Any:
-        return _FakeRagResult()
-
-    repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    dependencies = ChatDependencies(
-        route_request=route_request_with_task_contract,
-        read_memory_bundle=lambda _mode: {},
-        retrieve_local_knowledge=retrieve,
-        resolve_web_tools=lambda *args, **kwargs: WebToolTrace(enabled=False),
-        build_messages=lambda **kwargs: [
-            {"role": "system", "content": kwargs.get("rag_context", "")},
-            {"role": "user", "content": kwargs["user_input"]},
-        ],
-        pedagogy_engine=TaskAwarePedagogyEngine(),
-        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
-            _FailingSemanticEvaluator()
-        ),
-        build_role_prompt=lambda *_args, **_kwargs: "ROLE",
-        chat=chat_fn,
-        chat_max_tokens=lambda performance_mode: 1000,
-    )
-    service = ExternalDataPolicyChatService(repository, dependencies)
+    service, repository = _offline_policy_service(tmp_path, chat_fn)
     reply, turn = _run_turn(
         service, repository, _command(rows=[_row()], policy_service=True)
     )

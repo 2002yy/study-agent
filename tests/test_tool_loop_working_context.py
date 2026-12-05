@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+from tests.support.tool_loop import patch_client as _patch_client
 from src.llm_client import run_tool_loop
 from src.llm_context import STATE_NOTE
 
@@ -36,19 +37,6 @@ class FakeCompletions:
     def create(self, **kwargs):
         self.requests.append(kwargs)
         return next(self.responses)
-
-
-def _patch_client(monkeypatch, completions: FakeCompletions) -> None:
-    monkeypatch.setattr(
-        "src.llm_client.get_client",
-        lambda **_kwargs: SimpleNamespace(
-            chat=SimpleNamespace(completions=completions)
-        ),
-    )
-    monkeypatch.setattr(
-        "src.llm_client.get_model_name",
-        lambda *_args, **_kwargs: "test-model",
-    )
 
 
 def _body(label: str, size: int = 5000) -> str:
