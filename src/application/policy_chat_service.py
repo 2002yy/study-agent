@@ -6,7 +6,6 @@ interruption, retry and atomic completion reuse the established lifecycle.
 
 from __future__ import annotations
 
-from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 import logging
@@ -369,43 +368,10 @@ class ExternalDataPolicyChatService(ChatService):
                 "taskIntent": task_contract.task_intent,
             },
         )
-        reserved_existing = existing
-        if existing is None:
-            self.repository.add_chat_turn(
-                ChatTurn(
-                    id=turn_id,
-                    thread_id=thread.id,
-                    user_message=command.user_input,
-                    assistant_message="",
-                    status="pending",
-                    route_snapshot={
-                        "skills": {"ids": list(command.selected_skill_ids)},
-                        **(
-                            {"interactive_repair": command.interactive_repair}
-                            if command.interactive_repair
-                            else {}
-                        ),
-                    },
-                    parent_turn_id=retry_parent.id if retry_parent else None,
-                    operation_id=operation_id,
-                    conversation_instruction=command.conversation_instruction,
-                    # D1: the production path must persist the same message-level
-                    # attachment identity the base service binds.
-                    attachment_refs=tuple(command.attachment_refs),
-                    created_at=utc_now(),
-                    updated_at=utc_now(),
-                )
-            )
-        else:
-            reassign = self.repository.reassign_chat_turn_operation(
-                turn_id,
-                expected_operation_id=existing.operation_id,
-                new_operation_id=operation_id,
-            )
-            if reassign is None:
-                self.repository.release_chat_operation(thread.id, operation_id)
-                raise ValueError(f"Chat turn cannot continue from current state: {turn_id}")
-            reserved_existing = reassign
+        reserved_existing = self._reserve_chat_turn(
+            command, existing, retry_parent, thread.id, turn_id, operation_id,
+            now=utc_now,
+        )
         cancel_check = self._make_cancel_check(turn_id, operation_id)
         # G16 decisions 5-8: per-session memory consent. The grant lives in
         # the thread snapshot; a fresh frontend consent marker persists it
@@ -835,29 +801,10 @@ class ExternalDataPolicyChatService(ChatService):
                 operation_id=operation_id,
                 conversation_instruction=effective_instruction,
             )
-            expected = (
-                "pending"
-                if reserved_existing is None or reserved_existing.status == "pending"
-                else "interrupted"
+            streaming = self._mark_prepared_turn_streaming(
+                reserved_existing, turn_id, operation_id, base_reply,
+                route, streaming_truth.rag_snapshot, pedagogy_snapshot,
             )
-            streaming = self.repository.update_chat_turn(
-                turn_id,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=streaming_truth.rag_snapshot,
-                pedagogy_snapshot=pedagogy_snapshot,
-                operation_id=operation_id,
-                expected_operation_id=operation_id,
-                enforce_operation_owner=True,
-                expected_status=expected,
-                forbid_cancel_requested=True,
-            )
-            if streaming is None:
-                raise RuntimeError(f"Chat turn was not created: {turn_id}")
         except (TurnCancelled, RetrievalCancelled) as exc:
             self._settle_cancelled_preparation(
                 turn_id=turn_id,
@@ -867,28 +814,7 @@ class ExternalDataPolicyChatService(ChatService):
             )
             raise
         except Exception:
-            settled_failed = False
-            with suppress(Exception):
-                lingering = self.repository.get_chat_turn(turn_id)
-                if (
-                    lingering is not None
-                    and lingering.status == "pending"
-                    and lingering.operation_id == operation_id
-                ):
-                    self.repository.update_chat_turn(
-                        turn_id,
-                        assistant_message=lingering.assistant_message,
-                        status="failed",
-                        expected_status="pending",
-                        enforce_operation_owner=True,
-                        expected_operation_id=operation_id,
-                        release_operation=True,
-                        forbid_cancel_requested=True,
-                    )
-                    settled_failed = True
-            if not settled_failed:
-                with suppress(ValueError):
-                    self.repository.release_chat_operation(thread.id, operation_id)
+            self._fail_pending_preparation(thread.id, turn_id, operation_id)
             raise
         return PreparedChatTurn(
             research_deadline=web_tools.answer_deadline,

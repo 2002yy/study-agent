@@ -9,16 +9,9 @@ budget. Partial pages remain usable and stop reasons are explicit.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import os
 from typing import Any, Callable
 
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
+from src.env_config import env_int as _env_int
 
 
 @dataclass

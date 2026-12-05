@@ -30,10 +30,7 @@ from src.web.research.failure_contracts import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The old ordinary-research executor is gone; these are the surviving writers.
-FAILURE_WRITER_PATHS = (
-    "src/web/research/runtime.py",
-)
+# Current stop writers remain subject to the closed catalog audit.
 STOP_AST_WRITER_PATHS = (
     "src/application/research_stop_gate.py",
     "src/application/web_lookup_service.py",
@@ -277,13 +274,18 @@ def test_repository_rejects_unregistered_new_writer_reason(tmp_path: Path) -> No
     assert repository.get(running.id).stop_reason == ""
 
 
-def test_failure_catalog_has_a_production_writer_surface() -> None:
-    writer_source = "\n".join(_source(path) for path in FAILURE_WRITER_PATHS)
-    missing = sorted(
-        code for code in RESEARCH_FAILURE_CODES if f'"{code}"' not in writer_source
-    )
-    # Retired-engine codes stay readable but must not gain a writer again.
-    assert sorted(set(missing) - LEGACY_RESEARCH_FAILURE_CODES) == []
+def test_retired_failure_catalog_is_readable_without_a_production_writer() -> None:
+    assert LEGACY_RESEARCH_FAILURE_CODES == RESEARCH_FAILURE_CODES
+    # The old failure-code axis is historical only. Do not silently reintroduce
+    # a writer through the retired constructor or validator.
+    forbidden = {"build_runtime_failure", "append_runtime_failure", "require_research_failure_code"}
+    for path in (ROOT / "src").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+                assert name not in forbidden, (path, node.lineno, name)
 
 
 def test_stop_writers_and_catalog_are_closed_in_both_directions() -> None:

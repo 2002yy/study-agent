@@ -608,6 +608,108 @@ class ChatService:
         ):
             return self._start_turn(command)
 
+    def _reserve_chat_turn(
+        self, command: ChatCommand, existing: ChatTurn | None,
+        retry_parent: ChatTurn | None, thread_id: str, turn_id: str,
+        operation_id: str, *, now: Callable[[], str],
+    ) -> ChatTurn | None:
+        """Create or reassign the pending turn under the already acquired operation."""
+        reserved_existing = existing
+        if existing is None:
+            self.repository.add_chat_turn(
+                ChatTurn(
+                    id=turn_id,
+                    thread_id=thread_id,
+                    user_message=command.user_input,
+                    assistant_message="",
+                    status="pending",
+                    route_snapshot={
+                        "skills": {"ids": list(command.selected_skill_ids)},
+                        **(
+                            {"interactive_repair": command.interactive_repair}
+                            if command.interactive_repair
+                            else {}
+                        ),
+                    },
+                    parent_turn_id=retry_parent.id if retry_parent else None,
+                    operation_id=operation_id,
+                    conversation_instruction=command.conversation_instruction,
+                    attachment_refs=tuple(command.attachment_refs),
+                    created_at=now(),
+                    updated_at=now(),
+                )
+            )
+        else:
+            reassign = self.repository.reassign_chat_turn_operation(
+                turn_id,
+                expected_operation_id=existing.operation_id,
+                new_operation_id=operation_id,
+            )
+            if reassign is None:
+                self.repository.release_chat_operation(thread_id, operation_id)
+                raise ValueError(f"Chat turn cannot continue from current state: {turn_id}")
+            reserved_existing = reassign
+        return reserved_existing
+
+    def _mark_prepared_turn_streaming(
+        self, reserved_existing: ChatTurn | None, turn_id: str,
+        operation_id: str, base_reply: str, route: dict[str, Any],
+        rag_snapshot: dict[str, Any], pedagogy_snapshot: dict[str, Any],
+    ) -> ChatTurn:
+        """Publish preparation through one ownership-checked streaming transition."""
+        expected = (
+            "pending"
+            if reserved_existing is None or reserved_existing.status == "pending"
+            else "interrupted"
+        )
+        streaming = self.repository.update_chat_turn(
+            turn_id,
+            assistant_message=base_reply,
+            status="streaming",
+            role=route["role"],
+            mode=route["mode"],
+            model=route["model_profile"],
+            route_snapshot=route,
+            rag_snapshot=rag_snapshot,
+            pedagogy_snapshot=pedagogy_snapshot,
+            operation_id=operation_id,
+            expected_operation_id=operation_id,
+            enforce_operation_owner=True,
+            expected_status=expected,
+            forbid_cancel_requested=True,
+        )
+        if streaming is None:
+            raise RuntimeError(f"Chat turn was not created: {turn_id}")
+        return streaming
+
+    def _fail_pending_preparation(
+        self, thread_id: str, turn_id: str, operation_id: str,
+    ) -> None:
+        """Settle a failed preparation without releasing another operation's lease."""
+        settled_failed = False
+        with suppress(Exception):
+            lingering = self.repository.get_chat_turn(turn_id)
+            if (
+                lingering is not None
+                and lingering.status == "pending"
+                and lingering.operation_id == operation_id
+            ):
+                self.repository.update_chat_turn(
+                    turn_id,
+                    assistant_message=lingering.assistant_message,
+                    status="failed",
+                    expected_status="pending",
+                    enforce_operation_owner=True,
+                    expected_operation_id=operation_id,
+                    release_operation=True,
+                    forbid_cancel_requested=True,
+                )
+                settled_failed = True
+        if not settled_failed:
+            with suppress(ValueError):
+                self.repository.release_chat_operation(thread_id, operation_id)
+
+
     def _start_turn(self, command: ChatCommand) -> PreparedChatTurn:
         command, existing, retry_parent = self._validate_turn_command(command)
         parent = existing or retry_parent
@@ -650,41 +752,10 @@ class ChatService:
                 "conversationInstruction": command.conversation_instruction,
             },
         )
-        reserved_existing = existing
-        if existing is None:
-            self.repository.add_chat_turn(
-                ChatTurn(
-                    id=turn_id,
-                    thread_id=thread.id,
-                    user_message=command.user_input,
-                    assistant_message="",
-                    status="pending",
-                    route_snapshot={
-                        "skills": {"ids": list(command.selected_skill_ids)},
-                        **(
-                            {"interactive_repair": command.interactive_repair}
-                            if command.interactive_repair
-                            else {}
-                        ),
-                    },
-                    parent_turn_id=retry_parent.id if retry_parent else None,
-                    operation_id=operation_id,
-                    conversation_instruction=command.conversation_instruction,
-                    attachment_refs=tuple(command.attachment_refs),
-                    created_at=utc_now(),
-                    updated_at=utc_now(),
-                )
-            )
-        else:
-            reassign = self.repository.reassign_chat_turn_operation(
-                turn_id,
-                expected_operation_id=existing.operation_id,
-                new_operation_id=operation_id,
-            )
-            if reassign is None:
-                self.repository.release_chat_operation(thread.id, operation_id)
-                raise ValueError(f"Chat turn cannot continue from current state: {turn_id}")
-            reserved_existing = reassign
+        reserved_existing = self._reserve_chat_turn(
+            command, existing, retry_parent, thread.id, turn_id, operation_id,
+            now=utc_now,
+        )
         cancel_check = self._make_cancel_check(turn_id, operation_id)
         base_reply = ""
         try:
@@ -1017,29 +1088,10 @@ class ChatService:
                 learner_evaluation=learner_evaluation,
                 durable_snapshot=durable_snapshot,
             )
-            expected = (
-                "pending"
-                if reserved_existing is None or reserved_existing.status == "pending"
-                else "interrupted"
+            streaming = self._mark_prepared_turn_streaming(
+                reserved_existing, turn_id, operation_id, base_reply,
+                route, streaming_truth.rag_snapshot, pedagogy_snapshot,
             )
-            streaming = self.repository.update_chat_turn(
-                turn_id,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=streaming_truth.rag_snapshot,
-                pedagogy_snapshot=pedagogy_snapshot,
-                operation_id=operation_id,
-                expected_operation_id=operation_id,
-                enforce_operation_owner=True,
-                expected_status=expected,
-                forbid_cancel_requested=True,
-            )
-            if streaming is None:
-                raise RuntimeError(f"Chat turn was not created: {turn_id}")
             if shadow_result is not None:
                 # Best-effort and non-blocking: enqueue and continue. Publish only
                 # after the turn's start state is persisted.
@@ -1057,28 +1109,7 @@ class ChatService:
             )
             raise
         except Exception:
-            settled_failed = False
-            with suppress(Exception):
-                lingering = self.repository.get_chat_turn(turn_id)
-                if (
-                    lingering is not None
-                    and lingering.status == "pending"
-                    and lingering.operation_id == operation_id
-                ):
-                    self.repository.update_chat_turn(
-                        turn_id,
-                        assistant_message=lingering.assistant_message,
-                        status="failed",
-                        expected_status="pending",
-                        enforce_operation_owner=True,
-                        expected_operation_id=operation_id,
-                        release_operation=True,
-                        forbid_cancel_requested=True,
-                    )
-                    settled_failed = True
-            if not settled_failed:
-                with suppress(ValueError):
-                    self.repository.release_chat_operation(thread.id, operation_id)
+            self._fail_pending_preparation(thread.id, turn_id, operation_id)
             raise
         return PreparedChatTurn(
             research_deadline=web_tools.answer_deadline,

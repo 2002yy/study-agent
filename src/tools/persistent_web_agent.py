@@ -643,38 +643,36 @@ class PersistentWebToolAgent(WebToolAgent):
             DEEP_RESEARCH_PREFIX
         )
         if explicit_deep and self.research_service is not None:
-            if self._use_autonomous_deep(
+            deep = True
+        else:
+            known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
+                            and official_plan(user_input) is not None)
+            if (
+                _env_flag(AUTONOMOUS_RESEARCH_FLAG, True)
+                and self.autonomous_loop_wired
+                and research_intent
+                and not explicit_deep
+                and not known_source
+                and not _requires_planned_tools(user_input)
+                and self.research_service is not None
+            ):
+                deep = False
+            elif _requires_deep_research(user_input) and self.research_service is not None:
+                deep = True
+            else:
+                deep = None
+
+        # Preserve the shared web-tool fallback, not a second research pipeline.
+        if deep is not None:
+            if deep and not self._use_autonomous_deep(
                 resume_trace=resume_trace,
                 resume_requested=resume_requested,
                 owner_turn_id=owner_turn_id,
             ):
-                return self._resolve_autonomous(
-                    user_input,
-                    deep=True,
-                    model_profile=model_profile,
-                    conversation_context=conversation_context,
-                    owner_thread_id=owner_thread_id,
-                    owner_turn_id=owner_turn_id,
-                    attachment_material=attachment_material,
-                    resume_trace=resume_trace,
-                    resume_requested=resume_requested,
-                )
-            return self._retired_deep_trace()
-
-        known_source = (getattr(self.gateway, "supports_official_metadata", False) is True
-                        and official_plan(user_input) is not None)
-        if (
-            _env_flag(AUTONOMOUS_RESEARCH_FLAG, True)
-            and self.autonomous_loop_wired
-            and research_intent
-            and not explicit_deep
-            and not known_source
-            and not _requires_planned_tools(user_input)
-            and self.research_service is not None
-        ):
+                return self._retired_deep_trace()
             return self._resolve_autonomous(
                 user_input,
-                deep=False,
+                deep=deep,
                 model_profile=model_profile,
                 conversation_context=conversation_context,
                 owner_thread_id=owner_thread_id,
@@ -683,28 +681,6 @@ class PersistentWebToolAgent(WebToolAgent):
                 resume_trace=resume_trace,
                 resume_requested=resume_requested,
             )
-        # One research engine only. A composition that did not wire the
-        # autonomous loop must not silently fall back to the retired semantic
-        # chain; the plan/tool loop below is the shared web-tool path, not a
-        # second research pipeline.
-        if _requires_deep_research(user_input) and self.research_service is not None:
-            if self._use_autonomous_deep(
-                resume_trace=resume_trace,
-                resume_requested=resume_requested,
-                owner_turn_id=owner_turn_id,
-            ):
-                return self._resolve_autonomous(
-                    user_input,
-                    deep=True,
-                    model_profile=model_profile,
-                    conversation_context=conversation_context,
-                    owner_thread_id=owner_thread_id,
-                    owner_turn_id=owner_turn_id,
-                    attachment_material=attachment_material,
-                    resume_trace=resume_trace,
-                    resume_requested=resume_requested,
-                )
-            return self._retired_deep_trace()
         focused_query = conversation_search_query(user_input, conversation_context)
         run = None
         operation_id = ""

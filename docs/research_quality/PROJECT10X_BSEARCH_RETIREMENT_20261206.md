@@ -1,0 +1,9 @@
+# Project 10x: B-Search runtime retirement candidate
+
+User decision (2026-12-06): retire the old B-Search experiment, retain shared useful mechanisms; do not resurrect an independent runtime for historical comparison. This supersedes the 2026-11-21 preservation decision only for B-Search, not learner-state shadow isolation.
+
+Baseline 22d2c1b; parent adae84d82ad8b1b9d03caed62ac7fe88783017e5. The 2026-11-30 retirement audit §6 identifies research_shadow_seam as having no production entry. The old Standard/Deep continuation modules and lookup execution are absent/retired. Prior full-checkout grep of run_tool_agent showed only its definition, seam and tests. Retirement intentionally removes direct Python access to the old experiment/flags/schema; historical reproduction remains available at the immutable baseline.
+
+Remove engine/seam and exclusively old-loop tests. Preserve RSS/Atom parse_feed verbatim as standalone utility, not a newly exposed tool or equivalent full feed-discovery integration. Existing news RSS, gateway, link discovery, entry selection, evidence/claim helpers and notebook remain. Migrate six parser/transport tests and two sink tests; retain navigation and standalone goal/claim/window/notebook tests. Obsolete orchestration-specific states/quotas/flags retired, not counted as passed. Existing live safety/ownership/evidence tests untouched. No quality superiority claim or paid runs. Full reverse dependency scan, current import closure, lint, mypy and full backend/browser gates required. Unique feed discovery and numeric corroboration/coverage policy equivalence not established; review separately before main merge. Shared learner-state shadow isolation/sink unchanged. Historical docs retained.
+
+Touched physical lines excluding docs: 5381 -> 821, net -4560. Exact SLOC and dependency closure pending CI. Local checkout unavailable (DNS). Isolated candidate, not accepted or merged.

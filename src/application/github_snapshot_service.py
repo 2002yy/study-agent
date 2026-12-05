@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
+from src.env_config import env_int as _env_int
 from src.application.github_source_evidence import (
     match_line_range,
     primary_symbol_for_range,
@@ -21,14 +21,6 @@ from src.web.github_structure import RepositoryStructureIndex, evidence_for_rang
 
 
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_.-]+|[\u3400-\u9fff]+")
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 def _focused(value: str) -> str:

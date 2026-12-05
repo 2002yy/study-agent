@@ -7,11 +7,11 @@ read limits, and synthesis formatting testable without runtime orchestration.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import os
 import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from src.env_config import env_int as _env_int
 from src.domain.runtime_entities import WebLookupRun
 from src.news.digest import format_news_source_block
 
@@ -165,14 +165,6 @@ def _bounded_inherited_notes(parent: WebLookupRun) -> list[dict[str, str]]:
         )
         used_chars += len(facts)
     return notes
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 @dataclass(frozen=True)

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import hashlib
-import os
 from pathlib import PurePosixPath
 from typing import Any
 
+from src.env_config import env_int as _env_int
 from src.repositories.provider_cache_repository import (
     PROVIDER_CACHE_SCHEMA_VERSION,
     ProviderCacheRepository,
@@ -20,14 +20,6 @@ from src.web.semantic_impact import SymbolIdentity
 
 _SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java"}
 _TEST_PARTS = {"test", "tests", "__tests__"}
-
-
-def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
 
 
 def _source_path(path: str) -> bool:

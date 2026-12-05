@@ -3,6 +3,8 @@ from __future__ import annotations
 from concurrent.futures import TimeoutError as FutureTimeout
 from types import SimpleNamespace
 
+import pytest
+
 import src.tools.persistent_web_agent as persistent_web_agent
 from src.tools.persistent_web_agent import PersistentWebToolAgent
 from src.tools.web_agent import research_completion_gap
@@ -365,82 +367,59 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     )
 
 
-def test_a_short_but_normal_read_remains_answer_evidence(monkeypatch):
+@pytest.mark.parametrize(
+    ("url", "title", "body", "question", "usable"),
+    [
+        pytest.param(
+            "https://docs.example/note", "Short note",
+            "Dependency injection keeps construction outside the caller.",
+            "Research a short note", True, id="short-normal-body",
+        ),
+        pytest.param(
+            "https://docs.example/challenge", "Challenge",
+            "Please enable JavaScript to continue.",
+            "Research a challenge page", False, id="js-challenge",
+        ),
+    ],
+)
+def test_read_evidence_eligibility(monkeypatch, url, title, body, question, usable):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
-    service = FakeService()
 
     class StubGateway(FakeGateway):
         def read(self, url, *, max_chars, timeout=None, **kwargs):
             return {
                 "ok": True,
                 "url": url,
-                "title": "Short note",
-                "content": "Dependency injection keeps construction outside the caller.",
+                "title": title,
+                "content": body,
                 "method": "test_read",
             }
 
     def run_loop(_messages, *, execute_tool, **_kwargs):
-        result = execute_tool("web_read", {"url": "https://docs.example/note"})
-        return [
-            {
-                "name": "web_read",
-                "arguments": {"url": "https://docs.example/note"},
-                "result": result,
-            }
-        ]
+        arguments = {"url": url}
+        return [{
+            "name": "web_read",
+            "arguments": arguments,
+            "result": execute_tool("web_read", arguments),
+        }]
 
-    agent = PersistentWebToolAgent(
+    trace = PersistentWebToolAgent(
         gateway=StubGateway(),  # type: ignore[arg-type]
         run_loop=run_loop,
-        research_service=service,
-    )
-    trace = agent.resolve("Research a short note", research_intent=True)
+        research_service=FakeService(),
+    ).resolve(question, research_intent=True)
 
-    assert trace.used is True
-    assert len(trace.evidence_calls) == 1
+    assert trace.used is usable
     [read] = [call for call in trace.calls if call.get("name") == "web_read"]
-    assert read["result"]["read_usable"] is True
-    assert "answer_eligible" not in read["result"]
-    assert trace.to_dict()["used_sources"][0]["url"] == "https://docs.example/note"
-
-
-def test_a_js_challenge_page_is_not_answer_evidence(monkeypatch):
-    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
-    service = FakeService()
-
-    class ChallengeGateway(FakeGateway):
-        def read(self, url, *, max_chars, timeout=None, **kwargs):
-            return {
-                "ok": True,
-                "url": url,
-                "title": "Challenge",
-                "content": "Please enable JavaScript to continue.",
-                "method": "test_read",
-            }
-
-    def run_loop(_messages, *, execute_tool, **_kwargs):
-        result = execute_tool("web_read", {"url": "https://docs.example/challenge"})
-        return [
-            {
-                "name": "web_read",
-                "arguments": {"url": "https://docs.example/challenge"},
-                "result": result,
-            }
-        ]
-
-    agent = PersistentWebToolAgent(
-        gateway=ChallengeGateway(),  # type: ignore[arg-type]
-        run_loop=run_loop,
-        research_service=service,
-    )
-    trace = agent.resolve("Research a challenge page", research_intent=True)
-
-    assert trace.used is False
-    assert trace.evidence_calls == ()
-    [read] = [call for call in trace.calls if call.get("name") == "web_read"]
-    assert read["result"]["read_usable"] is False
-    assert read["result"]["answer_eligible"] is False
-    assert trace.to_dict()["used_sources"] == []
+    assert read["result"]["read_usable"] is usable
+    if usable:
+        assert len(trace.evidence_calls) == 1
+        assert "answer_eligible" not in read["result"]
+        assert trace.to_dict()["used_sources"][0]["url"] == url
+    else:
+        assert trace.evidence_calls == ()
+        assert read["result"]["answer_eligible"] is False
+        assert trace.to_dict()["used_sources"] == []
 
 
 def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):

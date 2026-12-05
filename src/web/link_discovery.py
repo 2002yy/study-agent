@@ -122,8 +122,7 @@ def classify_goal_candidate(terms: tuple[str, ...] | list[str], content: str, *,
                             window: int = 240) -> tuple[str, dict]:
     """CANDIDATE-level signal for one goal against one body: missing | explored only.
 
-    It can NEVER grant semantic support - that requires the independent claim verifier
-    (`research_claim_verifier`). The window rule only says "this body is worth checking",
+    It can NEVER grant semantic support. The window rule only says "this body is worth checking",
     so no caller can inherit evidence authority from a keyword pattern.
     """
     text = content or ""

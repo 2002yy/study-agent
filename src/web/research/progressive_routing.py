@@ -622,7 +622,7 @@ class SchedulingDecision:
     """What may be executed right now - never a read outcome.
 
     ``defer``, ``block_run`` and ``exhaust`` mean no attempt happened, so they
-    must not create a ``RuntimeReadOutcome``; they are policy provenance only.
+    must not create a read outcome; they are policy provenance only.
     """
 
     candidate_id: str

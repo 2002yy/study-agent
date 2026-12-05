@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from src.env_config import env_flag as _env_flag
 from src.news.article_extractor import (
     article_method_label as _article_method_label,
     decode_html_payload as _decode_html_payload,
@@ -79,13 +80,6 @@ def _prune_article_cache(now: float) -> None:
 
 
 # ── Reader backend settings ────────────────────────────────────────────
-
-
-def _env_flag(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def jina_fallback_enabled() -> bool:
