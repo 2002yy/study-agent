@@ -359,20 +359,15 @@ class ExternalDataPolicyChatService(ChatService):
 
             task_contract = replace(default_contract("explain_back"), source_policy="local_only")
         operation_id = command.operation_id or new_id("op")
-        thread = self.repository.acquire_chat_operation(
-            thread.id,
-            operation_id,
+        thread, reserved_existing, cancel_check = self._acquire_preparation(
+            command, existing, retry_parent, thread.id, turn_id, operation_id,
             settings_snapshot={
                 **settings,
                 "conversationInstruction": command.conversation_instruction,
                 "taskIntent": task_contract.task_intent,
             },
-        )
-        reserved_existing = self._reserve_chat_turn(
-            command, existing, retry_parent, thread.id, turn_id, operation_id,
             now=utc_now,
         )
-        cancel_check = self._make_cancel_check(turn_id, operation_id)
         # G16 decisions 5-8: per-session memory consent. The grant lives in
         # the thread snapshot; a fresh frontend consent marker persists it
         # once via CAS. A failed CAS fails the turn closed (declined).
@@ -490,17 +485,12 @@ class ExternalDataPolicyChatService(ChatService):
                 plan=pedagogy_plan,
             )
             cancel_check("retrieval")
-            rag_result = self.dependencies.retrieve_local_knowledge(
-                retrieval_plan.private_query,
+            rag = self._retrieve_preparation_rag(
+                command, retrieval_plan,
                 enabled=(command.rag_enabled and decision.local_retrieval_allowed),
                 force=(retrieval_plan.force_retrieval and decision.local_retrieval_allowed),
-                top_k=command.rag_chat_top_k or command.rag_top_k,
-                retrieval_mode=command.rag_retrieval_mode,
-                min_score=command.rag_min_score,
                 should_cancel=_poll_cancel(self.repository, turn_id, operation_id),
             )
-            rag = rag_result.to_dict()
-            rag["query_plan"] = retrieval_plan.to_dict()
             # G14: thread-scoped temporary attachments join retrieval with
             # priority over the long-term corpus (acceptance gate 2). Only
             # `ready` chunks exist in the temp index, so processing files

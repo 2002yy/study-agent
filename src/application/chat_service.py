@@ -106,7 +106,7 @@ from src.pedagogy.evaluation import PedagogyEvalRun, PedagogyEvaluationService
 from src.pedagogy.evidence import EvidenceDisclosurePolicy, build_evidence_units
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
 from src.rag.cancellation import RetrievalCancelled
-from src.rag.query_plan import build_retrieval_query_plan
+from src.rag.query_plan import RetrievalQueryPlan, build_retrieval_query_plan
 from src.repositories.runtime_repository import RuntimeRepository
 from src.role_manager import build_role_prompt
 from src.router import route_request
@@ -608,6 +608,37 @@ class ChatService:
         ):
             return self._start_turn(command)
 
+    def _acquire_preparation(
+        self, command: ChatCommand, existing: ChatTurn | None,
+        retry_parent: ChatTurn | None, thread_id: str, turn_id: str,
+        operation_id: str, *, settings_snapshot: dict[str, Any],
+        now: Callable[[], str],
+    ) -> tuple[ChatThread, ChatTurn | None, Callable[[str], None]]:
+        """Acquire the lease, reserve the turn, then construct its cancel fence."""
+        thread = self.repository.acquire_chat_operation(
+            thread_id, operation_id, settings_snapshot=settings_snapshot,
+        )
+        reserved_existing = self._reserve_chat_turn(
+            command, existing, retry_parent, thread.id, turn_id, operation_id,
+            now=now,
+        )
+        return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
+
+    def _retrieve_preparation_rag(
+        self, command: ChatCommand, retrieval_plan: RetrievalQueryPlan, *,
+        enabled: bool, force: bool, should_cancel: Callable[[], bool],
+    ) -> dict[str, Any]:
+        """Execute the caller-authorized local query and preserve its provenance."""
+        rag_result = self.dependencies.retrieve_local_knowledge(
+            retrieval_plan.private_query, enabled=enabled, force=force,
+            top_k=command.rag_chat_top_k or command.rag_top_k,
+            retrieval_mode=command.rag_retrieval_mode, min_score=command.rag_min_score,
+            should_cancel=should_cancel,
+        )
+        rag = rag_result.to_dict()
+        rag["query_plan"] = retrieval_plan.to_dict()
+        return rag
+
     def _reserve_chat_turn(
         self, command: ChatCommand, existing: ChatTurn | None,
         retry_parent: ChatTurn | None, thread_id: str, turn_id: str,
@@ -744,19 +775,14 @@ class ChatService:
             raise ValueError(f"Chat turn already exists: {turn_id}")
         thread = self.repository.ensure_chat_thread(thread_id)
         operation_id = command.operation_id or new_id("op")
-        thread = self.repository.acquire_chat_operation(
-            thread.id,
-            operation_id,
+        thread, reserved_existing, cancel_check = self._acquire_preparation(
+            command, existing, retry_parent, thread.id, turn_id, operation_id,
             settings_snapshot={
                 **settings,
                 "conversationInstruction": command.conversation_instruction,
             },
-        )
-        reserved_existing = self._reserve_chat_turn(
-            command, existing, retry_parent, thread.id, turn_id, operation_id,
             now=utc_now,
         )
-        cancel_check = self._make_cancel_check(turn_id, operation_id)
         base_reply = ""
         try:
             cancel_check("route")
@@ -886,17 +912,12 @@ class ChatService:
                 plan=pedagogy_plan,
             )
             cancel_check("retrieval")
-            rag_result = self.dependencies.retrieve_local_knowledge(
-                retrieval_plan.private_query,
+            rag = self._retrieve_preparation_rag(
+                command, retrieval_plan,
                 enabled=command.rag_enabled,
                 force=retrieval_plan.force_retrieval,
-                top_k=command.rag_chat_top_k or command.rag_top_k,
-                retrieval_mode=command.rag_retrieval_mode,
-                min_score=command.rag_min_score,
                 should_cancel=_poll_cancel(self.repository, turn_id, operation_id),
             )
-            rag = rag_result.to_dict()
-            rag["query_plan"] = retrieval_plan.to_dict()
             cancel_check("web_tools")
             from src.external_data_policy import decide_web_use
 
