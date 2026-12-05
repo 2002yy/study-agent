@@ -8,8 +8,8 @@ permissions:
   contents: read
 env:
   BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
-  MAIN_SNAPSHOT: 52e044e9bacd7fa5d2bc6611345b9b868f08f323
-  CANDIDATE: 795baae6af95f2fdb4322c89b7ea135236e77469
+  MAIN_SNAPSHOT: 1cf21b5cbd5bb845c07265a82673758294a5b767
+  CANDIDATE: f9b16fae2fbadd2c24d06ec1c7cd119dc375d5ad
 jobs:
   inventory:
     runs-on: ubuntu-24.04
