@@ -3,7 +3,7 @@ from __future__ import annotations
 from urllib.error import HTTPError
 
 from src.web.github_history import GitHubHistoryService
-from src.web.github_work_items import GitHubWorkItemService
+from src.web.github_paginated_work_items import PaginatedGitHubWorkItemService
 
 
 REPO = "https://github.com/openai/example"
@@ -47,6 +47,16 @@ def _not_found(url: str) -> HTTPError:
 
 
 def _pr_provider(url: str, **_kwargs):
+    for sha in (BASE_SHA, HEAD_SHA):
+        if url.endswith(f"/repos/openai/example/commits/{sha}"):
+            return {
+                "sha": sha,
+                "commit": {
+                    "tree": {"sha": "tree-" + sha[:8]},
+                    "message": "commit " + sha[:7],
+                },
+                "parents": [],
+            }
     if url.endswith("/repos/openai/example/pulls/7"):
         return {
             "number": 7,
@@ -240,7 +250,7 @@ def _threads(_query: str, variables: dict) -> dict:
 
 def test_pull_request_combines_commits_files_reviews_threads_and_checks(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "test-" + "token")
-    service = GitHubWorkItemService(
+    service = PaginatedGitHubWorkItemService(
         FakeHistory(),  # type: ignore[arg-type]
         request_json=_pr_provider,
         request_graphql=_threads,
@@ -301,7 +311,7 @@ def test_issue_returns_comments_events_and_linked_commits():
             ]
         raise AssertionError(f"unexpected URL: {url}")
 
-    result = GitHubWorkItemService(
+    result = PaginatedGitHubWorkItemService(
         FakeHistory(), request_json=provider  # type: ignore[arg-type]
     ).issue(REPO, 9)
 
@@ -316,7 +326,7 @@ def test_checks_returns_explicit_unavailable_when_both_providers_fail():
     def provider(url: str, **_kwargs):
         raise _not_found(url)
 
-    result = GitHubWorkItemService(
+    result = PaginatedGitHubWorkItemService(
         FakeHistory(), request_json=provider  # type: ignore[arg-type]
     ).checks(REPO, ref=HEAD_SHA)
 
@@ -349,7 +359,7 @@ def test_ci_logs_redact_credentials_and_keep_bounded_tail():
             "failure: assertion mismatch",
         ]
     )
-    service = GitHubWorkItemService(
+    service = PaginatedGitHubWorkItemService(
         FakeHistory(),  # type: ignore[arg-type]
         request_json=provider,
         request_text=lambda _url, **_kwargs: raw_log,
