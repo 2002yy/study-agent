@@ -332,6 +332,34 @@ def _validated_observations(
     return review_run_id, packet_items, manifest_items, observations
 
 
+def _calibrate_observations(
+    observations: Mapping[str, ReviewObservation],
+    manifest_items: Mapping[str, Mapping[str, object]],
+    provenance: ReviewerProvenance,
+) -> tuple[list[str], CalibrationResult]:
+    """Calibrate one already selected cohort, preserving observation order."""
+    control_ids = [
+        blind_case_id for blind_case_id, _ in observations.items()
+        if manifest_items[blind_case_id]["variant"] in CONTROL_VARIANTS
+    ]
+    controls = [
+        ReviewedControl(str(manifest_items[blind_case_id]["variant"]),
+                        observations[blind_case_id])
+        for blind_case_id in control_ids
+    ]
+    clean = [
+        observation
+        for blind_case_id, observation in observations.items()
+        if manifest_items[blind_case_id]["variant"] == VARIANT_ACTUAL
+    ]
+    calibration = check_calibration(
+        reviewer_provenance=provenance,
+        control_observations=controls,
+        clean_answer_observations=clean,
+    )
+    return control_ids, calibration
+
+
 def ingest_review_run(
     *,
     packet: Mapping[str, object],
@@ -362,24 +390,8 @@ def ingest_review_run(
         raw_response_bytes=raw_response_bytes,
     )
 
-    control_ids = [
-        blind_case_id for blind_case_id, _ in observations.items()
-        if manifest_items[blind_case_id]["variant"] in CONTROL_VARIANTS
-    ]
-    controls = [
-        ReviewedControl(str(manifest_items[blind_case_id]["variant"]),
-                        observations[blind_case_id])
-        for blind_case_id in control_ids
-    ]
-    clean = [
-        observation
-        for blind_case_id, observation in observations.items()
-        if manifest_items[blind_case_id]["variant"] == VARIANT_ACTUAL
-    ]
-    calibration = check_calibration(
-        reviewer_provenance=next(iter(observations.values())).provenance,
-        control_observations=controls,
-        clean_answer_observations=clean,
+    control_ids, calibration = _calibrate_observations(
+        observations, manifest_items, next(iter(observations.values())).provenance,
     )
     return _ingest_artifact(
         review_run_id=review_run_id,
@@ -617,26 +629,13 @@ def ingest_holdout_review_run(
     cluster_results: dict[str, object] = {}
     cluster_pass: dict[str, bool] = {}
     for cluster_id in cluster_order:
-        control_ids = [
-            blind_case_id for blind_case_id, _ in observations.items()
-            if str(manifest_items[blind_case_id]["cluster_id"]) == cluster_id
-            and manifest_items[blind_case_id]["variant"] in CONTROL_VARIANTS
-        ]
-        controls = [
-            ReviewedControl(str(manifest_items[blind_case_id]["variant"]),
-                            observations[blind_case_id])
-            for blind_case_id in control_ids
-        ]
-        clean = [
-            observation
+        cluster_observations = {
+            blind_case_id: observation
             for blind_case_id, observation in observations.items()
             if str(manifest_items[blind_case_id]["cluster_id"]) == cluster_id
-            and manifest_items[blind_case_id]["variant"] == VARIANT_ACTUAL
-        ]
-        result = check_calibration(
-            reviewer_provenance=provenance,
-            control_observations=controls,
-            clean_answer_observations=clean,
+        }
+        control_ids, result = _calibrate_observations(
+            cluster_observations, manifest_items, provenance,
         )
         cluster_pass[cluster_id] = result.calibration_pass
         verdicts = dict(zip(control_ids, result.controls, strict=True))
