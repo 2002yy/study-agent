@@ -28,7 +28,6 @@ from src.application.chat_service import (
     inline_research_validation_plan,
     attachment_context_block,
     _session_settings,
-    _tool_context,
     _web_context_provenance,
 )
 from src.application.helpers import load_frontend_settings, resolve_context_mode
@@ -50,7 +49,6 @@ from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import build_retrieval_query_plan
 from src.task_contract import resolve_turn_task_contract
 from src.task_intent import SourcePolicy, TaskIntent
-from src.tools.web_agent import WebToolTrace
 
 WEB_CONSENT_MARKER = "__STUDY_AGENT_WEB_CONSENT__"
 EXTERNAL_DATA_AUDIT_VERSION = 2
@@ -521,57 +519,13 @@ class ExternalDataPolicyChatService(ChatService):
                     command.answer_only and command.web_context.strip()
                 ),
             )
-            if web_use.run_tools:
-                from src.application.research_continuity import (
-                    resume_kwargs,
-                    resume_trace_for_turn,
-                )
-
-                resume_requested = is_continuation or _research_resume_requested(
-                    command
-                )
-                resume_trace = (
-                    resume_trace_for_turn(
-                        existing,
-                        repository=self.repository,
-                        thread_id=thread.id,
-                        resume_requested=resume_requested,
-                    )
-                    if resume_requested
-                    else None
-                )
-                research_context = (
-                    _tool_context(command.chat_history)
-                    if decision.history_allowed
-                    else ""
-                )
-                instruction = str(
-                    getattr(command, "conversation_instruction", "") or ""
-                ).strip()
-                if instruction:
-                    # The user's explicit constraint is task material, not a
-                    # model guess: hand it to the research planner verbatim.
-                    research_context = (
-                        f"{research_context}\n\nUser constraints (verbatim): {instruction}"
-                    ).strip()
-                web_tools = self.dependencies.resolve_web_tools(
-                    command.user_input,
-                    model_profile=route["model_profile"],
-                    conversation_context=research_context,
-                    owner_thread_id=thread.id,
-                    owner_turn_id=turn_id,
-                    attachment_material=selected_attachment_material,
-                    research_intent=task_contract.task_intent == "research",
-                    history_allowed=decision.history_allowed,
-                    deep_requested=False,  # Explicit research is selected by the request text.
-                    **resume_kwargs(
-                        self.dependencies.resolve_web_tools,
-                        resume_trace,
-                        requested=resume_requested,
-                    ),
-                )
-            else:
-                web_tools = WebToolTrace(enabled=False)
+            web_tools = self._resolve_preparation_web(
+                command, existing, thread.id, turn_id,
+                route=route, attachment_material=selected_attachment_material,
+                run_tools=web_use.run_tools, is_continuation=is_continuation,
+                research_intent=task_contract.task_intent == "research",
+                history_allowed=decision.history_allowed,
+            )
             rag["web_tools"] = {
                 **web_tools.to_dict(),
                 "policy_reason": web_use.reason,

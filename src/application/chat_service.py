@@ -639,6 +639,55 @@ class ChatService:
         rag["query_plan"] = retrieval_plan.to_dict()
         return rag
 
+    def _resolve_preparation_web(
+        self, command: ChatCommand, existing: ChatTurn | None, thread_id: str,
+        turn_id: str, *, route: dict[str, Any], attachment_material: list[dict[str, Any]],
+        run_tools: bool, is_continuation: bool, research_intent: bool,
+        history_allowed: bool | None = None,
+    ) -> WebToolTrace:
+        """Execute a caller-authorized research request with same-thread continuity.
+
+        None retains the legacy resolver signature and context. The policy path
+        supplies an explicit history permission and forwards user constraints.
+        """
+        if not run_tools:
+            return WebToolTrace(enabled=False)
+        from src.application.research_continuity import resume_kwargs, resume_trace_for_turn
+
+        resume_requested = is_continuation or _research_resume_requested(command)
+        resume_trace = (
+            resume_trace_for_turn(
+                existing, repository=self.repository, thread_id=thread_id,
+                resume_requested=resume_requested,
+            )
+            if resume_requested else None
+        )
+        research_context = (
+            _tool_context(command.chat_history) if history_allowed is not False else ""
+        )
+        policy_kwargs: dict[str, Any] = {}
+        if history_allowed is not None:
+            instruction = str(getattr(command, "conversation_instruction", "") or "").strip()
+            if instruction:
+                research_context = (
+                    f"{research_context}\n\nUser constraints (verbatim): {instruction}"
+                ).strip()
+            policy_kwargs["history_allowed"] = history_allowed
+        return self.dependencies.resolve_web_tools(
+            command.user_input,
+            model_profile=route["model_profile"],
+            conversation_context=research_context,
+            owner_thread_id=thread_id,
+            owner_turn_id=turn_id,
+            attachment_material=attachment_material,
+            research_intent=research_intent,
+            deep_requested=False,
+            **policy_kwargs,
+            **resume_kwargs(
+                self.dependencies.resolve_web_tools, resume_trace, requested=resume_requested,
+            ),
+        )
+
     def _reserve_chat_turn(
         self, command: ChatCommand, existing: ChatTurn | None,
         retry_parent: ChatTurn | None, thread_id: str, turn_id: str,
@@ -933,44 +982,12 @@ class ChatService:
                     command.answer_only and command.web_context.strip()
                 ),
             )
-            if web_use.run_tools:
-                from src.application.research_continuity import (
-                    resume_kwargs,
-                    resume_trace_for_turn,
-                )
-
-                resume_requested = is_continuation or _research_resume_requested(
-                    command
-                )
-                resume_trace = (
-                    resume_trace_for_turn(
-                        existing,
-                        repository=self.repository,
-                        thread_id=thread.id,
-                        resume_requested=resume_requested,
-                    )
-                    if resume_requested
-                    else None
-                )
-                web_tools = self.dependencies.resolve_web_tools(
-                    command.user_input,
-                    model_profile=route["model_profile"],
-                    conversation_context=_tool_context(command.chat_history),
-                    owner_thread_id=thread.id,
-                    owner_turn_id=turn_id,
-                    attachment_material=selected_attachment_material,
-                    research_intent=bool(
-                        (route.get("task_contract") or {}).get("task_intent") == "research"
-                    ),
-                    deep_requested=False,  # Memory scope is not a research instruction.
-                    **resume_kwargs(
-                        self.dependencies.resolve_web_tools,
-                        resume_trace,
-                        requested=resume_requested,
-                    ),
-                )
-            else:
-                web_tools = WebToolTrace(enabled=False)
+            web_tools = self._resolve_preparation_web(
+                command, existing, thread.id, turn_id,
+                route=route, attachment_material=selected_attachment_material,
+                run_tools=web_use.run_tools, is_continuation=is_continuation,
+                research_intent=bool((route.get("task_contract") or {}).get("task_intent") == "research"),
+            )
             rag["web_tools"] = {**web_tools.to_dict(), "policy_reason": web_use.reason}
             # A research turn that read real pages keeps its publication gate:
             # the plan is built from those reads instead of being absent (which
