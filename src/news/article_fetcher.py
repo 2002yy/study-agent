@@ -46,11 +46,14 @@ class ArticleReadResult:
     reason: str = ""
     author: str = ""
     links: tuple[dict[str, Any], ...] = ()
+    truncated: bool = False
+    page_count: int = 0
+    pages_with_text: int = 0
 
 
 # ── Cache ─────────────────────────────────────────────────────────────
 
-_ARTICLE_CACHE: dict[str, tuple[float, str, str, str, str, tuple[dict[str, Any], ...]]] = {}
+_ARTICLE_CACHE: dict[str, tuple[float, str, str, str, str, tuple[dict[str, Any], ...], dict[str, Any]]] = {}
 _ARTICLE_CACHE_TTL = 1800
 _ARTICLE_CACHE_MAX_SIZE = 32
 
@@ -309,6 +312,7 @@ def fetch_article_read_result(
 
     cached = _ARTICLE_CACHE.get(cache_key)
     if cached and cached[1] and now - cached[0] < _ARTICLE_CACHE_TTL:
+        cached_meta = cached[6] if len(cached) > 6 else {}
         return ArticleReadResult(
             ok=True,
             text=cached[1],
@@ -317,6 +321,9 @@ def fetch_article_read_result(
             requested_url=url,
             final_url=cached[4] if len(cached) > 4 else "",
             links=cached[5] if len(cached) > 5 else (),
+            truncated=bool(cached_meta.get("truncated")),
+            page_count=int(cached_meta.get("pages") or 0),
+            pages_with_text=int(cached_meta.get("pages_with_text") or 0),
         )
 
     try:
@@ -333,29 +340,35 @@ def fetch_article_read_result(
                     content_type=content_type,
                     reason=reason,
                 )
-            text = raw_content.pdf_text(
+            parsed = raw_content.extract_pdf_text(
                 data, max_chars=max_chars, deadline=read_deadline
             )
-            if text:
-                _ARTICLE_CACHE[cache_key] = (now, text, "pdf_text", "", final_url or url, ())
+            if parsed.text:
+                _ARTICLE_CACHE[cache_key] = (
+                    now, parsed.text, "pdf_text", "", final_url or url, (),
+                    {
+                        "truncated": parsed.truncated,
+                        "pages": parsed.total_pages,
+                        "pages_with_text": parsed.pages_with_text,
+                    },
+                )
                 return ArticleReadResult(
                     ok=True,
-                    text=text,
+                    text=parsed.text,
                     method="pdf_text",
                     requested_url=url,
                     final_url=final_url,
                     content_type=content_type,
+                    truncated=parsed.truncated,
+                    page_count=parsed.total_pages,
+                    pages_with_text=parsed.pages_with_text,
                 )
             return ArticleReadResult(
                 ok=False,
                 requested_url=url,
                 final_url=final_url,
                 content_type=content_type,
-                reason=(
-                    "pdf_parse_timeout"
-                    if time.monotonic() >= read_deadline
-                    else "pdf_unreadable"
-                ),
+                reason=parsed.reason or "pdf_unreadable",
             )
 
         payload, final_url, content_type, reason = _fetch_html_payload(
@@ -372,25 +385,35 @@ def fetch_article_read_result(
                     url, timeout=timeout, max_bytes=max(max_bytes, 12_000_000)
                 )
                 if not reason:
-                    text = raw_content.pdf_text(
+                    parsed = raw_content.extract_pdf_text(
                         data, max_chars=max_chars, deadline=read_deadline
                     )
-                    if text:
-                        _ARTICLE_CACHE[cache_key] = (now, text, "pdf_text", "", final_url or url, ())
+                    if parsed.text:
+                        _ARTICLE_CACHE[cache_key] = (
+                            now, parsed.text, "pdf_text", "", final_url or url, (),
+                            {
+                                "truncated": parsed.truncated,
+                                "pages": parsed.total_pages,
+                                "pages_with_text": parsed.pages_with_text,
+                            },
+                        )
                         return ArticleReadResult(
                             ok=True,
-                            text=text,
+                            text=parsed.text,
                             method="pdf_text",
                             requested_url=url,
                             final_url=final_url,
                             content_type=content_type,
+                            truncated=parsed.truncated,
+                            page_count=parsed.total_pages,
+                            pages_with_text=parsed.pages_with_text,
                         )
                     return ArticleReadResult(
                         ok=False,
                         requested_url=url,
                         final_url=final_url,
                         content_type=content_type,
-                        reason="pdf_unreadable",
+                        reason=parsed.reason or "pdf_unreadable",
                     )
             else:
                 # JSON and other non-HTML text still arrives through the same
@@ -420,7 +443,7 @@ def fetch_article_read_result(
             else:
                 text, method = raw_content.render_raw(kind, payload, max_chars)
             if text:
-                _ARTICLE_CACHE[cache_key] = (now, text, method, "", final_url or url, ())
+                _ARTICLE_CACHE[cache_key] = (now, text, method, "", final_url or url, (), {})
                 return ArticleReadResult(
                     ok=True,
                     text=text,
@@ -452,7 +475,7 @@ def fetch_article_read_result(
                 section = raw_content.section_text(html, fragment, max_chars)
                 if section:
                     _ARTICLE_CACHE[cache_key] = (
-                        now, section, "section_text", "", final_url or url, ()
+                        now, section, "section_text", "", final_url or url, (), {}
                     )
                     return ArticleReadResult(
                         ok=True,
@@ -497,7 +520,7 @@ def fetch_article_read_result(
                     )
                 _ARTICLE_CACHE[cache_key] = (
                     now, text, local_result.method, local_result.author,
-                    final_url or url, link_items,
+                    final_url or url, link_items, {},
                 )
                 return ArticleReadResult(
                     ok=True,
@@ -513,7 +536,7 @@ def fetch_article_read_result(
         fallback_url = final_url or url
         text, method = _try_firecrawl(fallback_url, timeout=timeout, max_chars=max_chars)
         if text:
-            _ARTICLE_CACHE[cache_key] = (now, text, method, "", fallback_url, ())
+            _ARTICLE_CACHE[cache_key] = (now, text, method, "", fallback_url, (), {})
             return ArticleReadResult(
                 ok=True,
                 text=text,
@@ -524,7 +547,7 @@ def fetch_article_read_result(
 
         text, method = _try_jina(fallback_url, timeout=timeout, max_chars=max_chars)
         if text:
-            _ARTICLE_CACHE[cache_key] = (now, text, method, "", fallback_url, ())
+            _ARTICLE_CACHE[cache_key] = (now, text, method, "", fallback_url, (), {})
             return ArticleReadResult(
                 ok=True,
                 text=text,
@@ -549,7 +572,7 @@ def fetch_article_read_result(
     except Exception as exc:
         text, method = _try_firecrawl(url, timeout=timeout, max_chars=max_chars)
         if text:
-            _ARTICLE_CACHE[cache_key] = (now, text, method, "", url, ())
+            _ARTICLE_CACHE[cache_key] = (now, text, method, "", url, (), {})
             return ArticleReadResult(
                 ok=True,
                 text=text,
@@ -559,7 +582,7 @@ def fetch_article_read_result(
 
         text, method = _try_jina(url, timeout=timeout, max_chars=max_chars)
         if text:
-            _ARTICLE_CACHE[cache_key] = (now, text, method, "", url, ())
+            _ARTICLE_CACHE[cache_key] = (now, text, method, "", url, (), {})
             return ArticleReadResult(
                 ok=True,
                 text=text,

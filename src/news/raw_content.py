@@ -13,6 +13,7 @@ JSON mid-object; when a table has merged cells, skip it and say so.
 from __future__ import annotations
 
 import csv
+from dataclasses import dataclass
 import io
 import time
 import json
@@ -404,63 +405,190 @@ def subtitle_text(payload: str, kind: str, max_chars: int = 20_000) -> str:
     return clamp(header + "\n" + "\n".join(lines), max_chars)
 
 
+#: Below this many characters a PDF is treated as "sparse" and the layout
+#: extractor gets one recovery pass over the pages that produced no text.
+PDF_MIN_USABLE_CHARS = 200
+
+
+@dataclass(frozen=True)
+class PdfTextResult:
+    """Text plus why it is (in)complete; never raises."""
+
+    text: str = ""
+    reason: str = ""
+    total_pages: int = 0
+    pages_with_text: int = 0
+    pages_failed: int = 0
+    pages_empty: int = 0
+    truncated: bool = False
+
+
+def _pdf_reader_pages(reader: Any) -> list[Any]:
+    pages = reader.pages
+    return list(pages)
+
+
+def _pdf_page_text(page: Any, *, layout: bool) -> str:
+    if layout:
+        text = page.extract_text(extraction_mode="layout") or ""
+    else:
+        text = page.extract_text() or ""
+    return " ".join(str(text).split())
+
+
+def extract_pdf_text(
+    data: bytes,
+    max_chars: int = 20_000,
+    max_pages: int = 20,
+    deadline: float | None = None,
+) -> PdfTextResult:
+    """Extract PDF text with a bounded second parse and an explicit outcome.
+
+    The first pass uses pypdf's plain extractor. When it yields too little text
+    or a page raises, a second pass retries only those pages with the layout
+    extractor, which uses a different reconstruction path and can recover text
+    the plain pass misses. Both passes share one ``deadline`` (a
+    ``time.monotonic()`` instant), so recovery cannot outlive the read budget.
+
+    The reason is attributed, not collapsed into "unreadable":
+
+    * ``pdf_parser_unavailable`` - pypdf is not installed
+    * ``pdf_invalid``            - the bytes are not a PDF pypdf can open
+    * ``pdf_encrypted``          - a password-protected PDF
+    * ``pdf_no_pages``           - a valid PDF with no pages
+    * ``pdf_no_text_layer``      - pages exist but carry no extractable text
+    * ``pdf_parse_error``        - every page raised during extraction
+    * ``pdf_parse_timeout``      - the budget ended before any text was produced
+    """
+
+    try:
+        from pypdf import PdfReader
+    except Exception:  # noqa: BLE001 - optional dependency
+        return PdfTextResult(reason="pdf_parser_unavailable")
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if getattr(reader, "is_encrypted", False):
+            try:
+                decrypted = bool(reader.decrypt(""))
+            except Exception:  # noqa: BLE001 - encrypted beyond empty password
+                decrypted = False
+            if not decrypted:
+                return PdfTextResult(reason="pdf_encrypted")
+        pages = _pdf_reader_pages(reader)
+    except Exception:  # noqa: BLE001 - not a readable PDF
+        return PdfTextResult(reason="pdf_invalid")
+
+    total = len(pages)
+    if total == 0:
+        return PdfTextResult(reason="pdf_no_pages")
+
+    limit = min(total, max(1, int(max_pages)))
+    page_text: dict[int, str] = {}
+    failed: set[int] = set()
+    empty: set[int] = set()
+    stopped_early = False
+    hit_chars = False
+    collected = 0
+
+    def budget_left() -> bool:
+        return deadline is None or time.monotonic() < deadline
+
+    for index in range(limit):
+        if not budget_left():
+            stopped_early = True
+            break
+        try:
+            text = _pdf_page_text(pages[index], layout=False)
+        except Exception:  # noqa: BLE001 - one bad page must not drop the rest
+            failed.add(index)
+            continue
+        if text:
+            page_text[index] = text
+            collected += len(text)
+        else:
+            empty.add(index)
+        if collected >= max_chars:
+            hit_chars = True
+            break
+
+    # Recovery pass: only pages that produced nothing, and only while the same
+    # read budget still has time. Pages that already yielded text are kept.
+    if not page_text or failed or collected < PDF_MIN_USABLE_CHARS:
+        if not budget_left():
+            # Recovery was needed but the read had no time left for it.
+            stopped_early = True
+        else:
+            for index in sorted(failed | empty):
+                if not budget_left():
+                    stopped_early = True
+                    break
+                try:
+                    text = _pdf_page_text(pages[index], layout=True)
+                except Exception:  # noqa: BLE001 - layout is a best-effort retry
+                    continue
+                if text:
+                    page_text[index] = text
+                    collected += len(text)
+                    failed.discard(index)
+                    empty.discard(index)
+                    if collected >= max_chars:
+                        hit_chars = True
+                        break
+
+    truncated = stopped_early or hit_chars or limit < total
+    if not page_text:
+        if stopped_early:
+            reason = "pdf_parse_timeout"
+        elif failed:
+            reason = "pdf_parse_error"
+        else:
+            reason = "pdf_no_text_layer"
+        return PdfTextResult(
+            reason=reason,
+            total_pages=total,
+            pages_failed=len(failed),
+            pages_empty=len(empty),
+            truncated=truncated,
+        )
+
+    info = getattr(reader, "metadata", None) or {}
+    title = str(getattr(info, "title", "") or "")
+    header = (
+        f"[pdf] {total} pages; extracted {len(page_text)}/{limit} as plain text "
+        "(layout, tables and images are not preserved)"
+    )
+    if stopped_early or hit_chars:
+        header += "; stopped at the read budget, later pages were not parsed"
+    elif limit < total:
+        header += f"; only the first {limit} pages were parsed"
+    if failed:
+        header += f"; {len(failed)} page(s) failed to parse"
+    if empty:
+        header += f"; {len(empty)} page(s) had no text layer"
+    if title.strip():
+        header += f"; title={title.strip()[:160]}"
+    body = "\n\n".join(f"[page {index + 1}]\n{page_text[index]}" for index in sorted(page_text))
+    return PdfTextResult(
+        text=clamp(header + "\n" + body, max_chars),
+        total_pages=total,
+        pages_with_text=len(page_text),
+        pages_failed=len(failed),
+        pages_empty=len(empty),
+        truncated=truncated,
+    )
+
+
 def pdf_text(
     data: bytes,
     max_chars: int = 20_000,
     max_pages: int = 20,
     deadline: float | None = None,
 ) -> str:
-    """Extract plain text from a PDF; layout, tables and images are not kept.
+    """Extract plain text from a PDF; see :func:`extract_pdf_text`."""
 
-    `deadline` is a `time.monotonic()` instant. Text extraction is CPU work
-    that runs after the download has already finished, so a fetch timeout cannot
-    bound it: a dense patent page can take close to a minute, and twenty of them
-    outlive any per-read budget. The loop therefore stops before the next page
-    once the deadline passes or `max_chars` is reached, and returns what it
-    already extracted (the header says it was truncated).
-    """
-
-    try:
-        from pypdf import PdfReader
-    except Exception:  # noqa: BLE001 - optional dependency
-        return ""
-    try:
-        reader = PdfReader(io.BytesIO(data))
-    except Exception:  # noqa: BLE001 - not a readable PDF
-        return ""
-    total = len(reader.pages)
-    pages: list[str] = []
-    collected = 0
-    truncated = False
-    for index, page in enumerate(reader.pages[:max_pages], start=1):
-        if deadline is not None and time.monotonic() >= deadline:
-            truncated = True
-            break
-        try:
-            text = page.extract_text() or ""
-        except Exception:  # noqa: BLE001 - one bad page must not drop the rest
-            continue
-        text = " ".join(text.split())
-        if text:
-            pages.append(f"[page {index}]\n{text}")
-            collected += len(text)
-        if collected >= max_chars:
-            truncated = True
-            break
-    if not pages:
-        return ""
-    info = getattr(reader, "metadata", None) or {}
-    title = str(getattr(info, "title", "") or "")
-    extracted = len(pages)
-    header = (
-        f"[pdf] {total} pages; extracted {extracted} as plain text "
-        "(layout, tables and images are not preserved)"
-    )
-    if truncated:
-        header += "; stopped at the read budget, later pages were not parsed"
-    if title.strip():
-        header += f"; title={title.strip()[:160]}"
-    return clamp(header + "\n" + "\n\n".join(pages), max_chars)
+    return extract_pdf_text(
+        data, max_chars=max_chars, max_pages=max_pages, deadline=deadline
+    ).text
 
 
 def page_toc(html: str, base_url: str, limit: int = 40, max_chars: int = 2000) -> str:

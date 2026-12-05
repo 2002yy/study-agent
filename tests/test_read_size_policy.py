@@ -81,7 +81,11 @@ def test_a_pdf_endpoint_without_a_dot_pdf_suffix_is_fetched_as_a_binary(monkeypa
 
     monkeypatch.setattr(article_fetcher, "_fetch_binary_payload", binary)
     monkeypatch.setattr(article_fetcher, "_fetch_html_payload", html)
-    monkeypatch.setattr(article_fetcher.raw_content, "pdf_text", lambda data, **kwargs: "pdf body")
+    monkeypatch.setattr(
+        article_fetcher.raw_content,
+        "extract_pdf_text",
+        lambda data, **kwargs: article_fetcher.raw_content.PdfTextResult(text="pdf body"),
+    )
 
     result = article_fetcher.fetch_article_read_result(
         "https://www.mdpi.com/2673-3951/7/1/27/pdf#2#3#2", timeout=5
@@ -105,7 +109,11 @@ def test_a_pdf_content_type_seen_after_the_html_probe_gets_the_binary_cap(monkey
 
     monkeypatch.setattr(article_fetcher, "_fetch_html_payload", html)
     monkeypatch.setattr(article_fetcher, "_fetch_binary_payload", binary)
-    monkeypatch.setattr(article_fetcher.raw_content, "pdf_text", lambda data, **kwargs: "pdf body")
+    monkeypatch.setattr(
+        article_fetcher.raw_content,
+        "extract_pdf_text",
+        lambda data, **kwargs: article_fetcher.raw_content.PdfTextResult(text="pdf body"),
+    )
 
     result = article_fetcher.fetch_article_read_result(
         "https://example.com/download?id=7", timeout=5
