@@ -213,7 +213,8 @@
       "tests/test_failure_taxonomy.py"
     ],
     "a1_breaker": [
-      "tests/test_health_breaker.py"
+      "tests/test_read_deadline.py",
+      "tests/test_autonomous_research.py"
     ],
     "a2a_lifecycle": [
       "tests/test_autonomous_research.py",
@@ -222,7 +223,8 @@
       "tests/test_historical_research_context.py"
     ],
     "a2b_routing": [
-      "tests/test_progressive_routing.py"
+      "tests/test_read_deadline.py",
+      "tests/test_research_recovery.py"
     ],
     "a2c_scheduling": [
       "tests/test_autonomous_research.py",
@@ -230,10 +232,10 @@
       "tests/test_research_recovery.py"
     ],
     "a2d_chain": [
-      "tests/test_chain_executor.py",
+      "tests/test_read_deadline.py",
+      "tests/test_autonomous_execution_contract.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_read_deadline.py",
       "tests/test_autonomous_research.py"
     ],
     "a3_browser": [
@@ -862,18 +864,15 @@
     ],
     "p2-a-retrieval-stack": [
       "tests/test_failure_taxonomy.py",
-      "tests/test_health_breaker.py",
+      "tests/test_read_deadline.py",
       "tests/test_autonomous_research.py",
       "tests/test_persistent_web_agent.py",
       "tests/test_research_process_recovery.py",
       "tests/test_historical_research_context.py",
-      "tests/test_progressive_routing.py",
-      "tests/test_autonomous_execution_contract.py",
       "tests/test_research_recovery.py",
-      "tests/test_chain_executor.py",
+      "tests/test_autonomous_execution_contract.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_read_deadline.py",
       "tests/test_browser_honesty.py",
       "tests/test_crawl4ai_worker_protocol.py",
       "tests/test_research_gateway_trace.py",

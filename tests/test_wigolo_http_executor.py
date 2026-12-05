@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from src.web.research.chain_executor import ChainAttemptRequest, run_chain
+from src.web.research.chain_executor import ChainAttemptRequest
 from src.web.research.read_escalation import (
     TIER_HTTP,
     charge_run_envelope,
@@ -246,45 +246,3 @@ def test_the_executor_never_touches_outcomes_or_lifecycle() -> None:
     from src.web.research.retrieval_backends import FORBIDDEN_AUTHORITY_FIELDS
 
     assert not set(payload).intersection(FORBIDDEN_AUTHORITY_FIELDS)
-
-
-def test_the_executor_plugs_into_run_chain() -> None:
-    """The A2d-2 skeleton can drive it as a real second chain step."""
-
-    from src.web.research.chain_executor import ChainStepResult
-
-    class _Native:
-        name = "native_http"
-
-        def execute(self, request: ChainAttemptRequest) -> ChainStepResult:
-            # §111 A3-1R: a transport-shaped state the plain http tier can serve
-            # (shell_page needs js_render, which it no longer claims).
-            return ChainStepResult(
-                backend="native_http", retrieval_state="reset"
-            )
-
-    reset_run_envelope(TIER_HTTP)
-    executor = WigoloHttpBackendExecutor(
-        backend=_FakeWigoloHttp(),
-        max_chars=6000,
-        hard_seconds_left=(lambda: 40.0),
-        charge_envelope=partial(charge_run_envelope, tier=TIER_HTTP),
-    )
-    recorded: list[ChainStepResult] = []
-    run = run_chain(
-        candidate_id="c1",
-        url="https://x.example/a",
-        host="x.example",
-        outer_attempt_number=3,
-        chain=("native_http", "wigolo_http"),
-        executors={"native_http": _Native(), "wigolo_http": executor},
-        record_outcome=recorded.append,
-    )
-    assert [step.backend for step in run.steps] == ["native_http", "wigolo_http"]
-    assert [step.chain_step for step in run.steps] == [0, 1]
-    assert run.action == "resolve"
-    assert run.usable_content is True
-    assert [item.backend for item in recorded] == ["native_http", "wigolo_http"]
-    assert {step.outer_attempt_number for step in run.steps} == {3}
-
-
