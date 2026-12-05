@@ -1,0 +1,44 @@
+name: Project 10x baseline probe
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-baseline.yml
+      - tools/project10x_inventory.py
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Immutable tracked-file inventory
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/project10x-report"
+          python tools/project10x_inventory.py "$BASELINE" > "$RUNNER_TEMP/project10x-report/baseline.json"
+          python tools/project10x_inventory.py "$BASELINE" --summary | tee "$RUNNER_TEMP/project10x-report/baseline-summary.json"
+      - name: Independent language-aware line count
+        run: |
+          set -euo pipefail
+          if ! command -v cloc >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y cloc
+          fi
+          cloc --version | tee "$RUNNER_TEMP/project10x-report/cloc-version.txt"
+          mkdir -p "$RUNNER_TEMP/project10x-source"
+          git archive "$BASELINE" | tar -x -C "$RUNNER_TEMP/project10x-source"
+          cd "$RUNNER_TEMP/project10x-source"
+          cloc --skip-uniqueness --by-file --json --out="$RUNNER_TEMP/project10x-report/cloc.json" .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-baseline
+          path: ${{ runner.temp }}/project10x-report/
+          retention-days: 14
