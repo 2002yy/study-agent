@@ -241,3 +241,92 @@ def test_several_reads_of_one_source_stay_separate_in_the_state_block():
     assert "S01 R01 docs.example" in read_line
     assert "S01 R02 docs.example" in read_line
     assert "seen_unread" not in block
+
+def test_a_js_shell_read_is_not_reported_as_read_ok():
+    evidence = [
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://shell.example/page"},
+            "result": {
+                "ok": True,
+                "url": "https://shell.example/page",
+                "content": "Please enable JavaScript to continue.",
+                "kind": "web_page",
+            },
+        }
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=3)
+
+    assert "read_ok" not in block
+    assert "read_unusable: shell.example (js_shell)" in block
+    assert "seen_unread" not in block
+
+
+def test_a_short_read_is_read_ok_with_a_short_hint():
+    evidence = [
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://docs.example/short"},
+            "result": {
+                "ok": True,
+                "url": "https://docs.example/short",
+                "content": "short but valid body",
+                "kind": "web_page",
+            },
+        }
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=3)
+
+    assert "read_ok: docs.example 20 chars (short)" in block
+    assert "read_unusable" not in block
+
+
+def test_an_explicitly_ineligible_read_is_not_reported_as_read_ok():
+    evidence = [
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://video.example/watch"},
+            "result": {
+                "ok": True,
+                "url": "https://video.example/watch",
+                "content": "page chrome only",
+                "kind": "web_page",
+                "answer_eligible": False,
+            },
+        }
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=3)
+
+    assert "read_ok" not in block
+    assert "read_unusable: video.example (not_answer_eligible)" in block
+
+
+def test_a_failed_read_is_not_listed_as_an_unread_candidate():
+    evidence = [
+        {
+            "name": "web_search",
+            "arguments": {"query": "q"},
+            "result": {
+                "results": [
+                    {"title": "Dead page", "url": "https://dead.example/doc"}
+                ]
+            },
+        },
+        {
+            "name": "web_read",
+            "arguments": {"url": "https://dead.example/doc"},
+            "result": {
+                "ok": False,
+                "url": "https://dead.example/doc",
+                "error_code": "http_403",
+            },
+        },
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=3)
+
+    assert "read_failed: dead.example (http_403)" in block
+    assert "seen_unread" not in block
