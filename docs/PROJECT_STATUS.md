@@ -6,6 +6,20 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-06 研究工作上下文压缩保真度（P2）
+
+- **问题**：压缩后的旧工具结果只保留 `ok/url/title/method/chars/error` 等字段，丢失
+  `source_id` / `read_id` / `kind` / `read_usable` / `answer_eligible` 与页完整度；
+  后续轮次无法复用引用身份，也可能把视频、音频或 PDF 读取当成普通网页。
+- **修订**：`_SUMMARY_KEYS` 增加身份、可用性与完整度字段；目录读取保留前 5 个
+  `entries` 与 `entries_total`，检索结果继续保留前 5 个 URL 与总数；即使进入
+  “只留元数据”的第二趟压缩，`source_id` 等身份字段仍保留。
+- 删除从未被使用的 `COMPRESSED_NOTE` 常量，避免死契约。
+- **测试**：`test_tool_loop_working_context.py` 新增 2 项并强化 metadata-only 用例；
+  定向 **87 passed**；Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P2`、`loop=static`、`owner=research/context`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=working_context_identity_fidelity`.
+
 ### 2026-12-06 PDF 第二解析路径（P1）
 
 - **根因**：PDF 只有 pypdf plain 一趟解析，失败或空页直接归为 `pdf_unreadable`；既不能恢复，
