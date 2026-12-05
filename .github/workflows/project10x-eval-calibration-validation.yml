@@ -1,0 +1,44 @@
+name: Project 10x benchmark calibration preservation
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-eval-calibration-validation.yml
+permissions:
+  contents: read
+env:
+  CANDIDATE: 36d5606d17cd48e876dd4a6cc2bcaf833ee1e4c8
+  BASE_SNAPSHOT: 7406646283151a83dd578b0b087c5c0b870b7ee5
+  PYTHONPATH: .
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and benchmark authority impact set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --check "$BASE_SNAPSHOT" HEAD
+          ruff check src tests tools
+          mapfile -t tests < <(git ls-files 'tests/test_release_benchmark*.py' 'tests/test_research_quality*.py')
+          test "${#tests[@]}" -gt 0
+          printf 'IMPACT %s\n' "${tests[@]}"
+          python -m pytest -q --tb=short "${tests[@]}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Mypy baseline
+        run: |
+          outcome=success
+          timeout 120s mypy --explicit-package-bases src/ > mypy.log 2>&1 || outcome=failure
+          python tools/check_mypy_baseline.py --log mypy.log --baseline config/mypy_baseline.json --outcome "$outcome"
