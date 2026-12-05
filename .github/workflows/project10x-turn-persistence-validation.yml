@@ -1,0 +1,46 @@
+name: Project 10x chat turn persistence
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-turn-persistence-validation.yml
+permissions:
+  contents: read
+env:
+  CANDIDATE: 77213d9f16129710271ea65b4730da79f1876882
+  BASE_SNAPSHOT: 107c6ff6fef70dce3e9fecaf2fab4db578f2a6f1
+  PYTHONPATH: .
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and turn-write impact set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE_SNAPSHOT" HEAD
+          git diff --check "$BASE_SNAPSHOT" HEAD
+          ruff check src tests tools
+          mapfile -t tests < <(git grep -l -E 'add_chat_turn|upsert_chat_turn|complete_chat_turn_with_pedagogy' -- 'tests/test_*.py')
+          test "${#tests[@]}" -gt 0
+          mapfile -t tests < <(printf '%s\n' "${tests[@]}" tests/test_chat_service.py tests/test_chat_turn_cancellation.py tests/test_external_data_policy.py tests/test_pr143_binder_cancel_fence.py tests/test_pr143_sync_cancel_fence.py tests/test_chat_lifecycle_e2e.py | sort -u)
+          printf 'IMPACT %s\n' "${tests[@]}"
+          python -m pytest -q --tb=short "${tests[@]}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Mypy baseline
+        run: |
+          outcome=success
+          timeout 120s mypy --explicit-package-bases src/ > mypy.log 2>&1 || outcome=failure
+          python tools/check_mypy_baseline.py --log mypy.log --baseline config/mypy_baseline.json --outcome "$outcome"
