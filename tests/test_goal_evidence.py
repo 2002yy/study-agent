@@ -2,11 +2,9 @@
 tests/test_evidence_loop.py). These tests pin the narrowed contract."""
 from __future__ import annotations
 
-import json
-
 from src.web.link_discovery import classify_goal_candidate
 from src.web.research_tool_agent import AgentBudget, run_tool_agent
-from tests.test_research_tool_agent import FakeGateway
+from tests.test_research_tool_agent import FakeGateway, make_completion as _completion
 
 MECHANISM = (
     "多版本并发控制通过保留旧版本行来实现一致性：因为每个事务读取自己的快照，"
@@ -38,16 +36,6 @@ def test_conflicting_wording_is_only_a_candidate_signal():
     status, evidence = classify_goal_candidate(("快照", "阻塞"), text)
     assert status == "explored"                     # a flag, never a verdict
     assert evidence.get("conflict")
-
-
-def _completion(actions, seen):
-    seq = list(actions)
-
-    def run(**kwargs):
-        seen.append(json.loads(kwargs["messages"][-1]["content"]))
-        return json.dumps(seq.pop(0))
-
-    return run
 
 
 def test_agent_records_evidence_per_goal_and_keeps_records_apart():

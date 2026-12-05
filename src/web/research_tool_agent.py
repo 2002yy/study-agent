@@ -115,21 +115,11 @@ def parse_action(raw: Any) -> dict[str, str]:
         if not query:
             raise ValueError("action_query")
         return {"tool": "search", "query": query, "reason": reason}
-    if tool == "feed":
+    if tool in {"feed", "read_page", "follow"}:
         url = str(raw.get("url") or "").strip()
         if not _public_url(url):
             raise ValueError("action_private_url")
-        return {"tool": "feed", "url": url, "reason": reason}
-    if tool == "read_page":
-        url = str(raw.get("url") or "").strip()
-        if not _public_url(url):
-            raise ValueError("action_private_url")
-        return {"tool": "read_page", "url": url, "reason": reason}
-    if tool == "follow":
-        url = str(raw.get("url") or "").strip()
-        if not _public_url(url):
-            raise ValueError("action_private_url")
-        return {"tool": "follow", "url": url, "reason": reason}
+        return {"tool": tool, "url": url, "reason": reason}
     return {"tool": "finish", "reason": reason}
 
 

@@ -5,20 +5,10 @@ import json
 
 from src.web.research_notebook import ResearchNotebook, view_size
 from src.web.research_tool_agent import AgentBudget, run_tool_agent
-from tests.test_research_tool_agent import FakeGateway
+from tests.test_research_tool_agent import FakeGateway, make_completion as _completion
 
 ROUND_ONE_BODY = ("多版本并发控制通过保留旧版本行来实现一致性：因为每个事务读取自己的快照，"
                   "读操作不会阻塞写操作。") * 4
-
-
-def _completion(actions, seen):
-    seq = list(actions)
-
-    def run(**kwargs):
-        seen.append(json.loads(kwargs["messages"][-1]["content"]))
-        return json.dumps(seq.pop(0))
-
-    return run
 
 
 def test_notebook_keeps_round_one_evidence_late_in_the_run():

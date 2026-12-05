@@ -3,8 +3,6 @@ gate still rejects guesses, the candidate pipeline is traceable with split state
 budgets are unchanged, and an ineligible candidate is never recommended."""
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from src.application.research_shadow_seam import (
@@ -14,7 +12,7 @@ from src.application.research_shadow_seam import (
     BSEARCH_SHADOW_MAX_SEARCHES,
 )
 from src.web.research_tool_agent import AgentBudget, run_tool_agent
-from tests.test_research_tool_agent import FakeGateway
+from tests.test_research_tool_agent import FakeGateway, make_completion as _completion
 
 
 @pytest.fixture(autouse=True)
@@ -22,16 +20,6 @@ def _assume_public_hosts(monkeypatch):
     import src.web.research_tool_agent as agent
 
     monkeypatch.setattr(agent, "host_resolves_public", lambda host: True)
-
-
-def _completion(actions, seen):
-    seq = list(actions)
-
-    def run(**kwargs):
-        seen.append(json.loads(kwargs["messages"][-1]["content"]))
-        return json.dumps(seq.pop(0))
-
-    return run
 
 
 def _read_rows(trace):

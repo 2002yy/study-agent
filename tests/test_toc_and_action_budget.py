@@ -18,7 +18,7 @@ from src.application.research_shadow_seam import (
 )
 from src.web.link_discovery import looks_like_navigation
 from src.web.research_tool_agent import AgentBudget, run_tool_agent
-from tests.test_research_tool_agent import FakeGateway
+from tests.test_research_tool_agent import FakeGateway, make_completion as _completion
 
 
 @pytest.fixture(autouse=True)
@@ -34,16 +34,6 @@ PROSE_TEXT = (
     "多版本并发控制让每个事务看到一致的快照，因此读操作不会阻塞写操作，写操作也不会阻塞读"
     "操作；PostgreSQL 通过保留旧版本行来实现这一点。" * 3
 )
-
-
-def _completion(actions, seen):
-    seq = list(actions)
-
-    def run(**kwargs):
-        seen.append(json.loads(kwargs["messages"][-1]["content"]))
-        return json.dumps(seq.pop(0))
-
-    return run
 
 
 def test_looks_like_navigation_distinguishes_index_from_prose():

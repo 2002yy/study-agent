@@ -36,10 +36,12 @@ class FakeGateway:
         return {"ok": True, "url": url, "content": "relevant body text about the topic"}
 
 
-def make_completion(actions):
+def make_completion(actions, seen=None):
     seq = list(actions)
 
     def completion(**kwargs):
+        if seen is not None:
+            seen.append(json.loads(kwargs["messages"][-1]["content"]))
         return json.dumps(seq.pop(0))
 
     return completion

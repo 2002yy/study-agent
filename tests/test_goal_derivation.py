@@ -5,17 +5,7 @@ import json
 
 from src.web.link_discovery import derive_sub_goals, question_terms
 from src.web.research_tool_agent import AgentBudget, run_tool_agent
-from tests.test_research_tool_agent import FakeGateway
-
-
-def _completion(actions, seen):
-    seq = list(actions)
-
-    def run(**kwargs):
-        seen.append(json.loads(kwargs["messages"][-1]["content"]))
-        return json.dumps(seq.pop(0))
-
-    return run
+from tests.test_research_tool_agent import FakeGateway, make_completion as _completion
 
 
 def test_two_clause_question_splits_into_two_goals():
