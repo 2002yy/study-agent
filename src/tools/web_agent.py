@@ -13,6 +13,15 @@ from src.news.url_normalizer import canonicalize_url, document_identity
 from src.web.answer_evidence import assemble_answer_evidence
 from src.web.query_normalizer import normalize_web_query
 from src.web.read_budget import MEDIA_SECONDS, read_budget_seconds
+from src.web.research.read_adequacy import (
+    BLOCKED_SHAPES,
+    READ_EMPTY,
+    READ_FAILED,
+    READ_USABLE,
+    SHORT_CHAR_THRESHOLD,
+    classify_read_outcome,
+    classify_reader_result,
+)
 from src.web.research_recovery import recovery_summary
 from src.web.site_pool import platform_map_instruction
 from src.web.tool_evidence import (
@@ -48,6 +57,21 @@ def _state_url_key(url: str) -> str:
     return document_identity(url) or canonicalize_url(url) or url
 
 
+def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
+    """Name why a read is not usable evidence, for the model-facing state.
+
+    Uses the same precedence as ``classify_read_outcome`` so the label cannot
+    contradict the decision that produced it.
+    """
+
+    if outcome == READ_EMPTY:
+        return "empty_body"
+    if result.get("answer_eligible") is False or result.get("read_usable") is False:
+        return "not_answer_eligible"
+    shape = classify_reader_result(result).shape
+    return shape if shape in BLOCKED_SHAPES else "unusable"
+
+
 def build_research_state(
     evidence: list[dict[str, Any]],
     *,
@@ -64,8 +88,9 @@ def build_research_state(
     """
 
     searches: list[tuple[str, int]] = []
-    read_ok: dict[str, tuple[str, int, str, str]] = {}
-    read_urls: set[str] = set()
+    read_ok: dict[str, tuple[str, int, str, str, bool]] = {}
+    read_unusable: dict[str, tuple[str, str]] = {}
+    read_attempted: set[str] = set()
     read_failed: dict[str, tuple[str, str]] = {}
     seen: dict[str, tuple[str, str]] = {}
     duplicates = 0
@@ -96,10 +121,17 @@ def build_research_state(
             if not url:
                 continue
             key = _state_url_key(url)
-            if result.get("ok") is True:
+            read_attempted.add(key)
+            outcome = classify_read_outcome(result)
+            if outcome == READ_USABLE:
                 read_failed.pop(key, None)
-                read_urls.add(key)
+                read_unusable.pop(key, None)
                 read_id = str(result.get("read_id") or "")
+                body = str(result.get("content") or result.get("readme") or "")
+                short = (
+                    str(result.get("kind") or "web_page") == "web_page"
+                    and len(body) < SHORT_CHAR_THRESHOLD
+                )
                 # One source can hold several reads (a section, a video window,
                 # a comment page). Keying by read keeps them all visible; a
                 # plain URL read still collapses to a single entry.
@@ -107,12 +139,13 @@ def build_research_state(
                     read_id or key,
                     (
                         _state_domain(url),
-                        len(str(result.get("content") or "")),
+                        len(body),
                         str(result.get("source_id") or ""),
                         read_id,
+                        short,
                     ),
                 )
-            else:
+            elif outcome == READ_FAILED:
                 read_failed.setdefault(
                     key,
                     (
@@ -125,13 +158,18 @@ def build_research_state(
                         ),
                     ),
                 )
+            else:
+                read_unusable.setdefault(
+                    key,
+                    (_state_domain(url), _read_outcome_reason(result, outcome)),
+                )
 
     unread = [
         (title, domain)
         for key, (title, domain) in seen.items()
-        if key not in read_urls
+        if key not in read_attempted
     ]
-    if not searches and not read_ok and not read_failed and not seen:
+    if not searches and not read_ok and not read_unusable and not read_failed and not seen:
         return ""
 
     lines = [f"[research_state] next round {next_round}/{max_rounds}"]
@@ -148,7 +186,16 @@ def build_research_state(
                 f"{source_id + ' ' if source_id else ''}"
                 f"{read_id + ' ' if read_id else ''}"
                 f"{domain or 'unknown'} {chars} chars"
-                for domain, chars, source_id, read_id in read_ok.values()
+                f"{' (short)' if short else ''}"
+                for domain, chars, source_id, read_id, short in read_ok.values()
+            )
+        )
+    if read_unusable:
+        lines.append(
+            "read_unusable: "
+            + ", ".join(
+                f"{domain or 'unknown'} ({reason})"
+                for domain, reason in read_unusable.values()
             )
         )
     if read_failed:
@@ -205,17 +252,16 @@ def research_completion_gap(
 
     * no tool ran at all,
     * every search returned zero results,
-    * every read failed,
+    * every read failed or returned no usable body,
     * candidates were found but no page body was read,
-    * the model says information is missing while candidates remain unread,
-    * reads succeeded but produced a JS shell / anti-bot page / short document.
+    * the model says information is missing while candidates remain unread.
 
-    With at least one adequate read, a text-only answer is accepted: evidence
-    volume is never a completion target. The message names specific next
-    actions so a retry cannot blindly repeat the same failed call.
+    A short but readable document is evidence: only a failed read, an empty
+    body, a JS shell, an anti-bot page or an explicit refusal continues the
+    turn. With at least one usable read, a text-only answer is accepted:
+    evidence volume is never a completion target. The message names specific
+    next actions so a retry cannot blindly repeat the same failed call.
     """
-
-    from src.web.research.read_adequacy import classify_reader_result
 
     text = str(final_text or "").strip()
     finish = str(finish_reason or "").strip().lower()
@@ -235,8 +281,10 @@ def research_completion_gap(
         )
 
     searches: list[tuple[str, int]] = []
-    read_ok: list[dict[str, Any]] = []
-    read_failed: list[tuple[str, str]] = []
+    usable_reads: list[dict[str, Any]] = []
+    unusable_reads: list[tuple[str, str]] = []
+    failed_reads: list[tuple[str, str]] = []
+    read_attempts = 0
     candidates: dict[str, tuple[str, str]] = {}
     attempted: set[str] = set()
     for entry in evidence:
@@ -266,10 +314,12 @@ def research_completion_gap(
                 continue
             key = _state_url_key(url)
             attempted.add(key)
-            if result.get("ok") is True:
-                read_ok.append(result)
-            else:
-                read_failed.append(
+            read_attempts += 1
+            outcome = classify_read_outcome(result)
+            if outcome == READ_USABLE:
+                usable_reads.append(result)
+            elif outcome == READ_FAILED:
+                failed_reads.append(
                     (
                         _state_domain(url),
                         _state_text(
@@ -279,6 +329,10 @@ def research_completion_gap(
                             40,
                         ),
                     )
+                )
+            else:
+                unusable_reads.append(
+                    (_state_domain(url), _read_outcome_reason(result, outcome))
                 )
 
     unread = [
@@ -291,22 +345,44 @@ def research_completion_gap(
         signal in text.casefold() for signal in _COMPLETION_MISSING_SIGNALS
     )
 
-    if not read_ok and read_failed and not unread:
-        reasons = ", ".join(f"{domain} ({reason})" for domain, reason in read_failed[:3])
+    if not usable_reads and unusable_reads and not unread:
+        shapes = ", ".join(sorted({reason for _, reason in unusable_reads}))
+        return (
+            f"The reads returned no usable body ({shapes}). This is an "
+            "extraction failure, not proof the information is missing. Retry "
+            'those URLs with mode="browse" or read a different source before '
+            "answering."
+        )
+    if not usable_reads and failed_reads and not unread:
+        reasons = ", ".join(
+            f"{domain} ({reason})" for domain, reason in failed_reads[:3]
+        )
         return (
             f"Every read failed: {reasons}. A failed tool is not a failed "
             'research task. Retry the same URL with mode="browse" for dynamic '
             "pages or community threads, or read a different candidate. Do not "
             "conclude that the information does not exist yet."
         )
-    if not read_ok and unread:
+    if not usable_reads and unread:
+        if not read_attempts:
+            return (
+                "You found candidates but have not read any page body. Read the "
+                "most authoritative one now (official docs, source code, or the "
+                "original post) before finishing. Unread candidates:\n"
+                f"{unread_lines}"
+            )
+        reasons = ", ".join(
+            f"{domain} ({reason})"
+            for domain, reason in (unusable_reads + failed_reads)[:3]
+        )
         return (
-            "You found candidates but have not read any page body. Read the "
-            "most authoritative one now (official docs, source code, or the "
-            "original post) before finishing. Unread candidates:\n"
+            f"{read_attempts} read attempt(s) returned no usable body"
+            f"{': ' + reasons if reasons else ''}. Retry them with "
+            'mode="browse" or read an unread candidate before answering. '
+            "Unread candidates:\n"
             f"{unread_lines}"
         )
-    if not read_ok and searches and all(count == 0 for _, count in searches):
+    if not usable_reads and searches and all(count == 0 for _, count in searches):
         return (
             "All searches returned zero results. Empty results do not prove "
             "the topic does not exist. Retry with different keywords, another "
@@ -321,24 +397,6 @@ def research_completion_gap(
             "Read them before concluding. If they also fail, say specifically "
             "which source and which access problem blocked the answer."
         )
-
-    page_reads = [
-        result
-        for result in read_ok
-        if str(result.get("kind") or "web_page") == "web_page"
-    ]
-    if page_reads:
-        from src.web.research.read_adequacy import BLOCKED_SHAPES, classify_reader_result
-
-        shapes = {classify_reader_result(result).shape for result in page_reads}
-        if shapes and shapes <= BLOCKED_SHAPES:
-            rendered = ", ".join(sorted(shapes))
-            return (
-                "The reads returned no usable body "
-                f"({rendered}). This is an extraction failure, not proof the "
-                'information is missing. Retry those URLs with mode="browse" '
-                "or read a different source before answering."
-            )
     return None
 
 
