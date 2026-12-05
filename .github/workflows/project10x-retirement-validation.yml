@@ -1,0 +1,96 @@
+name: Project 10x B-Search retirement validation
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-retirement-validation.yml
+permissions:
+  contents: read
+env:
+  BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
+  PARENT: adae84d82ad8b1b9d03caed62ac7fe88783017e5
+  CANDIDATE: 0104fa76c1f50e7e196824d62cee6126f632b650
+  PYTHONPATH: .
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Whole repository reverse dependencies and exact diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --check "$BASELINE" HEAD
+          git diff --stat "$PARENT" HEAD
+          echo "=== Before: retained and retired module references (non-documentation) ==="
+          git grep -nE 'research_shadow_seam|research_tool_agent|run_tool_agent|BSEARCH_(STANDARD|LOOKUP|DEEP)_SHADOW|research_claims|research_claim_verifier|research_gap_planner|research_notebook|shadow_telemetry_sink|submit_shadow_bounded|entry_selection|link_discovery' "$PARENT" -- src tests tools frontend config .github .env.example ':!*.md' ':!*.jsonl' || test "$?" -eq 1
+          echo "=== After: all remaining references to retired files or flags ==="
+          if git grep -nE 'research_shadow_seam|research_tool_agent|run_tool_agent|BSEARCH_(STANDARD|LOOKUP|DEEP)_SHADOW|test_(deep_page_candidates|discovery_recovery|escalation_chain|extraction_gate|hop_accounting|model_call_accounting|toc_and_action_budget)' -- src tests tools frontend config .github .env.example ':!*.md' ':!*.jsonl'; then
+            echo "Review remaining retired references; do not merge."
+            exit 1
+          fi
+      - name: Check standalone tests and test paths
+        run: |
+          python - <<'PY'
+          import ast, pathlib, subprocess, json
+          retired = ["research_shadow_seam", "research_tool_agent", "test_deep_page_candidates", "test_discovery_recovery", "test_escalation_chain", "test_extraction_gate", "test_hop_accounting", "test_model_call_accounting", "test_toc_and_action_budget"]
+          for p in pathlib.Path("tests").rglob("*.py"):
+              ast.parse(p.read_text(encoding="utf-8-sig"), filename=str(p))
+          gates = json.loads(pathlib.Path("tests/stage_gates.json").read_text())
+          for name, paths in gates["impact_sets"].items():
+              for path in paths:
+                  assert pathlib.Path(path).exists(), (name, path)
+          print("AST parsed; all impact-set paths exist")
+          PY
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt --disable-pip-version-check --timeout 30 --retries 5
+      - name: L0 and retained tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          ruff check src tests tools
+          git diff --check "$BASELINE" HEAD
+          python -m pytest -q --tb=short tests/test_feed_and_safe_transport.py tests/test_shadow_telemetry_sink.py tests/test_navigation_classification.py tests/test_goal_derivation.py tests/test_goal_evidence.py tests/test_goal_completion.py tests/test_research_notebook.py tests/test_window_qualification.py tests/test_evidence_loop.py tests/test_shadow_isolation.py tests/test_safe_http_doh.py tests/test_safe_http_limits.py tests/test_link_discovery.py tests/test_autonomous_research.py tests/test_persistent_web_agent.py tests/test_autonomous_execution_contract.py
+      - name: Mypy baseline
+        shell: bash
+        run: |
+          outcome=success
+          timeout 120s mypy --explicit-package-bases src/ > mypy.log 2>&1 || outcome=failure
+          python tools/check_mypy_baseline.py --log mypy.log --baseline config/mypy_baseline.json --outcome "$outcome"
+      - name: Full backend regression
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest tests -q --tb=short --durations=20 2>&1 | tee pytest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-retirement-validation
+          path: |
+            pytest.log
+            mypy.log
+          retention-days: 14
