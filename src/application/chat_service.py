@@ -85,6 +85,7 @@ from src.domain.answer_validation import (
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
 from src.llm_client import async_stream_chat, chat, stream_chat
 from src.interactive_restore import (
+    RestoreOutcome,
     resolve_command_restore,
     restore_context_block,
     restore_record,
@@ -103,7 +104,7 @@ from src.mode_manager import load_runtime_modes
 from src.performance_budget import chat_max_tokens, interactive_reply_budget
 from src.pedagogy.engine import PedagogyEngine
 from src.pedagogy.evaluation import PedagogyEvalRun, PedagogyEvaluationService
-from src.pedagogy.evidence import EvidenceDisclosurePolicy, build_evidence_units
+from src.pedagogy.evidence import DisclosedEvidence, EvidenceDisclosurePolicy, build_evidence_units
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import RetrievalQueryPlan, build_retrieval_query_plan
@@ -688,6 +689,57 @@ class ChatService:
             ),
         )
 
+    def _append_preparation_context(
+        self, command: ChatCommand, thread_id: str, turn_id: str, *,
+        route: dict[str, Any], context_blocks: list[str],
+        disclosed: DisclosedEvidence, attachment_material: list[dict[str, Any]],
+    ) -> RestoreOutcome | None:
+        """Append already selected evidence, explicit attachments and restore state in order."""
+        route["evidence_disclosure"] = disclosed.policy
+        if disclosed.private_context:
+            context_blocks.append(disclosed.private_context)
+        if disclosed.context:
+            context_blocks.append(disclosed.context)
+        attachment_block = attachment_context_block(
+            self.repository, turn_id, material=attachment_material
+        )
+        if attachment_block:
+            context_blocks.append(attachment_block)
+        restore = resolve_command_restore(self.repository, thread_id, command)
+        if restore is not None:
+            context_blocks.append(restore_context_block(restore))
+            route["interactive_restore"] = restore_record(restore)
+        return restore
+
+    def _build_preparation_messages(
+        self, command: ChatCommand, *, route: dict[str, Any], role_prompt: str,
+        memory_bundle: dict[str, str], chat_history: list[dict[str, Any]],
+        runtime_modes: Any, context_mode: str, context_blocks: list[str],
+        effective_instruction: str, pedagogy_plan: PedagogyTurnPlan,
+        learning_state: LearningState, restore: RestoreOutcome | None,
+    ) -> list[dict[str, Any]]:
+        """Build messages from caller-approved inputs; do not make privacy decisions here."""
+        return self.dependencies.build_messages(
+            user_input=command.user_input,
+            role_prompt=role_prompt,
+            mode=route["mode"],
+            memory_bundle=memory_bundle,
+            chat_history=chat_history,
+            relationship_mode=command.relationship_mode,
+            runtime_modes=runtime_modes,
+            context_mode=context_mode,
+            rag_context="\n\n".join(context_blocks),
+            scene=command.scene,
+            conversation_instruction=effective_instruction,
+            pedagogy_plan=pedagogy_plan,
+            learning_state=learning_state,
+            interactive_target=(
+                (restore.request.id, restore.request.revision)
+                if restore is not None
+                else None
+            ),
+        )
+
     def _reserve_chat_turn(
         self, command: ChatCommand, existing: ChatTurn | None,
         retry_parent: ChatTurn | None, thread_id: str, turn_id: str,
@@ -1034,20 +1086,10 @@ class ChatService:
                 units=evidence_units,
                 plan=pedagogy_plan,
             )
-            route["evidence_disclosure"] = disclosed.policy
-            if disclosed.private_context:
-                context_blocks.append(disclosed.private_context)
-            if disclosed.context:
-                context_blocks.append(disclosed.context)
-            attachment_block = attachment_context_block(
-                self.repository, turn_id, material=selected_attachment_material
+            restore = self._append_preparation_context(
+                command, thread.id, turn_id, route=route, context_blocks=context_blocks,
+                disclosed=disclosed, attachment_material=selected_attachment_material,
             )
-            if attachment_block:
-                context_blocks.append(attachment_block)
-            restore = resolve_command_restore(self.repository, thread.id, command)
-            if restore is not None:
-                context_blocks.append(restore_context_block(restore))
-                route["interactive_restore"] = restore_record(restore)
             if web_tool_error and not web_tools.used:
                 context_blocks.append(
                     "联网搜索未获得可信来源。必须明确说明本回答未使用联网来源；"
@@ -1055,25 +1097,13 @@ class ChatService:
                 )
             if continuation_instruction:
                 context_blocks.append(continuation_instruction)
-            messages = self.dependencies.build_messages(
-                user_input=command.user_input,
-                role_prompt=role_prompt,
-                mode=route["mode"],
-                memory_bundle=memory_bundle,
+            messages = self._build_preparation_messages(
+                command, route=route, role_prompt=role_prompt, memory_bundle=memory_bundle,
                 chat_history=command.chat_history,
-                relationship_mode=command.relationship_mode,
-                runtime_modes=runtime_modes,
-                context_mode=context_mode,
-                rag_context="\n\n".join(context_blocks),
-                scene=command.scene,
-                conversation_instruction=effective_instruction,
+                runtime_modes=runtime_modes, context_mode=context_mode,
+                context_blocks=context_blocks, effective_instruction=effective_instruction,
                 pedagogy_plan=pedagogy_plan,
-                learning_state=learning_state,
-                interactive_target=(
-                    (restore.request.id, restore.request.revision)
-                    if restore is not None
-                    else None
-                ),
+                learning_state=learning_state, restore=restore,
             )
             base_reply = ""
             if is_continuation:
