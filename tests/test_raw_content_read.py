@@ -287,7 +287,11 @@ def test_pdf_payload_is_extracted_as_text(monkeypatch):
         lambda url, timeout, max_bytes: (b"%PDF-1.4", url, "application/pdf", ""),
     )
     monkeypatch.setattr(
-        raw_content, "pdf_text", lambda data, max_chars=20_000, deadline=None: "[pdf] 2 pages\n[page 1]\nbody"
+        raw_content,
+        "extract_pdf_text",
+        lambda data, max_chars=20_000, deadline=None: raw_content.PdfTextResult(
+            text="[pdf] 2 pages\n[page 1]\nbody"
+        ),
     )
     result = article_fetcher.fetch_article_read_result(
         "https://example.com/paper.pdf", max_chars=4000
@@ -311,14 +315,18 @@ def test_unreadable_pdf_fails_closed(monkeypatch):
         lambda url, timeout, max_bytes: (b"not a pdf", url, "application/pdf", ""),
     )
     monkeypatch.setattr(
-        raw_content, "pdf_text", lambda data, max_chars=20_000, deadline=None: ""
+        raw_content,
+        "extract_pdf_text",
+        lambda data, max_chars=20_000, deadline=None: raw_content.PdfTextResult(
+            reason="pdf_no_text_layer"
+        ),
     )
     result = article_fetcher.fetch_article_read_result(
         "https://example.com/broken.pdf", max_chars=4000
     )
 
     assert result.ok is False
-    assert result.reason == "pdf_unreadable"
+    assert result.reason == "pdf_no_text_layer"
 
 
 def test_page_toc_lists_headings_with_anchors():

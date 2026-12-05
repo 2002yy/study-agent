@@ -6,6 +6,25 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-06 PDF 第二解析路径（P1）
+
+- **根因**：PDF 只有 pypdf plain 一趟解析，失败或空页直接归为 `pdf_unreadable`；既不能恢复，
+  也分不清“扫描件没有文本层”“文件损坏”“加密”还是“解析器缺依赖”。
+- **第二解析**：新增 `raw_content.extract_pdf_text`。plain 解析不足 200 字或出现页级异常时，
+  只对未产出文本的页用 layout 模式重试一次；两趟共用同一个 deadline，预算耗尽就停止，
+  不会在恢复阶段超时。
+- **正文完整度**：结果携带 `total_pages` / `pages_with_text` / `pages_failed` / `pages_empty` /
+  `truncated`；正文头写 `extracted N/limit`、失败页数、无文本层页数与 max_pages 截断。
+- **错误归因**：`pdf_invalid` / `pdf_encrypted` / `pdf_no_pages` / `pdf_no_text_layer` /
+  `pdf_parse_error` / `pdf_parse_timeout` / `pdf_parser_unavailable`；`pdf_text` 保留为兼容包装。
+- `ArticleReadResult` 与 `web_read` 响应新增 `content_truncated` / `page_count` /
+  `pages_with_text`，缓存命中同样保留；`tool_gateway` 映射新的 error code。
+- **验证**：读取相关定向 **128 passed**（新增 7 项：layout 恢复、空页恢复、共享 deadline、
+  错误归因、页级异常、页数截断、缓存完整度）；4 份真实 PDF 夹具解析正常；
+  Ruff 干净；mypy **110/125**（新增 0）；无付费调用。
+- `priority=P1`、`loop=static`、`owner=research/read+pdf`、`dynamic_evidence=none`、
+  `budget_authorization=unchanged`、`decision=pdf_second_parse_path`.
+
 ### 2026-12-01 研究状态与完成判定统一到读取语义（P1）
 
 - `build_research_state` 与 `research_completion_gap` 不再用 `ok is True` 判断“读到可用正文”，

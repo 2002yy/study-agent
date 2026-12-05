@@ -372,6 +372,14 @@ _READ_ERROR_CODE_BY_REASON = {
     "unsafe_redirect_target": "blocked",
     "non_html_resource": "unsupported",
     "all_backends_failed": "provider_failed",
+    "pdf_parser_unavailable": "unsupported",
+    "pdf_invalid": "invalid_pdf",
+    "pdf_encrypted": "encrypted_pdf",
+    "pdf_no_pages": "invalid_pdf",
+    "pdf_no_text_layer": "pdf_no_text_layer",
+    "pdf_parse_error": "pdf_parse_failed",
+    "pdf_parse_timeout": "timeout",
+    "pdf_unreadable": "invalid_pdf",
 }
 
 
@@ -1504,6 +1512,14 @@ class GeneralWebGateway:
             "method": result.method,
             "content": result.text,
         }
+        if getattr(result, "truncated", False):
+            response["content_truncated"] = True
+        page_count = int(getattr(result, "page_count", 0) or 0)
+        if page_count:
+            response["page_count"] = page_count
+            response["pages_with_text"] = int(
+                getattr(result, "pages_with_text", 0) or 0
+            )
         if result.author:
             response["author"] = result.author
         if result.links:
