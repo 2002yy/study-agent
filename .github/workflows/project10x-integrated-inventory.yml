@@ -1,0 +1,46 @@
+name: Project 10x exact integrated inventory
+on:
+  push:
+    branches: [refactor/project-10x-r0]
+    paths:
+      - .github/workflows/project10x-integrated-inventory.yml
+permissions:
+  contents: read
+env:
+  BASELINE: 22d2c1b36b201c78329942c88d85b7007fe5d714
+  MAIN_SNAPSHOT: 52e044e9bacd7fa5d2bc6611345b9b868f08f323
+  CANDIDATE: 795baae6af95f2fdb4322c89b7ea135236e77469
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Measure immutable Git blobs, not paginated compare results
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$MAIN_SNAPSHOT" "$CANDIDATE"
+          mkdir -p "$RUNNER_TEMP/project10x-report"
+          for ref in "$BASELINE" "$MAIN_SNAPSHOT" "$CANDIDATE"; do
+            python tools/project10x_inventory.py "$ref" > "$RUNNER_TEMP/project10x-report/$ref.json"
+            python tools/project10x_inventory.py "$ref" --summary | tee "$RUNNER_TEMP/project10x-report/$ref-summary.json"
+          done
+          python - <<'PY'
+          import json, os, pathlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"project10x-report"
+          data=[json.loads((root/(os.environ[k]+".json")).read_text()) for k in ("BASELINE","MAIN_SNAPSHOT","CANDIDATE")]
+          for key,value in zip(("BASELINE","MAIN","CANDIDATE"),data):
+              print("EXACT_INVENTORY",key,value["commit"],json.dumps(value["combined_code"]))
+          for key,base in zip(("FROZEN","MAIN"),data[:2]):
+              print("EXACT_DELTA",key,json.dumps({k:v-base["combined_code"].get(k,0) for k,v in data[2]["combined_code"].items()}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project10x-integrated-inventory
+          path: ${{ runner.temp }}/project10x-report/
+          retention-days: 14
