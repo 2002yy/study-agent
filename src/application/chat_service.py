@@ -9,7 +9,7 @@ import asyncio
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, Literal
 
 from src.application.research_deadline import (
     bounded_model_call,
@@ -1290,6 +1290,14 @@ class ChatService:
             return [block, *messages]
         return messages
 
+    def _settle_generation_cancel(self, prepared: PreparedChatTurn, stage: str) -> None:
+        self._settle_cancelled_preparation(
+            turn_id=prepared.turn.id,
+            operation_id=prepared.turn.operation_id or "",
+            stage=stage,
+            assistant_message=prepared.base_reply if prepared.is_continuation else "",
+        )
+
     def _generate(self, prepared: PreparedChatTurn) -> str:
         cancel_check = self._make_cancel_check(
             prepared.turn.id, prepared.turn.operation_id or ""
@@ -1309,14 +1317,7 @@ class ChatService:
             self.fail_turn(prepared)
             raise
         if not self._begin_generation_call(prepared):
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_pre",
-                assistant_message=(
-                    prepared.base_reply if prepared.is_continuation else ""
-                ),
-            )
+            self._settle_generation_cancel(prepared, "generate_pre")
             raise TurnCancelled(
                 stage="generate_pre",
                 turn_id=prepared.turn.id,
@@ -1338,12 +1339,7 @@ class ChatService:
                 ),
             )
         except TurnCancelled:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_pre",
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, "generate_pre")
             raise
         except Exception as exc:
             prepared.route["generation"] = error_outcome(exc)
@@ -1352,22 +1348,12 @@ class ChatService:
         try:
             cancel_check("generate_post")
         except TurnCancelled:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_post",
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, "generate_post")
             raise
         try:
             return self.complete_turn(prepared, suffix).assistant_message
         except TurnCancelled as exc:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage=exc.stage,
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, exc.stage)
             raise
         except ValueError:
             operation_id = prepared.turn.operation_id or ""
@@ -2541,63 +2527,31 @@ class ChatService:
         return updated
 
     def interrupt_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
-        reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
-        if _official_publication_required(prepared):
-            reply = ""
-        interrupted_truth = _normalized_turn_truth(
-            turn=prepared.turn,
-            fallback_turn_id=prepared.turn.id,
-            thread_id=prepared.thread.id,
-            user_message=prepared.turn.user_message,
-            assistant_message=reply,
-            status="interrupted",
-            role=prepared.route["role"],
-            mode=prepared.route["mode"],
-            model=prepared.route["model_profile"],
-            route_snapshot={
-                **prepared.route,
-                "interrupted": True,
-                "answer_generation_calls": _route_generation_calls(prepared.route),
-            },
-            rag_snapshot=prepared.rag,
-            pedagogy_snapshot=prepared.turn.pedagogy_snapshot,
-            parent_turn_id=prepared.turn.parent_turn_id,
-            operation_id=prepared.turn.operation_id,
-            conversation_instruction=prepared.turn.conversation_instruction,
-        )
-        updated = self.repository.update_chat_turn(
-            prepared.turn.id,
-            assistant_message=reply,
-            status="interrupted",
-            route_snapshot=interrupted_truth.route_snapshot,
-            rag_snapshot=interrupted_truth.rag_snapshot,
-            pedagogy_snapshot=interrupted_truth.pedagogy_snapshot,
-            operation_id=prepared.turn.operation_id,
-            expected_operation_id=prepared.turn.operation_id,
-            enforce_operation_owner=True,
-            expected_status="streaming",
-            release_operation=True,
-            forbid_cancel_requested=True,
-        )
-        if updated is None:
-            raise RuntimeError(f"Chat turn disappeared: {prepared.turn.id}")
-        return updated
+        return self._finish_incomplete_turn(prepared, suffix, status="interrupted")
 
     def fail_turn(self, prepared: PreparedChatTurn, suffix: str = "") -> ChatTurn:
+        return self._finish_incomplete_turn(prepared, suffix, status="failed")
+
+    def _finish_incomplete_turn(
+        self, prepared: PreparedChatTurn, suffix: str, *, status: Literal["interrupted", "failed"]
+    ) -> ChatTurn:
         reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
         if _official_publication_required(prepared):
             reply = ""
-        failed_truth = _normalized_turn_truth(
+        route_snapshot = {**prepared.route, status: True}
+        if status == "interrupted":
+            route_snapshot["answer_generation_calls"] = _route_generation_calls(prepared.route)
+        truth = _normalized_turn_truth(
             turn=prepared.turn,
             fallback_turn_id=prepared.turn.id,
             thread_id=prepared.thread.id,
             user_message=prepared.turn.user_message,
             assistant_message=reply,
-            status="failed",
+            status=status,
             role=prepared.route["role"],
             mode=prepared.route["mode"],
             model=prepared.route["model_profile"],
-            route_snapshot={**prepared.route, "failed": True},
+            route_snapshot=route_snapshot,
             rag_snapshot=prepared.rag,
             pedagogy_snapshot=prepared.turn.pedagogy_snapshot,
             parent_turn_id=prepared.turn.parent_turn_id,
@@ -2607,10 +2561,10 @@ class ChatService:
         updated = self.repository.update_chat_turn(
             prepared.turn.id,
             assistant_message=reply,
-            status="failed",
-            route_snapshot=failed_truth.route_snapshot,
-            rag_snapshot=failed_truth.rag_snapshot,
-            pedagogy_snapshot=failed_truth.pedagogy_snapshot,
+            status=status,
+            route_snapshot=truth.route_snapshot,
+            rag_snapshot=truth.rag_snapshot,
+            pedagogy_snapshot=truth.pedagogy_snapshot,
             operation_id=prepared.turn.operation_id,
             expected_operation_id=prepared.turn.operation_id,
             enforce_operation_owner=True,
