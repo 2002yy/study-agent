@@ -16,6 +16,8 @@ REMOVED_MODULES = {
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
+    "ResearchSemanticSession", "ResearchEpisode", "ResearchDecision",
+    "configured_completion", "episode_context",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
@@ -69,8 +71,12 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                     for keyword in node.keywords:
                         if keyword.arg == "semantic_session":
                             issues.append((name, node.lineno, keyword.arg))
+            if isinstance(node, ast.Import) and any(alias.name == "src.web.semantic_recovery" for alias in node.names):
+                issues.append((name, node.lineno, "src.web.semantic_recovery"))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                if module == "src.web.semantic_recovery":
+                    issues.append((name, node.lineno, module))
                 forbidden = (
                     REMOVED_LOOKUP_HELPERS if module.endswith("web_lookup_service")
                     else {"plan_queries"} if module.endswith("semantic_planner")

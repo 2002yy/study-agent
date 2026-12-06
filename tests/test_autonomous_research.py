@@ -33,6 +33,7 @@ def test_autonomous_loop_runs_inside_the_experiment_spend_scope(monkeypatch):
             seen["experiment"] = scope.experiment if scope else ""
             seen["purpose"] = scope.purpose if scope else ""
             seen["run_id"] = scope.run_id if scope else ""
+            seen["operation_id"] = scope.operation_id if scope else ""
             return []
 
     agent = _agent(ScopeLoop(), FakeService())
@@ -43,6 +44,7 @@ def test_autonomous_loop_runs_inside_the_experiment_spend_scope(monkeypatch):
         "experiment": "rab-test",
         "purpose": "autonomous_research",
         "run_id": "run-auto",
+        "operation_id": "op-auto",
     }
 
 
