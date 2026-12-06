@@ -633,6 +633,58 @@ class ChatService:
             ),
         )
 
+    def _preparation_route(
+        self, command: ChatCommand, existing: ChatTurn | None,
+        thread_id: str, turn_id: str, runtime_modes: Any, *,
+        cloud_context_policy: str | None = None,
+        route_options: dict[str, Any] | None = None,
+    ) -> tuple[list[dict[str, Any]], str, dict[str, Any], dict[str, Any]]:
+        material = (
+            require_turn_attachment_material(self.repository, turn_id)
+            if command.attachment_refs or (existing and existing.attachment_refs)
+            else []
+        )
+        if cloud_context_policy is None:
+            cloud_context_policy = load_frontend_settings().get(
+                "cloud_context_policy", "allow_local_evidence"
+            )
+        instruction, record = selected_skill_context(
+            command.selected_skill_ids, allowed=cloud_context_policy == "allow_local_evidence",
+        )
+        route = self.dependencies.route_request(
+            user_input=command.user_input, selected_role=command.selected_role,
+            selected_mode=command.selected_mode, selected_model=command.selected_model,
+            runtime_modes=runtime_modes, previous_role=_previous_assistant_role(command.chat_history),
+            previous_mode=command.previous_mode or self._previous_persisted_mode(thread_id),
+            keep_current_role=command.keep_current_role, **(route_options or {}),
+        )
+        return material, instruction, record, route
+
+    def _preparation_review_inputs(
+        self, review_binding: Any, learning_state: LearningState, thread_id: str,
+    ) -> tuple[LearningState, tuple[str, ...], tuple[str, ...]]:
+        from src.application.review_turn_context import review_evaluation_inputs
+
+        # Evaluation targets must never fall back to legacy confirmed_points.
+        return review_evaluation_inputs(
+            review_binding, learning_state, resolve_expected_concepts(learning_state.payload),
+            self._previous_disclosed_evidence_ids(thread_id),
+        )
+
+    def _preparation_role_context(
+        self, command: ChatCommand, route: dict[str, Any], plan: PedagogyTurnPlan,
+        next_learning_state: LearningState, prior_generation_calls: int,
+    ) -> tuple[dict[str, Any], str]:
+        route = {
+            **route, "pedagogy": plan.to_dict(),
+            "learning_state": next_learning_state.to_dict(),
+            # Increment only immediately before the next provider call.
+            "answer_generation_calls": prior_generation_calls,
+        }
+        return route, self.dependencies.build_role_prompt(
+            route["role"], scene=command.scene, relationship_mode=command.relationship_mode,
+        )
+
     def _preparation_identity(
         self, command: ChatCommand, existing: ChatTurn | None,
     ) -> tuple[str, bool, int, ChatThread]:
@@ -947,7 +999,6 @@ class ChatService:
         command = self._bind_preparation_skills(command, existing or retry_parent)
         from src.application.review_turn_context import (
             resolve_review_answer,
-            review_evaluation_inputs,
         )
 
         review_binding = resolve_review_answer(
@@ -971,24 +1022,8 @@ class ChatService:
         base_reply = ""
         try:
             cancel_check("route")
-            selected_attachment_material = (
-                require_turn_attachment_material(self.repository, turn_id)
-                if command.attachment_refs or (existing and existing.attachment_refs)
-                else []
-            )
-            skill_instruction, skill_record = selected_skill_context(
-                command.selected_skill_ids,
-                allowed=load_frontend_settings().get("cloud_context_policy", "allow_local_evidence") == "allow_local_evidence",
-            )
-            route = self.dependencies.route_request(
-                user_input=command.user_input,
-                selected_role=command.selected_role,
-                selected_mode=command.selected_mode,
-                selected_model=command.selected_model,
-                runtime_modes=runtime_modes,
-                previous_role=_previous_assistant_role(command.chat_history),
-                previous_mode=command.previous_mode or self._previous_persisted_mode(thread.id),
-                keep_current_role=command.keep_current_role,
+            selected_attachment_material, skill_instruction, skill_record, route = (
+                self._preparation_route(command, existing, thread.id, turn_id, runtime_modes)
             )
             if skill_record:
                 route["skills"] = skill_record
@@ -1036,13 +1071,8 @@ class ChatService:
                     except Exception:
                         durable_snapshot = None  # fail-open: legacy state stands
                         durable_adjudication = None
-            # Learning State-1 §2.4: expected_concepts are evaluation targets and
-            # must never fall back to legacy confirmed_points, which conflate user
-            # self-report and heuristic conclusions with mastery.
-            expected_concepts = resolve_expected_concepts(learning_state.payload)
-            evidence_ids = self._previous_disclosed_evidence_ids(thread.id)
-            eval_state, expected_concepts, evidence_ids = review_evaluation_inputs(
-                review_binding, learning_state, expected_concepts, evidence_ids
+            eval_state, expected_concepts, evidence_ids = self._preparation_review_inputs(
+                review_binding, learning_state, thread.id,
             )
             if review_binding is not None:
                 from src.task_intent import default_contract
@@ -1060,19 +1090,8 @@ class ChatService:
                 next_learning_state = restore_persistence_plane(
                     next_learning_state, legacy_learning_state, durable_adjudication
                 )
-            route = {
-                **route,
-                "pedagogy": pedagogy_plan.to_dict(),
-                "learning_state": next_learning_state.to_dict(),
-                # Durable count of generation calls that already contributed to
-                # this turn. The current operation increments only immediately
-                # before its provider call is invoked.
-                "answer_generation_calls": prior_generation_calls,
-            }
-            role_prompt = self.dependencies.build_role_prompt(
-                route["role"],
-                scene=command.scene,
-                relationship_mode=command.relationship_mode,
+            route, role_prompt = self._preparation_role_context(
+                command, route, pedagogy_plan, next_learning_state, prior_generation_calls,
             )
             memory_bundle = self.dependencies.read_memory_bundle(context_mode)
             retrieval_plan = build_retrieval_query_plan(
