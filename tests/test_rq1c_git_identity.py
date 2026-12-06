@@ -83,7 +83,7 @@ def test_exact_checkout_sha_rejects_dirty_tracked_checkout(
     monkeypatch.setattr(
         identity.subprocess,
         "run",
-        _git_run(status=" M tools/rq1c_qualification_guardrails.py\n"),
+        _git_run(status=" M tools/rq1c_git_identity.py\n"),
     )
 
     with pytest.raises(RuntimeError, match="clean tracked checkout"):
