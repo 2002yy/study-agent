@@ -11,12 +11,14 @@ REMOVED_MODULES = {
     "shadow_isolation", "shadow_telemetry_sink", "learner_state_parity",
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
-    "run_rq1c_protocol_probes_core", "semantic_recovery",
+    "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
     "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",
+    "ResearchStopGate", "ResearchStopDecision", "ResearchStopSignal",
+    "ResearchStopDecisionKind", "ResearchStopReasonOrEmpty",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
