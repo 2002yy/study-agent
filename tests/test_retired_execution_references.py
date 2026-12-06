@@ -11,12 +11,12 @@ REMOVED_MODULES = {
     "shadow_isolation", "shadow_telemetry_sink", "learner_state_parity",
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
-    "run_rq1c_protocol_probes_core",
+    "run_rq1c_protocol_probes_core", "semantic_recovery",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
-    "_recover_public_research",
+    "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
@@ -55,7 +55,18 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
         scanned += 1
         # Only report file/line/symbol, never arbitrary configuration or prompt text.
         for match in tokens.finditer(text):
-            issues.append((name, text.count("\n", 0, match.start()) + 1, match.group()))
+            line_no = text.count("\n", 0, match.start()) + 1
+            line = text.splitlines()[line_no - 1].strip()
+            # Frozen provenance and a named qualification gate are data, not
+            # execution references. Keep the exception to these exact entries.
+            if match.group() == "semantic_recovery" and (
+                (name == "config/rp1_reviewed_hash_findings.json"
+                 and line == '"json_key": "src/web/semantic_recovery.py",')
+                or (name == "tests/stage_gates.json"
+                    and line == '"semantic_recovery": [')
+            ):
+                continue
+            issues.append((name, line_no, match.group()))
         if path.suffix != ".py":
             continue
         tree = ast.parse(text, filename=name)

@@ -14,9 +14,8 @@ spend, which worker owns it. It is updated by compare-and-swap, never blindly.
 ``research_rounds`` is append-only. A round that finished stays finished, and that is what a
 reconnecting client reads to see "the rounds that already completed" instead of a status
 field that only says "running". It also carries the round's own evidence, because the
-planning episode (``ResearchEpisode``) is a *bounded, lossy* context - §7.5 of the contract
-records that it drops ``attempts`` and ``source_leads`` under pressure - and a checkpoint
-that inherited that behaviour would lose the observations the whole feature exists to keep.
+planning context is *bounded and lossy*, while a durable checkpoint must retain
+the observations the whole feature exists to keep.
 
 **No money lives here.** ``quota_observed`` is a recorded observation for planning, not an
 authority: the real ledger is #259, and a second table counting the same spend would be the

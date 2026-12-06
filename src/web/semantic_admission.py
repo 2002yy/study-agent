@@ -140,9 +140,9 @@ class AdmittedCall:
 class AdmittedCompletion:
     """Wrap a completion so that every real call is admitted, settled, and never re-bought.
 
-    The wrapper is a ``Callable[..., str]`` with the same keyword surface as
-    ``configured_completion``, so it can be handed to ``ResearchSemanticSession`` as its
-    completion - which is the only place a research round reaches the provider.
+    The wrapper accepts the completion's messages, timeout and round-scoped
+    task name. Callers own execution deadlines; this boundary owns admission
+    and settlement for each send.
     """
 
     def __init__(
