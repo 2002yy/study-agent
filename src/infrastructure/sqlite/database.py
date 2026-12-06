@@ -595,9 +595,9 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             ON llm_spend_reservations(experiment_id);
         """,
     ),
-    # 25 and 26 are allocated outside this branch: 25 is ``chat_turns.attachment_refs``
-    # (the AR line) and 26 is #259's spend ledger. A migration number is permanent, so
-    # reusing one would make two branches apply different SQL under the same version.
+    # CL-M3 execution and read APIs are retired. Keep 27–29 byte-for-byte
+    # as historical migrations: version numbers are permanent and existing
+    # databases (including pre-30 settlement fixtures) must upgrade unchanged.
     (27, RESEARCH_STATE_MIGRATION_V27),
     # 28 is the durable research event log: the cursor a reconnecting client uses to
     # learn what it missed while it was away.
