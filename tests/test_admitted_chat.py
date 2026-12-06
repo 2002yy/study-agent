@@ -250,14 +250,14 @@ def test_chat_service_routes_a_turn_through_the_chain(monkeypatch, tmp_path):
     assert SpendLedger(database).experiment_spend(EXPERIMENT)["calls"] == 1
 
 
-def test_a_research_session_uses_the_operation_quota(monkeypatch, tmp_path):
+def test_a_bounded_research_answer_uses_the_operation_quota(monkeypatch, tmp_path):
     """Research: one operation, its own quota file, round-scoped stage names."""
 
     import json
     import time
 
     from src.application.admitted_chat import admitted_completion_for
-    from src.web.semantic_recovery import ResearchSemanticSession
+    from src.application.research_deadline import bounded_model_call
 
     database = tmp_path / "runtime.sqlite"
     RuntimeDatabase(database).initialize()
@@ -286,22 +286,22 @@ def test_a_research_session_uses_the_operation_quota(monkeypatch, tmp_path):
     admitted = admitted_completion_for(
         base_completion, admission, estimate_output_tokens=100
     )
-    session = ResearchSemanticSession(
-        admitted,
-        deadline=time.monotonic() + 5.0,
-        should_cancel=lambda: False,
-        task_identity=lambda stage: f"op-1#r1#{stage}",
-    )
     with spend_identity(
         run_id="run-1", operation_id="op-1", invocation="1", experiment=EXPERIMENT
     ):
-        assert session.request("research_turn_interpretation", "x", {}) == {
-            "intent": "ANSWER"
-        }
+        result = bounded_model_call(
+            time.monotonic() + 5.0,
+            lambda: admitted(
+                messages=[{"role": "user", "content": "x"}],
+                timeout=5.0,
+                task_name="op-1#r1#answer",
+            ),
+        )
+        assert json.loads(result) == {"intent": "ANSWER"}
 
     assert _rows(admission) == 1
     record = admission.settlements.current(
-        EXPERIMENT, "op-1#r1#research_turn_interpretation"
+        EXPERIMENT, "op-1#r1#answer"
     )
     assert record is not None and record.settled is True
     assert admission.logical.usage().calls == 1

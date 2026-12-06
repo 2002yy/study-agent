@@ -6,8 +6,8 @@ prices the serialized request exactly the way the transport does and calls
 reservation. The assertions are the contract's: one send, one reservation, one
 auditable observation, and nothing left in the debt list.
 
-The research call runs through `ResearchSemanticSession`, so it also proves the
-identity survives the thread hop and that the task name is round-scoped.
+The research answer runs through the retained bounded model call, so it also
+proves identity survives the thread hop and the task name is round-scoped.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from src.llm_spend_guard import (
     spend_identity,
 )
 from src.web.semantic_admission import AdmittedCompletion
-from src.web.semantic_recovery import ResearchSemanticSession
+from src.application.research_deadline import bounded_model_call
 
 EXPERIMENT = "chain-experiment"
 MODEL = "deepseek-chat"
@@ -118,13 +118,6 @@ def test_a_chat_send_and_a_research_round_each_close_their_own_loop(
     admission = _admission(monkeypatch, tmp_path)
     admitted = _admitted(admission)
 
-    session = ResearchSemanticSession(
-        admitted,
-        deadline=time.monotonic() + 5.0,
-        should_cancel=lambda: False,
-        task_identity=lambda stage: f"op-1#r2#{stage}",
-    )
-
     with spend_identity(
         run_id="run-1", operation_id="op-1", invocation="1", experiment=EXPERIMENT
     ):
@@ -133,20 +126,25 @@ def test_a_chat_send_and_a_research_round_each_close_their_own_loop(
             timeout=5.0,
             task_name="op-1#r1#answer",
         ) == "the answer"
-        decision = session.request(
-            "research_turn_interpretation", "interpret", {"question": "why"}
+        answer = bounded_model_call(
+            time.monotonic() + 5.0,
+            lambda: admitted(
+                messages=[{"role": "user", "content": "why"}],
+                timeout=5.0,
+                task_name="op-1#r2#answer",
+            ),
         )
 
-    assert decision == {"intent": "ANSWER"}
+    assert answer == "the answer"
     assert admission.settlements.unwritten() == ()
     reserved = admission.settlements._connect().execute(
         "SELECT request_key FROM llm_spend_reservations ORDER BY reservation_id"
     ).fetchall()
     assert [row["request_key"] for row in reserved] == [
         "op-1#r1#answer",
-        "op-1#r2#research_turn_interpretation",
+        "op-1#r2#answer",
     ]
-    for key in ("op-1#r1#answer", "op-1#r2#research_turn_interpretation"):
+    for key in ("op-1#r1#answer", "op-1#r2#answer"):
         assert admission.settlements.current(EXPERIMENT, key).settled is True
 
 
