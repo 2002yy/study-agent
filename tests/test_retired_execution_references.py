@@ -63,6 +63,12 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                 for keyword in node.keywords:
                     if keyword.arg in {"semantic_episode", "semantic_events"}:
                         issues.append((name, node.lineno, keyword.arg))
+            if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+                call_name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+                if call_name == "recover_public_research":
+                    for keyword in node.keywords:
+                        if keyword.arg == "semantic_session":
+                            issues.append((name, node.lineno, keyword.arg))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 forbidden = (

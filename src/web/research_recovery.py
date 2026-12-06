@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 from src.web.source_assessment import assess_sources
 from src.web.recovery_candidates import CandidateScheduler
 from src.web.tool_evidence import _public_url, evidence_tool_calls
-from src.web.semantic_recovery import ResearchSemanticSession
 from src.web.research.official_resolver import official_plan
 from src.web.research.official_doc_index import (
     OFFICIAL_DOCUMENT_INDEXES,
@@ -353,72 +352,6 @@ def _rewrite(query: str) -> tuple[str, tuple[str, ...]]:
 
 
 def recover_public_research(
-    gateway: Any, query: str, *,
-    should_cancel: Callable[[], bool] = lambda: False,
-    budget: RecoveryBudget | None = None,
-    monotonic: Callable[[], float] = time.monotonic,
-    started_at: float | None = None, answer_deadline: float | None = None,
-    semantic_session: ResearchSemanticSession | None = None,
-    query_plan: list[dict[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    calls = _recover_public_research(
-        gateway, query, should_cancel=should_cancel, budget=budget, monotonic=monotonic,
-        started_at=started_at, answer_deadline=answer_deadline,
-        semantic_session=semantic_session, query_plan=query_plan,
-    )
-    if semantic_session is None:
-        return calls
-    if any(call.get("result", {}).get("method") == "official_metadata_http_v2"
-           for call in evidence_tool_calls(calls)):
-        return calls  # parsed fields bypass relevance advice, never the publication gate
-    reads = [call for call in calls if call.get("name") == "web_read"
-             and call.get("result", {}).get("ok") is True
-             and call["result"].get("answer_eligible") is not False]
-    # All provisional bodies stay outside persisted/writer evidence until this
-    # one batched read-after-fetch check completes. No model can rescue a body
-    # already rejected by deterministic provenance/version/dedup checks.
-    for call in reads:
-        call["result"]["answer_eligible"] = False
-        call["result"]["adequacy_reason"] = "semantic_relevance_pending"
-    if reads:
-        try:
-            decisions = semantic_session.relevance("research_body_relevance", [
-                {"id": f"body-{i}", "url": str(call["arguments"]["url"]),
-                 "text": str(call["result"].get("content") or call["result"].get("readme") or "")[:1800],
-                 "truncated": "true" if len(str(call["result"].get("content") or call["result"].get("readme") or "")) > 1800 else "false"}
-                for i, call in enumerate(reads)
-            ])
-            if should_cancel():
-                raise RecoveryCancelled("cancelled")
-            for i, call in enumerate(reads):
-                rqs = decisions[f"body-{i}"]
-                call["result"].update(answer_eligible=bool(rqs), related_rq_ids=rqs,
-                                      adequacy_reason="related_to_rq_not_claim_support" if rqs else "semantic_unrelated_body")
-                semantic_session.body_questions.update(rqs)
-        except Exception:
-            for call in reads:
-                call["result"]["adequacy_reason"] = "semantic_relevance_unavailable"
-    summary = recovery_summary(calls) or {}
-    accepted = evidence_tool_calls(calls)
-    if should_cancel():
-        for call in reads:
-            call["result"]["answer_eligible"] = False
-        summary.update(status="cancelled", stop_reason="CANCELLED", reason="user_cancelled")
-    elif accepted:
-        required = {q["id"] for q in semantic_session.episode.questions} if semantic_session.episode else set()
-        targets = summary.get("target_coverage", {})
-        related_all = required <= semantic_session.body_questions and targets.get("covered", 0) >= targets.get("required", 0)
-        summary.update(status="read_backed" if related_all else "partial",
-                       stop_reason="READ_BACKED_PROGRESS", reason="rq_related_bodies_not_adequacy")
-    elif summary.get("status") in {"read_backed", "evidence_saturation"}:
-        summary.update(status="candidate_exhausted", stop_reason="CANDIDATE_EXHAUSTED", reason="no_related_body")
-    summary["question_coverage"] = {"related": sorted(semantic_session.body_questions), "kind": "relevance_only"}
-    summary["semantic_model_calls"] = len(semantic_session.events)
-    calls.append({"name": "research_recovery", "arguments": {"query": query}, "result": summary})
-    return calls
-
-
-def _recover_public_research(
     gateway: Any,
     query: str,
     *,
@@ -427,15 +360,12 @@ def _recover_public_research(
     monotonic: Callable[[], float] = time.monotonic,
     started_at: float | None = None,
     answer_deadline: float | None = None,
-    semantic_session: ResearchSemanticSession | None = None,
     query_plan: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     budget = budget or recovery_budget(query, query_plan)
     multi_facet = planned_questions(query_plan) >= 2
     started = monotonic() if started_at is None else started_at
     deadline = min(started + budget.hard_seconds, answer_deadline or float("inf")) - budget.finalization_reserve
-    if semantic_session is not None:
-        deadline -= 5  # body-batch time is part of research, never writer reserve
     calls: list[dict[str, Any]] = []
     dispositions: dict[str, dict[str, str]] = {}
 
@@ -444,8 +374,6 @@ def _recover_public_research(
             dispositions[url] = {"candidate_id": url, "state": state, "reason": reason}
     scheduler = CandidateScheduler()
     body_digests: set[str] = set()
-    semantic_rejected_urls: set[str] = set()
-    pending_candidates: list[dict[str, Any]] = []
     official_index_cache: dict[str, dict[str, object]] = {}
     covered: set[int] = set()
     searches = reads = used_chars = recovery_reads = authority_queries = rewrites = 0
@@ -624,16 +552,7 @@ def _recover_public_research(
     # question asks for. Both signals are lexical and advisory: they can stop a
     # search or point it at a missing part of the question, but they never
     # promote a snippet to evidence.
-    planned_text = {
-        str(row.get("id") or ""): str(row.get("question") or "")
-        for row in (
-            semantic_session.episode.questions
-            if semantic_session is not None and semantic_session.episode is not None
-            else []
-        )
-        if isinstance(row, dict)
-    }
-    facets = plan_facets(query_plan, query, questions=planned_text) if query_plan else ()
+    facets = plan_facets(query_plan, query) if query_plan else ()
     official_hosts = tuple(
         dict.fromkeys(
             host
@@ -968,13 +887,6 @@ def _recover_public_research(
                     str(candidate["assessment"].get("url", "")),
                     candidate["assessment"]["rejection_reason"],
                 )
-            if semantic_session is not None:
-                # Discovery survives a phase's read cap. A release page found
-                # behind a blocked docs locale must not disappear when the next
-                # query returns only homepages or duplicate language variants.
-                combined = [*pending_candidates, *selected]
-                unique = {str(row["assessment"].get("url", "")): row for row in combined}
-                selected = list(unique.values())
             selected = scheduler.order(selected, domains)
             if multi_facet and phase_index > 0:
                 # Keep previously discovered pages as a fallback, but give a
@@ -991,25 +903,6 @@ def _recover_public_research(
                 selected.sort(key=lambda row: not any(marker.search(
                     str(row["item"].get("title", "")) + " " + str(row["item"].get("snippet", ""))
                     + " " + str(row["assessment"].get("url", ""))) for marker in markers))
-            if phase not in {"official_resolver", "user_supplied"} and semantic_session is not None and selected and "research_candidate_relevance" not in semantic_session.stages:
-                window = selected[:5]
-                try:
-                    relevance = semantic_session.relevance("research_candidate_relevance", [
-                        {"id": f"candidate-{i}", "url": str(row["assessment"].get("url", "")),
-                         "text": str(row["item"].get("title", ""))[:300] + " " + str(row["item"].get("snippet", ""))[:500]}
-                        for i, row in enumerate(window)
-                    ])
-                except Exception:
-                    relevance = {}
-                for i, row in enumerate(window):
-                    if not relevance.get(f"candidate-{i}"):
-                        semantic_rejected_urls.add(str(row["assessment"].get("url", "")))
-                        reject(str(row["assessment"].get("url", "")), "semantic_unrelated_or_unavailable_candidate")
-                selected = [row for i, row in enumerate(window) if relevance.get(f"candidate-{i}")]
-                for row in selected:
-                    row["assessment"]["worth_reading"] = True
-            if semantic_session is not None:
-                pending_candidates = selected[:20]
             phase_reads = last_novel = 0
             for candidate_index, candidate in enumerate(selected):
                 active()
@@ -1019,9 +912,6 @@ def _recover_public_research(
                 # overlap between a human paper title and its numeric arXiv URL.
                 if phase == "official_resolver" and plan and url in plan.urls:
                     assessment["worth_reading"] = True
-                if url in semantic_rejected_urls:
-                    reject(url, "semantic_candidate_already_rejected")
-                    continue
                 if not url or not assessment.get("worth_reading"):
                     reject(url, "unrelated_or_invalid_candidate")
                     continue
@@ -1126,7 +1016,7 @@ def _recover_public_research(
                 elif content and digest in body_digests:
                     body.update(answer_eligible=False, adequacy_reason="duplicate_body")
                     last_novel -= 1
-                elif phase != "official_resolver" and not markers and semantic_session is None:
+                elif phase != "official_resolver" and not markers:
                     assessed, _ = assess_sources(
                         [{"title": content, "url": url}], canonical_query=query
                     )
@@ -1155,8 +1045,7 @@ def _recover_public_research(
                 enough_targets = not markers or len(covered) == len(markers)
                 # Related reads are progress only, not semantic question coverage.
                 if (
-                    semantic_session is None
-                    and (not scoped or phase_index == len(bounded_phases) - 1)
+                    (not (scoped or multi_facet) or phase_index == len(bounded_phases) - 1)
                     and evidence
                     and enough_targets
                     and (budget.mode == "lookup" or len(evidence) >= 2)

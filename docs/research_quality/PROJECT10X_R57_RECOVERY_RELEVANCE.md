@@ -1,0 +1,5 @@
+# R57 staged retirement of recovery relevance execution
+
+Parent 4b4338c1ec7fe2448c2f5d34e1531b062208a0f3, staged after #760 and R56. PersistentWebToolAgent production fallback calls recover_public_research without semantic_session or query_plan. Remove the optional model relevance wrapper, reserved model time, candidate backlog/judge, body judge and duplicate private executor entrypoint. Preserve deterministic retrieval, site scopes, evidence gates, deadline/cancel and explicit query plans. ResearchSemanticSession and admission remain unchanged.
+
+Explicit multi-facet plans now reserve each phase's read opportunity before the simple read-backed early stop (unless existing facet-coverage stop is satisfied). This intentional narrow behavior adjustment preserves the multi-question budget regression previously driven by a fake semantic judge. The test retains WAL/PostgreSQL/backup read and budget assertions with the deterministic path. No change to ordinary unplanned production fallback. Extend the tracked call audit for the removed keyword. This is a staged candidate, not locally tested; exact-head CI and parent acceptance required.
