@@ -78,7 +78,10 @@ def _build(bundle_path: Path, review_run_id: str) -> dict[str, object]:
 
 
 def _emit_packet(bundle_path: Path, review_run_id: str, out_dir: Path) -> None:
-    built = _build(bundle_path, review_run_id)
+    _write_packet(_build(bundle_path, review_run_id), review_run_id, out_dir)
+
+
+def _write_packet(built: dict[str, object], review_run_id: str, out_dir: Path) -> None:
     packet = built["packet"]
     manifest = built["manifest"]
     assert isinstance(packet, dict) and isinstance(manifest, dict)
@@ -115,24 +118,31 @@ def _ingest(
     bundle_path: Path, review_run_id: str, response_path: Path,
     manifest_path: Path, out_path: Path, *, provider: str, model_family: str,
     model_id: str, revision: str, invocation_id: str, timestamp: str,
-    transport: str,
+    transport: str, answer_model_families: list[str] | None = None,
 ) -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest is not an object")
     if manifest.get("review_run_id") != review_run_id:
         raise ValueError("manifest belongs to a different review run")
-    built = _build(bundle_path, review_run_id)
+    holdout = answer_model_families is not None
+    builder = _build_holdout if holdout else _build
+    built = builder(bundle_path, review_run_id)
     packet = built["packet"]
     assert isinstance(packet, dict)
     if manifest.get("packet_sha256") != built["manifest"]["packet_sha256"]:
         raise ValueError("frozen packet does not match the recorded manifest")
     raw_bytes = response_path.read_bytes()
     raw = raw_bytes.decode("utf-8")
-    materialized = _load_frozen(bundle_path)
-    families = sorted({str(case["answer_provider"])
-                       for case in materialized["cases"]})  # type: ignore[index]
-    artifact = ingest_review_run(
+    if answer_model_families is None:
+        materialized = _load_frozen(bundle_path)
+        families: list[str] | tuple[str, ...] = sorted({str(case["answer_provider"])
+                           for case in materialized["cases"]})  # type: ignore[index]
+        ingest_run = ingest_review_run
+    else:
+        families = tuple(answer_model_families)
+        ingest_run = ingest_holdout_review_run
+    artifact = ingest_run(
         packet=packet,
         manifest=manifest,
         raw_response_text=raw,
@@ -162,7 +172,16 @@ def _ingest(
     raw_copy.write_bytes(raw_bytes)
     out_path.write_bytes(_json_bytes(artifact))
     print(f"output_hash={artifact['output_hash']}")
-    print(f"calibration_pass={artifact['calibration_pass']}")
+    if holdout:
+        for cluster_id, result in sorted(
+            artifact["cluster_results"].items()  # type: ignore[union-attr]
+        ):
+            print(f"  {cluster_id}: target={result['target_detected']}/{result['target_total']} "
+                  f"specificity={result['specificity_correct']}/{result['specificity_total']} "
+                  f"pass={result['cluster_pass']}")
+        print(f"overall_pass={artifact['overall_pass']}")
+    else:
+        print(f"calibration_pass={artifact['calibration_pass']}")
     print(f"eligible_for_authority_review={artifact['eligible_for_authority_review']}")
     print("qualified_judge=False formal_semantic_label=False release_gate=NO_GO")
     print(f"wrote {out_path.name} and {raw_copy.name} to {out_path.parent}")
@@ -176,36 +195,7 @@ def _build_holdout(composite_path: Path, review_run_id: str) -> dict[str, object
 
 
 def _emit_holdout_packet(composite_path: Path, review_run_id: str, out_dir: Path) -> None:
-    built = _build_holdout(composite_path, review_run_id)
-    packet = built["packet"]
-    manifest = built["manifest"]
-    assert isinstance(packet, dict) and isinstance(manifest, dict)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    packet_text = (
-        f"{BOUNDARY_BEGIN}\n"
-        f"{render_packet_text(packet)}"
-        f"{BOUNDARY_END}\n"
-    )
-    (out_dir / "packet.txt").write_text(packet_text, encoding="utf-8")
-    (out_dir / "private_manifest.json").write_bytes(_json_bytes(manifest))
-    template = {
-        "review_run_id": review_run_id,
-        "observations": [
-            {
-                "blind_case_id": item["blind_case_id"],
-                "question_coverage": "",
-                "evidence_grounding": "",
-                "citation_support": "",
-                "issues": [],
-            }
-            for item in packet["items"]
-        ],
-    }
-    (out_dir / "ingest_template.json").write_bytes(_json_bytes(template))
-    print(f"packet_sha256={manifest['packet_sha256']}")
-    print(f"input_manifest_hash={packet['input_manifest_hash']}")
-    print(f"items={len(packet['items'])}")
-    print(f"wrote packet.txt, private_manifest.json, ingest_template.json to {out_dir}")
+    _write_packet(_build_holdout(composite_path, review_run_id), review_run_id, out_dir)
 
 
 def _ingest_holdout(
@@ -214,54 +204,12 @@ def _ingest_holdout(
     model_id: str, revision: str, invocation_id: str, timestamp: str,
     transport: str, answer_model_families: list[str],
 ) -> None:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict):
-        raise ValueError("manifest is not an object")
-    if manifest.get("review_run_id") != review_run_id:
-        raise ValueError("manifest belongs to a different review run")
-    built = _build_holdout(composite_path, review_run_id)
-    packet = built["packet"]
-    assert isinstance(packet, dict)
-    if manifest.get("packet_sha256") != built["manifest"]["packet_sha256"]:
-        raise ValueError("frozen packet does not match the recorded manifest")
-    raw_bytes = response_path.read_bytes()
-    raw = raw_bytes.decode("utf-8")
-    artifact = ingest_holdout_review_run(
-        packet=packet,
-        manifest=manifest,
-        raw_response_text=raw,
-        reviewer_identity=make_identity(
-            reviewer_kind="model",
-            provider=provider,
-            model_family=model_family,
-            model_id=model_id,
-            revision=revision,
-        ),
-        invocation_id=invocation_id,
-        timestamp=timestamp,
-        answer_model_families=tuple(answer_model_families),
-        transport=transport,
-        raw_response_bytes=raw_bytes,
+    _ingest(
+        composite_path, review_run_id, response_path, manifest_path, out_path,
+        provider=provider, model_family=model_family, model_id=model_id,
+        revision=revision, invocation_id=invocation_id, timestamp=timestamp,
+        transport=transport, answer_model_families=answer_model_families,
     )
-    if artifact.get("qualified_judge") is not False:
-        raise ValueError("transport artifact must not carry a granted judge")
-    if "qualification" in artifact:
-        raise ValueError("transport artifact must not carry a qualification decision")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    raw_copy = out_path.with_name("raw_reviewer_response.txt")
-    raw_copy.write_bytes(raw_bytes)
-    out_path.write_bytes(_json_bytes(artifact))
-    print(f"output_hash={artifact['output_hash']}")
-    for cluster_id, result in sorted(
-        artifact["cluster_results"].items()  # type: ignore[union-attr]
-    ):
-        print(f"  {cluster_id}: target={result['target_detected']}/{result['target_total']} "
-              f"specificity={result['specificity_correct']}/{result['specificity_total']} "
-              f"pass={result['cluster_pass']}")
-    print(f"overall_pass={artifact['overall_pass']}")
-    print(f"eligible_for_authority_review={artifact['eligible_for_authority_review']}")
-    print("qualified_judge=False formal_semantic_label=False release_gate=NO_GO")
-    print(f"wrote {out_path.name} and {raw_copy.name} to {out_path.parent}")
 
 
 def main() -> None:
