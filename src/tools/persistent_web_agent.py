@@ -234,6 +234,10 @@ Work in short rounds:
 
 Rules:
 - Prefer primary/official sources, then independent sources that corroborate each other.
+- Keep entity anchors (work, character, model, product, version) and task focus
+  (build, comparison, auto-battle, release notes) in search queries.
+- Scope to an official domain only for questions that publisher can answer;
+  use community and independent sources for experience or comparisons when needed.
 - Continue until the question is answered or a concrete blocker is named. A plan,
   a suggested next step, or one round of reading is not completion.
 - In the final answer, name unresolved questions, conflicts, version limits and
