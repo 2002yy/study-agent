@@ -1156,9 +1156,10 @@ def _recover_public_research(
                 # Related reads are progress only, not semantic question coverage.
                 if (
                     semantic_session is None
-                    # Explicit multi-question plans reserve later search/read
-                    # opportunities; the coverage gate below may stop early.
-                    and (not (scoped or multi_facet) or phase_index == len(bounded_phases) - 1)
+                    # Multi-facet plans must reach end-of-phase coverage
+                    # refresh and gap planning, even in the last planned phase.
+                    and not multi_facet
+                    and (not scoped or phase_index == len(bounded_phases) - 1)
                     and evidence
                     and enough_targets
                     and (budget.mode == "lookup" or len(evidence) >= 2)
