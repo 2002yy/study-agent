@@ -928,6 +928,28 @@ class ChatService:
                 self.repository.release_chat_operation(thread_id, operation_id)
 
 
+    @staticmethod
+    def _prepared_turn_result(
+        *, thread: ChatThread, streaming: ChatTurn, messages: list[dict[str, Any]],
+        route: dict[str, Any], runtime_modes: Any, memory_enabled: bool,
+        web_context_used: bool, is_continuation: bool, base_reply: str,
+        retry_parent: ChatTurn | None, pedagogy_plan: PedagogyTurnPlan,
+        learning_state: LearningState, next_learning_state: LearningState,
+        disclosed: DisclosedEvidence, learner_evaluation: PedagogyEvalRun,
+        answer_validation: dict[str, Any] | None, research_deadline: float | None,
+    ) -> PreparedChatTurn:
+        return PreparedChatTurn(
+            thread=thread, turn=streaming, messages=messages, route=route,
+            rag=streaming.rag_snapshot, runtime_modes=runtime_modes,
+            memory_enabled=memory_enabled, web_context_used=web_context_used,
+            is_continuation=is_continuation, base_reply=base_reply,
+            retry_parent_turn_id=retry_parent.id if retry_parent else None,
+            pedagogy_plan=pedagogy_plan, learning_state=next_learning_state,
+            learning_state_before=learning_state, disclosure_policy=disclosed.policy,
+            learner_evaluation=learner_evaluation, answer_validation=answer_validation,
+            research_deadline=research_deadline,
+        )
+
     def _start_turn(self, command: ChatCommand) -> PreparedChatTurn:
         command, existing, retry_parent = self._validate_turn_command(command)
         command = self._bind_preparation_skills(command, existing or retry_parent)
@@ -1132,24 +1154,16 @@ class ChatService:
         except Exception:
             self._fail_pending_preparation(thread.id, turn_id, operation_id)
             raise
-        return PreparedChatTurn(
+        return self._prepared_turn_result(
             research_deadline=web_tools.answer_deadline,
             thread=self.repository.get_chat_thread(thread.id) or thread,
-            turn=streaming,
-            messages=messages,
-            route=route,
-            rag=streaming.rag_snapshot,
-            runtime_modes=runtime_modes,
-            memory_enabled=bool(memory_bundle),
+            streaming=streaming, messages=messages, route=route,
+            runtime_modes=runtime_modes, memory_enabled=bool(memory_bundle),
             web_context_used=bool(command.web_context.strip()) or web_tools.used,
-            is_continuation=is_continuation,
-            base_reply=base_reply,
-            retry_parent_turn_id=retry_parent.id if retry_parent else None,
-            pedagogy_plan=pedagogy_plan,
-            learning_state=next_learning_state,
-            learning_state_before=learning_state,
-            disclosure_policy=disclosed.policy,
-            learner_evaluation=learner_evaluation,
+            is_continuation=is_continuation, base_reply=base_reply,
+            retry_parent=retry_parent, pedagogy_plan=pedagogy_plan,
+            learning_state=learning_state, next_learning_state=next_learning_state,
+            disclosed=disclosed, learner_evaluation=learner_evaluation,
             answer_validation=answer_validation,
         )
 

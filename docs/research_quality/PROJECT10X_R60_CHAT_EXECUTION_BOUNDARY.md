@@ -1,0 +1,9 @@
+# R60 chat preparation consolidation boundary
+
+Parent e864b1001a5182d5d102b5ccded6eea73842aaf0 (#760), not merged. Factory get_chat_service constructs only ExternalDataPolicyChatService with task-aware router, pedagogy and evaluator; API constructs PolicyChatCommand. Base ChatService remains a directly instantiated dependency-injection surface in tests. Current preparation bodies are 225 and 375 lines, not two interchangeable copies.
+
+Do not delete base preparation blindly: policy resolves the task contract before acquiring the turn, restores persisted research truth, handles consent CAS, checks authorized history/memory/web/local evidence and session attachments, redacts model-facing learning state, and records egress. Base resolves missing task contract after acquisition and uniquely supports optional G1 durable objective adjudication (including persistence-plane restoration); production policy does not wire that reader. Preserve these differences, legacy history, cancellation ordering and answer-validation timing pending explicit migration. A production-only factory is not proof that all base consumers may be changed.
+
+This candidate centralizes final PreparedChatTurn mapping, preserving thread reload and validation call sites, and removes three pass-through generation wrappers (including the extra async generator layer; cancellation/closure tests required). Policy terminal audit overrides remain. No authorization gates, durable reader, task routing or persistence changes. Next migration: classify every direct ChatService instantiation, adapt legacy injected router/evaluator protocols to task-aware contracts, move lifecycle tests to the production service while retaining explicit policy assertions; decide G1 contract before eliminating the legacy entry point. Do not invent a permissive production policy to make old tests green.
+
+No local tests, full-checkout CI required. Keep as staged follow-on, not a new PR while #760 runs.

@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 import logging
 import os
-from typing import Any, AsyncIterator, Iterator, cast
+from typing import Any, cast
 
 from src.application.chat_service import (
     ChatCommand,
@@ -619,27 +619,19 @@ class ExternalDataPolicyChatService(ChatService):
         except Exception:
             self._fail_pending_preparation(thread.id, turn_id, operation_id)
             raise
-        return PreparedChatTurn(
+        return self._prepared_turn_result(
             research_deadline=web_tools.answer_deadline,
             thread=self.repository.get_chat_thread(thread.id) or thread,
-            turn=streaming,
-            messages=messages,
-            route=route,
-            rag=streaming.rag_snapshot,
-            runtime_modes=runtime_modes,
-            memory_enabled=bool(memory_bundle),
+            streaming=streaming, messages=messages, route=route,
+            runtime_modes=runtime_modes, memory_enabled=bool(memory_bundle),
             web_context_used=bool(web_context),
-            is_continuation=is_continuation,
-            base_reply=base_reply,
-            retry_parent_turn_id=retry_parent.id if retry_parent else None,
-            pedagogy_plan=pedagogy_plan,
-            learning_state=next_learning_state,
-            learning_state_before=learning_state,
+            is_continuation=is_continuation, base_reply=base_reply,
+            retry_parent=retry_parent, pedagogy_plan=pedagogy_plan,
+            learning_state=learning_state, next_learning_state=next_learning_state,
+            disclosed=disclosed, learner_evaluation=learner_evaluation,
             answer_validation=inline_research_validation_plan(
                 web_tools, route, command.user_input, command.answer_validation
             ),
-            disclosure_policy=disclosed.policy,
-            learner_evaluation=learner_evaluation,
         )
 
     def _record_answer_call(
@@ -708,16 +700,6 @@ class ExternalDataPolicyChatService(ChatService):
         """Stage G16 egress in memory; the shared generation fence commits it."""
         self._record_answer_call(prepared, "attempted")
         return {"rag_snapshot": prepared.rag}
-
-    def generate(self, prepared: PreparedChatTurn) -> str:
-        return super().generate(prepared)
-
-    def stream(self, prepared: PreparedChatTurn, *, should_cancel=None) -> Iterator[str]:
-        return super().stream(prepared, should_cancel=should_cancel)
-
-    async def stream_async(self, prepared: PreparedChatTurn) -> AsyncIterator[str]:
-        async for token in super().stream_async(prepared):
-            yield token
 
     def complete_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
         self._record_answer_call(prepared, "completed")
