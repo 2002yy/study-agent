@@ -603,7 +603,6 @@ class PersistentWebToolAgent(WebToolAgent):
         *args: Any,
         research_service: WebLookupService | None = None,
         submit_tool_loop: Any = None,
-        semantic_completion: Any = None,
         run_loop: Any = None,
         **kwargs: Any,
     ) -> None:
@@ -612,7 +611,6 @@ class PersistentWebToolAgent(WebToolAgent):
         super().__init__(*args, **kwargs)
         self.research_service = research_service
         self.submit_tool_loop = submit_tool_loop
-        self.semantic_completion = semantic_completion
         # Only a composition that wires a research loop can run the autonomous
         # engine. The base class always carries a default loop, so presence is
         # not evidence; the explicit wiring is.

@@ -110,21 +110,22 @@ def test_explicit_deep_selection_obtains_a_real_deep_run():
         operation_id="op-r0",
     )
 
-    def semantic_must_not_run(**_kwargs):
-        raise AssertionError("an explicit deep selection must not enter semantic recovery")
+    calls = []
 
-    def deep_loop(_messages, *, execute_tool=None, **_kwargs):
+    def deep_loop(_messages, *, execute_tool=None, **kwargs):
+        calls.append(kwargs["task_name"])
         # An explicit deep selection must reach the autonomous loop; the real
         # model loop would need a provider key, so this stands in for it.
         return []
 
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(), research_service=service,
-        semantic_completion=semantic_must_not_run, run_loop=deep_loop,
+        run_loop=deep_loop,
     )
     trace = agent.resolve("帮我比较流萤在两种配置下的伤害和资源投入", research_intent=True,
                           deep_requested=True)
 
+    assert calls == ["autonomous_research"]
     assert service.created[0][1].get("research_mode") == "deep"
     assert trace.run_id == "deep-r0"
     assert not trace.error

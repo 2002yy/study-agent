@@ -7,7 +7,6 @@ import time
 
 import pytest
 
-from src.web.research.backup_query import plan_backup_query
 from src.web.research_recovery import recover_public_research
 from src.web.semantic_planner import PlanningIdentity
 from src.web.semantic_recovery import ResearchEpisode, ResearchSemanticSession
@@ -66,12 +65,16 @@ def now() -> float:
     return time.monotonic() + 5.0
 
 
-def test_backup_query_uses_model_generated_concept():
+def test_semantic_session_returns_model_generated_concept():
     recorder = Recorder(decision_payload(
         intent="NEW_RESEARCH",
         queries=[{"rq_id": "rq-1", "query": "二分查找 下界不变式"}],
     ))
-    assert plan_backup_query(query="讲讲二分查找", completion=recorder, task_id="run-1") == "二分查找 下界不变式"
+    session = ResearchSemanticSession(
+        recorder, deadline=now(), should_cancel=lambda: False,
+    )
+    decision = session.interpret(make_episode(), "讲讲二分查找", active_task_exists=False)
+    assert decision.proposed_queries == [{"rq_id": "rq-1", "query": "二分查找 下界不变式"}]
     assert recorder.calls == ["research_turn_interpretation"]
 
 

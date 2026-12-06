@@ -33,6 +33,7 @@ def test_autonomous_loop_runs_inside_the_experiment_spend_scope(monkeypatch):
             seen["experiment"] = scope.experiment if scope else ""
             seen["purpose"] = scope.purpose if scope else ""
             seen["run_id"] = scope.run_id if scope else ""
+            seen["operation_id"] = scope.operation_id if scope else ""
             return []
 
     agent = _agent(ScopeLoop(), FakeService())
@@ -43,6 +44,7 @@ def test_autonomous_loop_runs_inside_the_experiment_spend_scope(monkeypatch):
         "experiment": "rab-test",
         "purpose": "autonomous_research",
         "run_id": "run-auto",
+        "operation_id": "op-auto",
     }
 
 
@@ -122,18 +124,17 @@ def test_ordinary_research_runs_autonomously_when_the_loop_is_wired(monkeypatch)
     assert service.created[0][1]["research_mode"] == "standard"
 
 
-def test_no_wired_loop_never_enters_the_retired_semantic_chain(monkeypatch):
-    calls: list[str] = []
+def test_no_wired_loop_uses_shared_web_tool_path(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    service = FakeService()
     agent = PersistentWebToolAgent(
         gateway=SimpleNamespace(),
-        research_service=FakeService(),
-        semantic_completion=lambda **_kwargs: None,
+        research_service=service,
     )
     trace = agent.resolve("compare two libraries", research_intent=True)
 
-    # One research engine: an unwired composition keeps the shared web-tool
-    # path and never silently falls back to the retired semantic pipeline.
-    assert calls == []
+    assert service.created[0][1]["run_kind"] == "chat_tool_loop"
+    assert service.executed == []
     assert trace is not None
 
 

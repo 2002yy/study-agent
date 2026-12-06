@@ -15,6 +15,7 @@ REMOVED_MODULES = {
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
+    "plan_backup_query", "semantic_completion",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
