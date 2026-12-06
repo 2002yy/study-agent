@@ -29,7 +29,6 @@ mutation harness.
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -40,8 +39,6 @@ from src.domain.research_state import (
     STATE_CANCELLED,
     STATE_STOPPED,
 )
-from src.infrastructure.sqlite.database import RuntimeDatabase
-from src.repositories.research_state_repository import ResearchStateRepository
 from src.repositories.research_tier_repository import ResearchTierRepository
 from tests.research_test_executor import (
     ScriptedExecutor,
@@ -49,40 +46,16 @@ from tests.research_test_executor import (
     scripted_round,
 )
 
+from tests.support.research_state import (
+    db as db,
+    state_repository as repository,
+    create_research as _create,
+    now as _now,
+)
+
 RESEARCH = "research-1"
 THREAD = "thread-1"
 OPERATION = "operation-1"
-
-
-@pytest.fixture
-def db(tmp_path):
-    database = RuntimeDatabase(tmp_path / "runtime.sqlite")
-    database.initialize()
-    return database
-
-
-@pytest.fixture
-def repository(db):
-    return ResearchStateRepository(db)
-
-
-def _create(repository, research_id=RESEARCH, *, question="what is the state of X?"):
-    return repository.create(
-        research_id=research_id,
-        thread_id=THREAD,
-        operation_id=OPERATION,
-        original_question=question,
-        question=question,
-        tier="standard",
-    )
-
-
-def _now(offset_seconds: float = 0.0) -> str:
-    """A timestamp for the authorisation's expiry, an hour out by default."""
-
-    return (
-        datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)
-    ).isoformat()
 
 
 # --- scenario 1: the research is cancelled while the round is in flight --------
