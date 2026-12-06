@@ -176,24 +176,24 @@ def test_early_completion_is_opt_in(monkeypatch):
     assert summary["facet_coverage"]["complete"] is True
 
 
-def test_a_missing_community_thread_is_searched_before_the_facet():
+def test_a_missing_community_thread_is_searched_before_the_facet(monkeypatch):
+    monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
     question = "Notion vs Obsidian long term notes recommendation"
     plan = [
         {"rq_id": "rq-notes", "query": "Notion Obsidian long term notes"},
         {"rq_id": "rq-experience", "query": "Notion Obsidian real user experience"},
     ]
-    questions = {"rq-notes": "long term notes", "rq-experience": "real user experience"}
     gateway = ScriptedGateway(
         {
             "Notion Obsidian long term notes": [row("https://www.notion.so/product")],
             "site:notion.so Notion": [row("https://www.notion.so/product")],
-            "notion obsidian real user experience site:reddit.com": [
-                row("https://www.reddit.com/r/Notion/comments/x/y")
+            "Notion vs Obsidian long term notes recommendation site:reddit.com": [
+                row("https://www.reddit.com/r/Notion/comments/x/y", "Notion vs Obsidian long term notes recommendation")
             ],
         },
         {
-            "https://www.notion.so/product": "Notion long term notes; real user experience compared.",
-            "https://www.reddit.com/r/Notion/comments/x/y": "Real user experience comparison.",
+            "https://www.notion.so/product": "Notion and Obsidian long term notes: the vendor claims a good real user experience.",
+            "https://www.reddit.com/r/Notion/comments/x/y": "Notion vs Obsidian long term notes recommendation: my real user experience favors offline files.",
         },
     )
 
@@ -201,30 +201,31 @@ def test_a_missing_community_thread_is_searched_before_the_facet():
         gateway,
         question,
         query_plan=plan,
-        semantic_session=session_for(questions),
     )
     summary = recovery_summary(calls)
 
     assert summary["gap_steps"][0]["reason"] == "missing_community_source"
     assert summary["gap_steps"][0]["host"] == "reddit.com"
     assert any("site:reddit.com" in query for query in gateway.queries)
+    assert any(call["arguments"]["url"] == "https://www.reddit.com/r/Notion/comments/x/y"
+               for call in evidence_tool_calls(calls))
 
 
-def test_chinese_community_gap_uses_browser_and_only_read_body_becomes_evidence():
+def test_chinese_community_gap_uses_browser_and_only_read_body_becomes_evidence(monkeypatch):
+    monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
     question = "Notion 和 Obsidian 对比，哪个更适合长期笔记？求真实使用体验"
     plan = [
         {"rq_id": "rq-notes", "query": "Notion Obsidian long term notes"},
         {"rq_id": "rq-experience", "query": "Notion Obsidian real user experience"},
     ]
-    questions = {"rq-notes": "long term notes", "rq-experience": "real user experience"}
     thread_url = "https://www.v2ex.com/t/123456"
 
     class CommunityGateway(ScriptedGateway):
         def __init__(self):
             super().__init__(
                 {"Notion Obsidian long term notes": [row("https://www.notion.so/product")]},
-                {"https://www.notion.so/product": "Notion long term notes; real user experience.",
-                 thread_url: "Notion Obsidian 长期笔记真实用户体验，迁移成本和离线功能。"},
+                {"https://www.notion.so/product": "Notion 和 Obsidian 对比：长期笔记的功能介绍，真实使用体验。 Notion Obsidian long term notes; real user experience.",
+                 thread_url: "Notion 和 Obsidian 对比：真实使用体验表明长期笔记更适合本地保存，迁移成本和离线功能有差异。"},
             )
             self.browser_calls = []
 
@@ -238,7 +239,7 @@ def test_chinese_community_gap_uses_browser_and_only_read_body_becomes_evidence(
 
     gateway = CommunityGateway()
     calls = recover_public_research(
-        gateway, question, query_plan=plan, semantic_session=session_for(questions)
+        gateway, question, query_plan=plan
     )
     summary = recovery_summary(calls)
 
@@ -250,13 +251,13 @@ def test_chinese_community_gap_uses_browser_and_only_read_body_becomes_evidence(
                for call in calls)
 
 
-def test_failed_community_browser_falls_back_to_original_search_with_diagnostics():
+def test_failed_community_browser_falls_back_to_original_search_with_diagnostics(monkeypatch):
+    monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
     question = "Notion vs Obsidian long term notes recommendation"
     plan = [
         {"rq_id": "rq-notes", "query": "Notion Obsidian long term notes"},
         {"rq_id": "rq-experience", "query": "Notion Obsidian real user experience"},
     ]
-    questions = {"rq-notes": "long term notes", "rq-experience": "real user experience"}
     thread_url = "https://www.reddit.com/r/Notion/comments/1/abc"
 
     class BlockedGateway(ScriptedGateway):
@@ -274,12 +275,12 @@ def test_failed_community_browser_falls_back_to_original_search_with_diagnostics
             "Notion vs Obsidian long term notes recommendation site:reddit.com": [row(thread_url)],
         },
         {
-            "https://www.notion.so/product": "Notion long term notes real user experience.",
-            thread_url: "Notion Obsidian real user experience comparing notes.",
+            "https://www.notion.so/product": "Notion and Obsidian long term notes: the vendor claims a good real user experience.",
+            thread_url: "Notion vs Obsidian long term notes recommendation: my real user experience favors offline files.",
         },
     )
     calls = recover_public_research(
-        gateway, question, query_plan=plan, semantic_session=session_for(questions)
+        gateway, question, query_plan=plan
     )
     gap_search = next(
         call for call in calls
@@ -293,6 +294,8 @@ def test_failed_community_browser_falls_back_to_original_search_with_diagnostics
     }
     assert result["provider_outcomes"][0]["status"] == "failed"
     assert "Notion vs Obsidian long term notes recommendation site:reddit.com" in gateway.queries
+    assert thread_url in gateway.reads
+    assert any(call["arguments"]["url"] == thread_url for call in evidence_tool_calls(calls))
 
 
 def test_an_irrelevant_homepage_does_not_count_as_facet_coverage():
