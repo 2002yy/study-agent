@@ -73,6 +73,61 @@ def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
     return shape if shape in BLOCKED_SHAPES else "unusable"
 
 
+@dataclass
+class _ResearchTrace:
+    searches: list[tuple[str, int]] = field(default_factory=list)
+    candidates: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Keep ordered attempts, including repeat reads of one document.
+    reads: list[tuple[str, str, str, str, dict[str, Any]]] = field(default_factory=list)
+    attempted: set[str] = field(default_factory=set)
+    duplicates: int = 0
+
+    def unread(self) -> list[tuple[str, str]]:
+        return [row for key, row in self.candidates.items() if key not in self.attempted]
+
+
+def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
+    """Shared facts only; progress display and completion own their policies."""
+    trace = _ResearchTrace()
+    for entry in evidence:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        arguments = entry.get("arguments") or {}
+        result = entry.get("result") or {}
+        if not isinstance(arguments, dict) or not isinstance(result, dict):
+            continue
+        if name == "web_search":
+            rows = result.get("results") or []
+            trace.searches.append((_state_text(arguments.get("query"), 60), len(rows)))
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                url = str(row.get("url") or row.get("link") or "")
+                if not url:
+                    continue
+                key = _state_url_key(url)
+                if key in trace.candidates:
+                    trace.duplicates += 1
+                else:
+                    trace.candidates[key] = (_state_text(row.get("title") or url, 70), url)
+        elif name == "web_read":
+            url = str(result.get("url") or arguments.get("url") or "")
+            if not url:
+                continue
+            key = _state_url_key(url)
+            outcome = classify_read_outcome(result)
+            reason = (
+                _state_text(result.get("error_code") or result.get("error") or "read_failed", 40)
+                if outcome == READ_FAILED
+                else "" if outcome == READ_USABLE
+                else _read_outcome_reason(result, outcome)
+            )
+            trace.attempted.add(key)
+            trace.reads.append((key, _state_domain(url), outcome, reason, result))
+    return trace
+
+
 def build_research_state(
     evidence: list[dict[str, Any]],
     *,
@@ -88,97 +143,40 @@ def build_research_state(
     untrusted data.
     """
 
-    searches: list[tuple[str, int]] = []
+    trace = _analyze_research_trace(evidence)
     read_ok: dict[str, tuple[str, int, str, str, bool]] = {}
     read_unusable: dict[str, tuple[str, str]] = {}
-    read_attempted: set[str] = set()
     read_failed: dict[str, tuple[str, str]] = {}
-    seen: dict[str, tuple[str, str]] = {}
-    duplicates = 0
+    for key, domain, outcome, reason, result in trace.reads:
+        if outcome == READ_USABLE:
+            read_failed.pop(key, None)
+            read_unusable.pop(key, None)
+            read_id = str(result.get("read_id") or "")
+            body = str(result.get("content") or result.get("readme") or "")
+            short = (
+                str(result.get("kind") or "web_page") == "web_page"
+                and len(body) < SHORT_CHAR_THRESHOLD
+            )
+            # Several sections or video windows may belong to one source.
+            read_ok.setdefault(
+                read_id or key,
+                (domain, len(body), str(result.get("source_id") or ""), read_id, short),
+            )
+        elif outcome == READ_FAILED:
+            read_failed.setdefault(key, (domain, reason))
+        else:
+            read_unusable.setdefault(key, (domain, reason))
 
-    for entry in evidence:
-        name = entry.get("name")
-        arguments = entry.get("arguments") or {}
-        result = entry.get("result") or {}
-        if name == "web_search":
-            rows = result.get("results") or []
-            searches.append((_state_text(arguments.get("query"), 60), len(rows)))
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                url = str(row.get("url") or row.get("link") or "")
-                if not url:
-                    continue
-                key = _state_url_key(url)
-                if key in seen:
-                    duplicates += 1
-                    continue
-                seen[key] = (
-                    _state_text(row.get("title") or url, 70),
-                    _state_domain(url),
-                )
-        elif name == "web_read":
-            url = str(result.get("url") or arguments.get("url") or "")
-            if not url:
-                continue
-            key = _state_url_key(url)
-            read_attempted.add(key)
-            outcome = classify_read_outcome(result)
-            if outcome == READ_USABLE:
-                read_failed.pop(key, None)
-                read_unusable.pop(key, None)
-                read_id = str(result.get("read_id") or "")
-                body = str(result.get("content") or result.get("readme") or "")
-                short = (
-                    str(result.get("kind") or "web_page") == "web_page"
-                    and len(body) < SHORT_CHAR_THRESHOLD
-                )
-                # One source can hold several reads (a section, a video window,
-                # a comment page). Keying by read keeps them all visible; a
-                # plain URL read still collapses to a single entry.
-                read_ok.setdefault(
-                    read_id or key,
-                    (
-                        _state_domain(url),
-                        len(body),
-                        str(result.get("source_id") or ""),
-                        read_id,
-                        short,
-                    ),
-                )
-            elif outcome == READ_FAILED:
-                read_failed.setdefault(
-                    key,
-                    (
-                        _state_domain(url),
-                        _state_text(
-                            result.get("error_code")
-                            or result.get("error")
-                            or "read_failed",
-                            40,
-                        ),
-                    ),
-                )
-            else:
-                read_unusable.setdefault(
-                    key,
-                    (_state_domain(url), _read_outcome_reason(result, outcome)),
-                )
-
-    unread = [
-        (title, domain)
-        for key, (title, domain) in seen.items()
-        if key not in read_attempted
-    ]
-    if not searches and not read_ok and not read_unusable and not read_failed and not seen:
+    unread = [(title, _state_domain(url)) for title, url in trace.unread()]
+    if not trace.searches and not trace.reads and not trace.candidates:
         return ""
 
     lines = [f"[research_state] next round {next_round}/{max_rounds}"]
     lines.append(_STATE_UNTRUSTED_NOTE)
-    if searches:
+    if trace.searches:
         lines.append(
             "searched: "
-            + "; ".join(f"{query or '(empty)'} -> {count}" for query, count in searches)
+            + "; ".join(f"{query or '(empty)'} -> {count}" for query, count in trace.searches)
         )
     if read_ok:
         lines.append(
@@ -211,8 +209,8 @@ def build_research_state(
         lines.append(f"seen_unread: {len(unread)}")
         for title, domain in unread[:_STATE_UNREAD_LIMIT]:
             lines.append(f"- {title} ({domain or 'unknown'})")
-    if duplicates:
-        lines.append(f"deduped: {duplicates} repeated candidate(s)")
+    if trace.duplicates:
+        lines.append(f"deduped: {trace.duplicates} repeated candidate(s)")
     if remaining_seconds is not None:
         lines.append(f"remaining: {max(0, int(remaining_seconds))}s")
     lines.append(
@@ -281,66 +279,18 @@ def research_completion_gap(
             "research, answer directly and say why."
         )
 
-    searches: list[tuple[str, int]] = []
-    usable_reads: list[dict[str, Any]] = []
-    unusable_reads: list[tuple[str, str]] = []
-    failed_reads: list[tuple[str, str]] = []
-    read_attempts = 0
-    candidates: dict[str, tuple[str, str]] = {}
-    attempted: set[str] = set()
-    for entry in evidence:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name") or "")
-        arguments = entry.get("arguments") or {}
-        result = entry.get("result") or {}
-        if not isinstance(result, dict):
-            continue
-        if name == "web_search":
-            rows = result.get("results") or []
-            searches.append((_state_text(arguments.get("query"), 60), len(rows)))
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                url = str(row.get("url") or row.get("link") or "")
-                if not url:
-                    continue
-                key = _state_url_key(url)
-                candidates.setdefault(
-                    key, (_state_text(row.get("title") or url, 70), url)
-                )
-        elif name == "web_read":
-            url = str(result.get("url") or arguments.get("url") or "")
-            if not url:
-                continue
-            key = _state_url_key(url)
-            attempted.add(key)
-            read_attempts += 1
-            outcome = classify_read_outcome(result)
-            if outcome == READ_USABLE:
-                usable_reads.append(result)
-            elif outcome == READ_FAILED:
-                failed_reads.append(
-                    (
-                        _state_domain(url),
-                        _state_text(
-                            result.get("error_code")
-                            or result.get("error")
-                            or "read_failed",
-                            40,
-                        ),
-                    )
-                )
-            else:
-                unusable_reads.append(
-                    (_state_domain(url), _read_outcome_reason(result, outcome))
-                )
-
-    unread = [
-        (title, url)
-        for key, (title, url) in candidates.items()
-        if key not in attempted
+    trace = _analyze_research_trace(evidence)
+    usable_reads = any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
+    failed_reads = [
+        (domain, reason) for _, domain, outcome, reason, _ in trace.reads
+        if outcome == READ_FAILED
     ]
+    unusable_reads = [
+        (domain, reason) for _, domain, outcome, reason, _ in trace.reads
+        if outcome not in {READ_USABLE, READ_FAILED}
+    ]
+    read_attempts = len(trace.reads)
+    unread = trace.unread()
     unread_lines = "\n".join(f"- {title}: {url}" for title, url in unread[:4])
     missing_claim = any(
         signal in text.casefold() for signal in _COMPLETION_MISSING_SIGNALS
@@ -383,7 +333,7 @@ def research_completion_gap(
             "Unread candidates:\n"
             f"{unread_lines}"
         )
-    if not usable_reads and searches and all(count == 0 for _, count in searches):
+    if not usable_reads and trace.searches and all(count == 0 for _, count in trace.searches):
         return (
             "All searches returned zero results. Empty results do not prove "
             "the topic does not exist. Retry with different keywords, another "

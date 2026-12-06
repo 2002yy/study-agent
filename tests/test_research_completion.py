@@ -148,3 +148,30 @@ def test_unusable_reads_with_unread_candidates_point_elsewhere():
     assert "no usable body" in message
     assert "anti_bot_or_error" in message
     assert "https://other.example/page" in message
+
+
+def test_repeated_failed_attempts_keep_count_and_first_unread_candidate_url():
+    url = "https://dead.example/page"
+    other = "https://other.example/page"
+    evidence = [
+        _search("first", [url, other, other]),
+        _read(url, ok=False, error_code="timeout"),
+        _read(url, ok=False, error_code="403"),
+    ]
+    message = research_completion_gap(evidence, "资料不足", "stop")
+    assert message is not None
+    assert "2 read attempt(s)" in message
+    assert "timeout" in message and "403" in message
+    assert message.count(other) == 1
+
+
+def test_malformed_trace_entries_do_not_hide_unread_candidates():
+    evidence = [
+        {"name": "web_read", "arguments": ["invalid"], "result": {}},
+        {"name": "web_read", "result": "invalid"},
+        _search("q", ["https://other.example/page"]),
+    ]
+    message = research_completion_gap(evidence, "资料不足", "stop")
+    assert message is not None
+    assert "have not read" in message
+    assert "https://other.example/page" in message
