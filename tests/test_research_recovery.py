@@ -362,7 +362,7 @@ def test_multi_facet_plan_searches_every_planned_question():
     assert recovery_summary(calls)["limits"]["queries"] == STANDARD_BUDGET.max_queries
 
 
-def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pages():
+def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pages(monkeypatch):
     """A second WAL article must not exhaust the source budget before backup.
 
     This is a deterministic q9-shaped fixture, not a replay of the paid run.
@@ -370,15 +370,7 @@ def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pag
     24k chars on WAL/PRAGMA/MVCC before reaching the backup query.
     """
 
-    class RelevanceAdvice:
-        def __init__(self):
-            self.stages = {"research_candidate_relevance"}
-            self.events = []
-            self.episode = None
-            self.body_questions = set()
-
-        def relevance(self, _stage, items):
-            return {row["id"]: ["rq-wal", "rq-pg", "rq-backup"] for row in items}
+    monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
 
     def doc(path, title):
         return {"title": title, "url": f"https://sqlite.org/{path}", "snippet": title}
@@ -394,11 +386,13 @@ def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pag
             [doc("backup.html", "SQLite online backup API")],
         ],
         {
-            "wal.html": "WAL " * 1500,
-            "wal-index.html": "WAL index " * 750,
-            "pragma.html": "PRAGMA " * 1000,
-            "mvcc.html": "MVCC " * 1000,
-            "backup.html": "SQLite backup " * 500,
+            # These are synthetic comparison articles, with the common
+            # topic named explicitly so the live lexical evidence gate applies.
+            "wal.html": "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份。 " + "SQLite WAL permits one writer. " * 250,
+            "wal-index.html": "SQLite WAL index " * 400,
+            "pragma.html": "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份。 " + "SQLite WAL PRAGMA reference. " * 250,
+            "mvcc.html": "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份。 " + "PostgreSQL MVCC concurrent writers. " * 200,
+            "backup.html": "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份。 " + "SQLite online backup API. " * 300,
         },
     )
     plan = [
@@ -410,8 +404,11 @@ def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pag
         gateway,
         "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份",
         query_plan=plan,
-        semantic_session=RelevanceAdvice(),
     )
+    evidence_urls = {call["arguments"]["url"] for call in evidence_tool_calls(calls)}
+    assert "https://sqlite.org/wal.html" in evidence_urls
+    assert "https://postgresql.org/docs/current/mvcc.html" in evidence_urls
+    assert "https://sqlite.org/backup.html" in evidence_urls
     read_urls = [url for url, _, _ in gateway.reads]
     assert "https://sqlite.org/wal.html" in read_urls
     assert "https://postgresql.org/docs/current/mvcc.html" in read_urls
