@@ -29,14 +29,7 @@ ASSETS_DIR = ROOT / "assets"
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
-    """Start the background workers, best effort.
-
-    The Deep trigger is gone (its executor was retired). The persistent research
-    coordinator stays optional: it only starts when an executor is configured,
-    because an executor calls a model and a model call costs money. A research
-    that was not advanced is still durable - it is in the database, and the next
-    start picks it up.
-    """
+    """Warn when the API token is not configured."""
 
     import logging
 
@@ -48,27 +41,7 @@ async def _app_lifespan(_app: FastAPI):
             "starting the server and paste the same value once in the app's "
             "settings (访问令牌)."
         )
-    coordinator = None
-    try:
-        from src.application.runtime_repository import get_research_coordinator
-
-        coordinator = get_research_coordinator()
-    except Exception:
-        logger.exception("research coordinator startup failed")
-
-    try:
-        yield
-    finally:
-        if coordinator is not None:
-            try:
-                from src.application.research_production import (
-                    stop_research_coordinator,
-                )
-
-                stop_research_coordinator(coordinator)
-            except Exception:
-                logger.exception("research coordinator shutdown failed")
-
+    yield
 
 
 app = FastAPI(title="Study Agent API", version="0.1.0", lifespan=_app_lifespan)
@@ -94,7 +67,6 @@ from .routes.rag_routes import router as _rag_router
 from .routes.chat_routes import router as _chat_router
 from .routes.web_lookup_routes import router as _web_lookup_router
 from .routes.reading_routes import router as _reading_router
-from .routes.research_routes import router as _research_router
 from .routes.github_routes import router as _github_router
 from .routes.github_review_routes import router as _github_review_router
 from .routes.interactive_state_routes import router as _interactive_state_router
@@ -113,7 +85,6 @@ app.include_router(_rag_router)
 app.include_router(_chat_router)
 app.include_router(_web_lookup_router)
 app.include_router(_reading_router)
-app.include_router(_research_router)
 app.include_router(_github_router)
 app.include_router(_github_review_router)
 app.include_router(_interactive_state_router)
