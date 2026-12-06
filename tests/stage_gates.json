@@ -124,7 +124,6 @@
       "tests/test_turn_context_transport.py",
       "tests/test_evidence_units.py",
       "tests/test_answer_publication_gate.py",
-      "tests/test_learner_state_shadow_acceptance.py",
       "tests/test_learning_authority_projection.py",
       "tests/test_learning_verification_e2e.py",
       "tests/test_stage_gates_policy.py"

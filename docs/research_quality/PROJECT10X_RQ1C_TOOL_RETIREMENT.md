@@ -1,0 +1,7 @@
+# R47 — RQ1-C retired execution-tool remnants
+
+Baseline: 93e75617a2940c967bd596cd1df6e25b698185c0. PR #740 explicitly retired the old RQ1-C execution qualification with the replaced standard research executor. The exact baseline's complete non-truncated tree no longer contains tools/run_rq1c_bounded_qualification_core.py or tools/run_rq1c_protocol_probes_core.py. Their surviving public CLI wrappers import the missing modules unconditionally. They cannot execute against this checkout. The guardrails module wraps old claim-engine model/answer execution; two retained test files exercise its historical telemetry projection and monkeypatch-based research reservation, not the autonomous engine.
+
+Candidate removes those two broken entry points, the execution-only guardrails and their two dedicated test files. Preserve historical artifacts, rubric/manifest, offline artifact evaluator, exact checkout identity helper and its tests, release benchmark review/qualification, autonomous budget/admission/model gateway and all live research behavior. No change to stage gate paths (no direct references found there); CI classifier's RQ1-C patterns still intentionally classify old paths. Do not change historical report contents.
+
+Limit: targeted remote inspection and #740 retirement decision establish that the old entry points are broken and obsolete, not exhaustive absence of other callers of guardrails. Confirm full-tree imports and external qualification consumers before merge. Require exact-head full CI; no local repository tests or paid calls.

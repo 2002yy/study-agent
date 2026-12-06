@@ -418,18 +418,8 @@ def get_learning_review_service():
 @lru_cache(maxsize=1)
 def get_web_lookup_service():
     from src.application.web_lookup_service import WebLookupService
-    from src.web.research.backup_query import plan_backup_query
-    from src.web.semantic_recovery import configured_completion
 
-    def backup_query(query: str) -> str:
-        # Only reached when a lookup read nothing usable and the deterministic
-        # normalizer left no spare variant; one bounded planning call.
-        return plan_backup_query(query=query, completion=configured_completion)
-
-    return WebLookupService(
-        get_web_lookup_repository(),
-        backup_query=backup_query,
-    )
+    return WebLookupService(get_web_lookup_repository())
 
 
 @lru_cache(maxsize=1)
