@@ -280,7 +280,7 @@ def test_gateway_read_fetch_uses_last_resort_only_when_opted_in(monkeypatch):
     assert with_fetch["content"] == "Readable evidence"
 
 
-def test_gateway_security_refusal_never_reaches_paid_fetch(monkeypatch):
+def test_gateway_security_refusal_never_reaches_browser_or_paid_fetch(monkeypatch):
     from src.web.research import official_resolver
 
     monkeypatch.setenv("WEB_DEEPSEEK_FETCH_ENABLED", "true")
@@ -290,6 +290,11 @@ def test_gateway_security_refusal_never_reaches_paid_fetch(monkeypatch):
         official_resolver, "read_official_metadata", lambda *_a, **_kw: None
     )
     forwarded = []
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
+    monkeypatch.setattr(
+        tool_gateway, "_browse_read",
+        lambda *_a, **_kw: pytest.fail("Browser must not override safety refusal"),
+    )
     monkeypatch.setattr(
         tool_gateway, "fetch_deepseek",
         lambda url, **_kw: (forwarded.append(url), "unexpected_external_fetch"),
@@ -307,7 +312,9 @@ def test_gateway_security_refusal_never_reaches_paid_fetch(monkeypatch):
                 ok=False, requested_url=url, reason=reason,
             ),
         )
-        outcome = GeneralWebGateway().read("https://public-looking.example/internal", timeout=3)
+        outcome = GeneralWebGateway(search_strategy="fallback").read(
+            "https://public-looking.example/internal", timeout=3,
+        )
         assert outcome["ok"] is False
         assert outcome["error"] == reason
         assert forwarded == []
