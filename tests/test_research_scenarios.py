@@ -48,7 +48,7 @@ from tests.research_test_executor import (
 
 from tests.support.research_state import (
     db as db,
-    state_repository as repository,
+    state_repository as state_repository,
     create_research as _create,
     now as _now,
 )

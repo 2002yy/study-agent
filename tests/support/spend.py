@@ -19,3 +19,11 @@ def clean_spend_environment(monkeypatch, *, extra_names=()):
         monkeypatch.delenv(name, raising=False)
     yield
     reset_spend()
+
+
+def configure_spend_environment(monkeypatch, database, *, experiment, cap="10"):
+    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
+    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", experiment)
+    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", cap)
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")

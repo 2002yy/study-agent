@@ -16,12 +16,12 @@ def db(tmp_path):
     return database
 
 
-@pytest.fixture
+@pytest.fixture(name="repository")
 def state_repository(db):
     return ResearchStateRepository(db)
 
 
-@pytest.fixture
+@pytest.fixture(name="repository")
 def tier_repository(db):
     return ResearchTierRepository(db)
 

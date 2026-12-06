@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.spend import clean_spend_environment
+from tests.support.spend import clean_spend_environment, configure_spend_environment
 from src.application.spend_settlement_adapter import (
     COST_UPPER_BOUND_INVALIDATED,
     RESERVED,
@@ -100,11 +100,7 @@ def _reserve(ledger, key="key-1", amount=500, **kwargs):
 
 
 def _configure(monkeypatch, database: Path) -> None:
-    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", EXPERIMENT)
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", "10")
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")
+    configure_spend_environment(monkeypatch, database, experiment=EXPERIMENT)
 
 
 def _identity():

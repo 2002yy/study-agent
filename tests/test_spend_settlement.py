@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.spend import clean_spend_environment
+from tests.support.spend import clean_spend_environment, configure_spend_environment
 from src.application.spend_settlement_adapter import (
     COST_LEDGER_REFUSED,
     COST_UPPER_BOUND_INVALIDATED,
@@ -780,11 +780,7 @@ def test_an_unknown_cost_is_not_an_overrun(ledger, repository):
 
 
 def _configure(monkeypatch, database: Path, *, cap: str = "10") -> None:
-    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", EXPERIMENT)
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", cap)
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")
+    configure_spend_environment(monkeypatch, database, experiment=EXPERIMENT, cap=cap)
 
 
 def _identity(experiment: str = EXPERIMENT):

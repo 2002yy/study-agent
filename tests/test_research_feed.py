@@ -57,7 +57,7 @@ from src.repositories.research_state_repository import (
 
 from tests.support.research_state import (
     db as db,
-    state_repository as repository,
+    state_repository as state_repository,
 )
 
 RESEARCH = "research-1"

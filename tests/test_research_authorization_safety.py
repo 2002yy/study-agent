@@ -57,7 +57,7 @@ from src.repositories.research_tier_repository import (
 
 from tests.support.research_state import (
     db as db,
-    tier_repository as repository,
+    tier_repository as tier_repository,
     now as _now,
     create_authorized_research as _create_research,
 )
