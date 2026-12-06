@@ -363,7 +363,22 @@ def test_multi_facet_plan_searches_every_planned_question():
 
 
 def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pages():
-    """A deterministic multi-facet plan must reserve reads for later questions."""
+    """A second WAL article must not exhaust the source budget before backup.
+
+    This is a deterministic q9-shaped fixture, not a replay of the paid run.
+    The old first-phase cap (2) + inherited candidate backlog could consume
+    24k chars on WAL/PRAGMA/MVCC before reaching the backup query.
+    """
+
+    class RelevanceAdvice:
+        def __init__(self):
+            self.stages = {"research_candidate_relevance"}
+            self.events = []
+            self.episode = None
+            self.body_questions = set()
+
+        def relevance(self, _stage, items):
+            return {row["id"]: ["rq-wal", "rq-pg", "rq-backup"] for row in items}
 
     def doc(path, title):
         return {"title": title, "url": f"https://sqlite.org/{path}", "snippet": title}
@@ -395,6 +410,7 @@ def test_multi_facet_reads_each_new_question_before_spending_budget_on_extra_pag
         gateway,
         "比较 SQLite WAL 与 PostgreSQL，并核实并发写入及备份",
         query_plan=plan,
+        semantic_session=RelevanceAdvice(),
     )
     read_urls = [url for url, _, _ in gateway.reads]
     assert "https://sqlite.org/wal.html" in read_urls

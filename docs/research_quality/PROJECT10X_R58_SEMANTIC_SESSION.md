@@ -1,7 +1,0 @@
-# R58 staged retirement of old semantic session
-
-Parent 3b5f12d56d04d3605d4e448395ee9bfe08216f1d (R57). After R54/R56/R57 remove the factory, backup query, semantic trace reader/writer and relevance execution, targeted inspection finds the old semantic session only exercised by tests. Remove its implementation and obsolete thread-hop tests, not the live admission/settlement modules, PlanningIdentity, spend scope, explicit query-plan fallback, or historical stored payloads. The old worker's context-copy test is retired with the worker; it is not a claim that all live threads propagate identity.
-
-Migrate two offline settlement tests to the actual retained admission callable, preserving per-round reservation, observation and operation quota assertions. Keep the production admitted-chat round-scoped identity test and enhance the autonomous runner's existing spend-scope test with operation ID. Retain planning identity and deterministic explicit-query executor tests; obsolete session-specific prompt, deadline and history tests leave with the retired implementation. No change to production authorization rules. Extend reference guard to catch removed distinctive symbols and module imports; existing semantic_recovery stage-gate name is a historical category, not an import.
-
-Exact-head CI and full checkout audit required. No local full checkout, paid calls, database migrations or external consumer confirmation. Follow-on only; do not restart #760 checks.
