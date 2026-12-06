@@ -10,7 +10,7 @@ the episode's bounded planning context.
 *A refusal-driven reselection* reads **the executor's reason for declining**. It contains no
 finding at all - it says what did not happen. It therefore travels in its own
 ``conversation-refusal-v1`` payload, is never appended to the observation trail, and can
-never be absorbed into a ``ResearchEpisode`` as a source or a lead. Reusing the trail would
+never be treated as a source or a lead in research planning. Reusing the trail would
 turn "we were not allowed to look" into "we looked and found nothing", which is a different
 and much worse claim.
 
