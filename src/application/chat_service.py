@@ -104,7 +104,7 @@ from src.mode_manager import load_runtime_modes
 from src.performance_budget import chat_max_tokens, interactive_reply_budget
 from src.pedagogy.engine import PedagogyEngine
 from src.pedagogy.evaluation import PedagogyEvalRun, PedagogyEvaluationService
-from src.pedagogy.evidence import DisclosedEvidence, EvidenceDisclosurePolicy, build_evidence_units
+from src.pedagogy.evidence import DisclosedEvidence, EvidenceDisclosurePolicy, EvidenceUnit, build_evidence_units
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import RetrievalQueryPlan, build_retrieval_query_plan
@@ -625,6 +625,46 @@ class ChatService:
         )
         return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
 
+    def _bind_preparation_skills(self, command: ChatCommand, parent: ChatTurn | None) -> ChatCommand:
+        return replace(
+            command,
+            selected_skill_ids=bound_skill_ids(
+                command.selected_skill_ids, parent.route_snapshot if parent else None
+            ),
+        )
+
+    def _preparation_identity(
+        self, command: ChatCommand, existing: ChatTurn | None,
+    ) -> tuple[str, bool, int, ChatThread]:
+        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
+        is_continuation = bool(command.continuation_of_turn_id)
+        prior_generation_calls = (
+            _persisted_generation_calls(existing)
+            if is_continuation and existing is not None else 0
+        )
+        thread_id = command.thread_id or (
+            existing.thread_id if existing is not None and is_continuation else ChatThread().id
+        )
+        if existing is not None and not is_continuation:
+            raise ValueError(f"Chat turn already exists: {turn_id}")
+        return turn_id, is_continuation, prior_generation_calls, self.repository.ensure_chat_thread(thread_id)
+
+    def _preparation_base_reply(
+        self, command: ChatCommand, existing: ChatTurn | None, is_continuation: bool,
+    ) -> str:
+        return _preferred_partial_reply(
+            existing.assistant_message if existing else "", command.partial_reply,
+        ) if is_continuation else ""
+
+    def _preparation_web_context(self, authorized_context: str, web_tools: WebToolTrace) -> str:
+        return "\n\n".join(part for part in (authorized_context, web_tools.context_block()) if part.strip())
+
+    def _preparation_disclosure(
+        self, authorized_rag: dict[str, Any], web_context: str, plan: PedagogyTurnPlan,
+    ) -> tuple[list[EvidenceUnit], DisclosedEvidence]:
+        units = build_evidence_units(rag=authorized_rag, web_context=web_context)
+        return units, self.dependencies.disclosure_policy.select(units=units, plan=plan)
+
     def _evaluate_preparation(
         self, command: ChatCommand, route: dict[str, Any],
         learning_state: LearningState, eval_state: LearningState,
@@ -904,13 +944,7 @@ class ChatService:
 
     def _start_turn(self, command: ChatCommand) -> PreparedChatTurn:
         command, existing, retry_parent = self._validate_turn_command(command)
-        parent = existing or retry_parent
-        command = replace(
-            command,
-            selected_skill_ids=bound_skill_ids(
-                command.selected_skill_ids, parent.route_snapshot if parent else None
-            ),
-        )
+        command = self._bind_preparation_skills(command, existing or retry_parent)
         from src.application.review_turn_context import (
             resolve_review_answer,
             review_evaluation_inputs,
@@ -922,19 +956,9 @@ class ChatService:
         runtime_modes = self._runtime_modes(command.performance_mode)
         context_mode = resolve_context_mode(command.context_mode, runtime_modes.context_mode)
         settings = _session_settings(command, context_mode)
-        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
-        is_continuation = bool(command.continuation_of_turn_id)
-        prior_generation_calls = (
-            _persisted_generation_calls(existing)
-            if is_continuation and existing is not None
-            else 0
+        turn_id, is_continuation, prior_generation_calls, thread = (
+            self._preparation_identity(command, existing)
         )
-        thread_id = command.thread_id or (
-            existing.thread_id if existing is not None and is_continuation else ChatThread().id
-        )
-        if existing is not None and not is_continuation:
-            raise ValueError(f"Chat turn already exists: {turn_id}")
-        thread = self.repository.ensure_chat_thread(thread_id)
         operation_id = command.operation_id or new_id("op")
         thread, reserved_existing, cancel_check = self._acquire_preparation(
             command, existing, retry_parent, thread.id, turn_id, operation_id,
@@ -1111,17 +1135,8 @@ class ChatService:
                     "本轮没有执行联网检索（用户或策略未允许）。不得声称已经搜索、"
                     "查证或依据联网结果；如需最新信息，请提示用户允许联网。"
                 )
-            evidence_units = build_evidence_units(
-                rag=rag,
-                web_context="\n\n".join(
-                    part
-                    for part in (command.web_context, web_tools.context_block())
-                    if part.strip()
-                ),
-            )
-            disclosed = self.dependencies.disclosure_policy.select(
-                units=evidence_units,
-                plan=pedagogy_plan,
+            _, disclosed = self._preparation_disclosure(
+                rag, self._preparation_web_context(command.web_context, web_tools), pedagogy_plan,
             )
             restore = self._append_preparation_context(
                 command, thread.id, turn_id, route=route, context_blocks=context_blocks,
@@ -1142,12 +1157,7 @@ class ChatService:
                 pedagogy_plan=pedagogy_plan,
                 learning_state=learning_state, restore=restore,
             )
-            base_reply = ""
-            if is_continuation:
-                base_reply = _preferred_partial_reply(
-                    existing.assistant_message if existing else "",
-                    command.partial_reply,
-                )
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             pedagogy_snapshot = self._preparation_pedagogy_snapshot(
                 pedagogy_plan, learning_state, next_learning_state, disclosed,
             )

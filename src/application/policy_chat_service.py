@@ -18,9 +18,7 @@ from src.application.chat_service import (
     PreparedChatTurn,
     TurnCancelled,
     _continuation_instruction,
-    _persisted_generation_calls,
     _poll_cancel,
-    _preferred_partial_reply,
     _previous_assistant_role,
     _research_resume_requested,
     require_turn_attachment_material,
@@ -29,14 +27,13 @@ from src.application.chat_service import (
     _web_context_provenance,
 )
 from src.application.helpers import load_frontend_settings, resolve_context_mode
-from src.application.skill_context import bound_skill_ids, selected_skill_context
+from src.application.skill_context import selected_skill_context
 from src.application.learning_authority_projection import (
     resolve_expected_concepts,
 )
 from src.context_builder import chat_history_limit, trim_duplicate_current_user_input
-from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
+from src.domain.runtime_entities import ChatTurn, new_id, utc_now
 from src.external_data_policy import decide_external_data, decide_web_use
-from src.pedagogy.evidence import build_evidence_units
 from src.pedagogy.types import LearningState
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import build_retrieval_query_plan
@@ -286,13 +283,7 @@ class ExternalDataPolicyChatService(ChatService):
             policy_command
         )
         command = cast(PolicyChatCommand, validated_command)
-        parent = existing or retry_parent
-        command = replace(
-            command,
-            selected_skill_ids=bound_skill_ids(
-                command.selected_skill_ids, parent.route_snapshot if parent else None
-            ),
-        )
+        command = cast(PolicyChatCommand, self._bind_preparation_skills(command, existing or retry_parent))
         from src.application.review_turn_context import (
             resolve_review_answer,
             review_evaluation_inputs,
@@ -322,19 +313,9 @@ class ExternalDataPolicyChatService(ChatService):
             "cloudContextPolicy": effective_cloud_context_policy,
             "memoryPolicy": effective_memory_policy,
         }
-        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
-        is_continuation = bool(command.continuation_of_turn_id)
-        prior_generation_calls = (
-            _persisted_generation_calls(existing)
-            if is_continuation and existing is not None
-            else 0
+        turn_id, is_continuation, prior_generation_calls, thread = (
+            self._preparation_identity(command, existing)
         )
-        thread_id = command.thread_id or (
-            existing.thread_id if existing is not None and is_continuation else ChatThread().id
-        )
-        if existing is not None and not is_continuation:
-            raise ValueError(f"Chat turn already exists: {turn_id}")
-        thread = self.repository.ensure_chat_thread(thread_id)
         learning_state = LearningState.from_dict(thread.learning_state)
         persisted_turn = existing if is_continuation else retry_parent
         command = _restore_persisted_research_truth(command, persisted_turn)
@@ -509,13 +490,8 @@ class ExternalDataPolicyChatService(ChatService):
             effective_instruction = self._preparation_instruction(
                 command, web_tools, skill_instruction,
             )
-            web_context = "\n\n".join(
-                part
-                for part in (
-                    manual_web_context if decision.web_allowed else "",
-                    web_tools.context_block(),
-                )
-                if part.strip()
+            web_context = self._preparation_web_context(
+                manual_web_context if decision.web_allowed else "", web_tools,
             )
             rag["web_context"] = _web_context_provenance(
                 manual_web_context if decision.web_allowed else "",
@@ -528,13 +504,8 @@ class ExternalDataPolicyChatService(ChatService):
                 if decision.local_evidence_to_model_allowed
                 else {**rag, "results": []}
             )
-            evidence_units = build_evidence_units(
-                rag=evidence_rag,
-                web_context=web_context,
-            )
-            disclosed = self.dependencies.disclosure_policy.select(
-                units=evidence_units,
-                plan=pedagogy_plan,
+            evidence_units, disclosed = self._preparation_disclosure(
+                evidence_rag, web_context, pedagogy_plan,
             )
             web_call_rows = list(web_tools.calls)
             local_evidence_units = [
@@ -656,12 +627,7 @@ class ExternalDataPolicyChatService(ChatService):
                 pedagogy_plan=model_pedagogy_plan,
                 learning_state=model_learning_state, restore=restore,
             )
-            base_reply = ""
-            if is_continuation:
-                base_reply = _preferred_partial_reply(
-                    existing.assistant_message if existing else "",
-                    command.partial_reply,
-                )
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             pedagogy_snapshot = self._preparation_pedagogy_snapshot(
                 pedagogy_plan, learning_state, next_learning_state, disclosed,
             )
