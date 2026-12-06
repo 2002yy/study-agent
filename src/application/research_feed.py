@@ -48,7 +48,7 @@ from src.domain.research_event import (
     ResearchSnapshot,
     ResearchSubscription,
 )
-from src.domain.research_state import ResearchRound
+from src.domain.research_state import ResearchRound, ResearchState
 from src.repositories.research_state_repository import ResearchStateRepository
 
 _logger = logging.getLogger(__name__)
@@ -203,6 +203,13 @@ class ResearchFeed:
         state, rounds, events, missed = self.repository.snapshot_parts(
             research_id, after_event_seq=after_event_seq, limit=self.limit
         )
+        return self._snapshot(state, rounds, events, missed)
+
+    @staticmethod
+    def _snapshot(
+        state: ResearchState, rounds: tuple[ResearchRound, ...],
+        events: tuple[ResearchEvent, ...] = (), missed: int = 0,
+    ) -> ResearchSnapshot:
         return ResearchSnapshot(
             research_id=state.research_id,
             thread_id=state.thread_id,
@@ -230,19 +237,7 @@ class ResearchFeed:
         snapshots = []
         for state in self.repository.list_by_thread(thread_id, limit=limit):
             snapshots.append(
-                ResearchSnapshot(
-                    research_id=state.research_id,
-                    thread_id=state.thread_id,
-                    status=state.status,
-                    round_index=state.round_index,
-                    question=state.question,
-                    stop_reason=state.stop_reason,
-                    state_version=state.state_version,
-                    updated_at=state.updated_at,
-                    rounds=self.repository.rounds(state.research_id),
-                    events=(),
-                    missed_events=0,
-                )
+                self._snapshot(state, self.repository.rounds(state.research_id))
             )
         return tuple(snapshots)
 

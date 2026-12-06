@@ -125,6 +125,12 @@ class ResearchStateRepository:
             ).fetchone()
         return None if row is None else _state_from_row(row)
 
+    def _require_state(self, research_id: str) -> ResearchState:
+        state = self.load(research_id)
+        if state is None:
+            raise ResearchNotFound("research_not_found")
+        return state
+
     def rounds(self, research_id: str) -> tuple[ResearchRound, ...]:
         _identity(research_id, "research_id")
         with self.database.connect() as connection:
@@ -301,10 +307,7 @@ class ResearchStateRepository:
                 if row["status"] not in {"running", "checkpointed"}:
                     raise ResearchAlreadyTerminal("research_already_terminal")
                 raise ResearchLeaseHeld("research_lease_held")
-        state = self.load(research_id)
-        if state is None:  # pragma: no cover - the row cannot vanish mid-call
-            raise ResearchNotFound("research_not_found")
-        return state
+        return self._require_state(research_id)
 
     def renew(
         self,
@@ -328,10 +331,7 @@ class ResearchStateRepository:
             )
             if cursor.rowcount != 1:
                 raise StaleResearchWriter("research_lease_superseded")
-        state = self.load(research_id)
-        if state is None:  # pragma: no cover
-            raise ResearchNotFound("research_not_found")
-        return state
+        return self._require_state(research_id)
 
     def release(self, research_id: str, *, owner: str, fencing_token: int) -> None:
         """Give the lease back early, so a clean shutdown does not wait out the TTL.
@@ -448,33 +448,21 @@ class ResearchStateRepository:
             # between the two would leave a research whose client can never learn
             # that the round happened - which is precisely the loss §10.8's first
             # acceptance criterion is about.
+            event_payload = {
+                "round_index": round_record.round_index,
+                "status": status,
+                "stop_reason": round_record.stop_reason if stop_reason is None else stop_reason,
+            }
             self._append_event(
-                connection,
-                research_id,
-                kind=EVENT_ROUND_COMPLETED,
-                payload={
-                    "round_index": round_record.round_index,
-                    "status": status,
-                    "stop_reason": round_record.stop_reason if stop_reason is None else stop_reason,
-                },
-                now=moment,
+                connection, research_id, kind=EVENT_ROUND_COMPLETED,
+                payload=dict(event_payload), now=moment,
             )
             if status in {"stopped", "cancelled", "failed"}:
                 self._append_event(
-                    connection,
-                    research_id,
-                    kind=EVENT_RESEARCH_FINISHED,
-                    payload={
-                        "round_index": round_record.round_index,
-                        "status": status,
-                        "stop_reason": round_record.stop_reason if stop_reason is None else stop_reason,
-                    },
-                    now=moment,
+                    connection, research_id, kind=EVENT_RESEARCH_FINISHED,
+                    payload=dict(event_payload), now=moment,
                 )
-        state = self.load(research_id)
-        if state is None:  # pragma: no cover
-            raise ResearchNotFound("research_not_found")
-        return state
+        return self._require_state(research_id)
 
     # --- cancellation and progress (QD-3d) ---------------------------------------
 
@@ -530,10 +518,7 @@ class ResearchStateRepository:
                 ).fetchone()
                 if row is None:
                     raise ResearchNotFound("research_not_found")
-        state = self.load(research_id)
-        if state is None:  # pragma: no cover - the row cannot vanish mid-call
-            raise ResearchNotFound("research_not_found")
-        return state
+        return self._require_state(research_id)
 
     def note_call_started(
         self,
@@ -569,10 +554,7 @@ class ResearchStateRepository:
             )
             if cursor.rowcount != 1:
                 raise StaleResearchWriter("research_state_superseded")
-        state = self.load(research_id)
-        if state is None:  # pragma: no cover
-            raise ResearchNotFound("research_not_found")
-        return state
+        return self._require_state(research_id)
 
     def progress_since(self, research_id: str) -> ResearchProgress:
         """What the last round observed that the research had not observed before.
@@ -644,9 +626,7 @@ class ResearchStateRepository:
                 raise ValueError("invalid_fencing_token")
         elif fencing_token is not None:
             raise ValueError("fencing_token_without_owner")
-        state = self.load(research_id)
-        if state is None:
-            raise ResearchNotFound("research_not_found")
+        state = self._require_state(research_id)
         if state.terminal:
             return None
         if state.cancelled:
@@ -712,10 +692,7 @@ class ResearchStateRepository:
                 },
                 now=utc_now(),
             )
-        updated = self.load(research_id)
-        if updated is None:  # pragma: no cover
-            raise ResearchNotFound("research_not_found")
-        return updated
+        return self._require_state(research_id)
 
     # --- events --------------------------------------------------------------------
 

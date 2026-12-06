@@ -388,17 +388,8 @@ class ResearchCoordinator:
         rounds = 0
         finished = 0
 
-        try:
-            resume = self.repository.resume(research_id)
-        except Exception:
-            self.logger.exception("research coordinator resume failed")
-            self._release(lease)
-            result.failures += 1
-            result.skipped += 1
-            return result
+        resume = self._resume_or_release(lease, result)
         if resume is None:
-            self._release(lease)
-            result.skipped += 1
             return result
 
         for _ in range(self.rounds_per_scan):
@@ -431,17 +422,8 @@ class ResearchCoordinator:
             # The check reads the row again rather than trusting the ``resume``
             # from the top of the scan, because a cancellation may have landed
             # between two rounds - and that is exactly the window it lands in.
-            try:
-                current = self.repository.resume(research_id)
-            except Exception:
-                self.logger.exception("research coordinator resume failed")
-                self._release(lease)
-                result.failures += 1
-                result.skipped += 1
-                return result
+            current = self._resume_or_release(lease, result)
             if current is None:
-                self._release(lease)
-                result.skipped += 1
                 return result
             if not current.may_start_new_call:
                 # Cancelled, or already terminal. Nothing more is started, and
@@ -555,6 +537,18 @@ class ResearchCoordinator:
             # TTL. A terminal checkpoint already returned the lease itself.
             self._release(lease)
         return result
+
+    def _resume_or_release(self, lease: ResearchLease, result: ScanResult) -> ResearchResume | None:
+        try:
+            resume = self.repository.resume(lease.research_id)
+        except Exception:
+            self.logger.exception("research coordinator resume failed")
+            result.failures += 1
+            resume = None
+        if resume is None:
+            self._release(lease)
+            result.skipped += 1
+        return resume
 
     def _release(self, lease: ResearchLease) -> None:
         """Hand the lease back so the research need not wait out the TTL."""
