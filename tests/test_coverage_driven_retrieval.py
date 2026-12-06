@@ -147,11 +147,11 @@ def test_an_uncovered_planned_question_gets_the_spare_search_slot():
 def test_coverage_satisfied_stops_before_the_remaining_searches(monkeypatch):
     monkeypatch.setenv("WEB_RESEARCH_COVERAGE_STOP", "on")
     gateway = ScriptedGateway(
-        {"SQLite WAL concurrent write limits": [row("https://sqlite.org/wal.html")]},
-        {"https://sqlite.org/wal.html": WAL_BODY.replace("restore a copy", "restore a copy; concurrent write limits apply")},
+        {"SQLite WAL concurrent write limits": [row("https://sqlite.org/wal.html", "SQLite WAL concurrent write limits")]},
+        {"https://sqlite.org/wal.html": "SQLite WAL concurrent write limits apply. The backup API can restore a copy."},
     )
 
-    calls = run(gateway)
+    calls = recover_public_research(gateway, ORIGINAL, query_plan=PLAN)
     summary = recovery_summary(calls)
 
     assert len(gateway.queries) == 1
@@ -164,11 +164,11 @@ def test_early_completion_is_opt_in(monkeypatch):
 
     monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
     gateway = ScriptedGateway(
-        {"SQLite WAL concurrent write limits": [row("https://sqlite.org/wal.html")]},
-        {"https://sqlite.org/wal.html": WAL_BODY.replace("restore a copy", "restore a copy; concurrent write limits apply")},
+        {"SQLite WAL concurrent write limits": [row("https://sqlite.org/wal.html", "SQLite WAL concurrent write limits")]},
+        {"https://sqlite.org/wal.html": "SQLite WAL concurrent write limits apply. The backup API can restore a copy."},
     )
 
-    calls = run(gateway)
+    calls = recover_public_research(gateway, ORIGINAL, query_plan=PLAN)
     summary = recovery_summary(calls)
 
     assert len(gateway.queries) > 1
