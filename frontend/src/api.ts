@@ -382,6 +382,32 @@ function buildWechatPayload(
   };
 }
 
+// Transport framing only. Each endpoint owns its terminal, cancellation and error policy.
+async function consumeSse(
+  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
+  handleMessage: (message: SseMessage) => void
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await read();
+    if (done) {
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() ?? "";
+    for (const message of parseSseMessages(parts.join("\n\n"))) {
+      handleMessage(message);
+    }
+  }
+
+  buffer += decoder.decode();
+  for (const message of parseSseMessages(buffer)) {
+    handleMessage(message);
+  }
+}
+
 export async function sendWechatMessageStream(
   message: string,
   options: {
@@ -412,8 +438,6 @@ export async function sendWechatMessageStream(
   }
 
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let reply = "";
   let sessionId = options.groupThreadId ?? "";
   let content = "";
@@ -469,23 +493,7 @@ export async function sendWechatMessageStream(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split(/\r?\n\r?\n/);
-    buffer = parts.pop() ?? "";
-    for (const sseMessage of parseSseMessages(parts.join("\n\n"))) {
-      handleMessage(sseMessage);
-    }
-  }
-
-  buffer += decoder.decode();
-  for (const sseMessage of parseSseMessages(buffer)) {
-    handleMessage(sseMessage);
-  }
+  await consumeSse(() => reader.read(), handleMessage);
 
   return {
     reply,
@@ -840,8 +848,6 @@ export async function sendChatStream(
   }
 
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let reply = "";
   let sessionId = options.sessionId ?? "";
   let turnId = options.turnId ?? "";
@@ -934,28 +940,12 @@ export async function sendChatStream(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read().catch(error => {
+  await consumeSse(() => reader.read().catch(error => {
       if (requestOptions.signal?.aborted) throw error;
       const message = "连接在回答完成前中断，已保留收到的内容。";
       handlers.onError?.({ message, generation: { status: "connection_error", finish_reason: "unknown" } });
       throw new Error(message);
-    });
-    if (done) {
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split(/\r?\n\r?\n/);
-    buffer = parts.pop() ?? "";
-    for (const message of parseSseMessages(parts.join("\n\n"))) {
-      handleMessage(message);
-    }
-  }
-
-  buffer += decoder.decode();
-  for (const message of parseSseMessages(buffer)) {
-    handleMessage(message);
-  }
+    }), handleMessage);
 
   if (!terminalReceived) {
     const message = "连接在回答完成前中断，已保留收到的内容。";

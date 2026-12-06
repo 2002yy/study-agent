@@ -55,21 +55,14 @@ from src.repositories.research_state_repository import (
     StaleResearchWriter,
 )
 
+from tests.support.research_state import (
+    db as db,
+    state_repository as state_repository,
+)
+
 RESEARCH = "research-1"
 THREAD = "thread-1"
 OTHER_THREAD = "thread-2"
-
-
-@pytest.fixture
-def db(tmp_path):
-    database = RuntimeDatabase(tmp_path / "runtime.sqlite")
-    database.initialize()
-    return database
-
-
-@pytest.fixture
-def repository(db):
-    return ResearchStateRepository(db)
 
 
 @pytest.fixture

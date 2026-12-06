@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.support.spend import clean_spend_environment
+from tests.support.spend import clean_spend_environment, configure_spend_environment
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.infrastructure.sqlite.spend_ledger import (
     MICROS_PER_CNY,
@@ -59,11 +59,7 @@ def _provider_env(monkeypatch) -> None:
 def _budget(monkeypatch, tmp_path: Path, *, cap="10", experiment=EXPERIMENT) -> Path:
     database = tmp_path / f"{experiment}.db"
     RuntimeDatabase(database).initialize()
-    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", experiment)
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", cap)
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")
+    configure_spend_environment(monkeypatch, database, experiment=experiment, cap=cap)
     return database
 
 

@@ -25,6 +25,7 @@ from src.web.research.official_doc_index import (
     parse_official_index_links,
 )
 from src.web.research.facet_coverage import (
+    GapStep,
     assess_coverage,
     community_hosts_for,
     next_gap_step,
@@ -468,31 +469,15 @@ def _recover_public_research(
     else:
         authority_query = f"{rewritten} official documentation"
     # Initial/alternate reads cannot consume the final authority recovery slots.
-    phases = (
-        [
-            _Phase("initial", search_topic, 2),
-            (
-                _Phase(
-                    "authoritative_domain",
-                    f"{authority_query} release models documentation",
-                    1,
-                )
-            ),
-        ]
-        if budget.mode == "lookup"
-        else [
-            _Phase("initial", search_topic, 2),
+    phases = [_Phase("initial", search_topic, 2)]
+    if budget.mode == "lookup":
+        phases.append(_Phase("authoritative_domain", f"{authority_query} release models documentation", 1))
+    else:
+        phases.extend([
             _Phase("query_rewrite", f"{rewritten} official", 1),
             _Phase("authoritative_domain", authority_query, 1),
-            (
-                _Phase(
-                    "page_type_refinement",
-                    f"{authority_query} models release API documentation",
-                    1,
-                )
-            ),
-        ]
-    )
+            _Phase("page_type_refinement", f"{authority_query} models release API documentation", 1),
+        ])
     scoped = any(row.get("site_key") for row in query_plan or [])
     allowed_sites = (
         tuple(dict.fromkeys(row["site_key"] for row in query_plan))
@@ -670,6 +655,11 @@ def _recover_public_research(
     gap_used = False
     duplicate_queries_skipped = 0
 
+    def record_gap(gap: GapStep, cap: int) -> _Phase:
+        gap_steps.append(gap.to_dict())
+        return _Phase("gap_fill", gap.query, cap, facet_id=gap.facet_id,
+                      gap_reason=gap.reason, gap_host=gap.host)
+
     def refresh_coverage() -> Any:
         nonlocal coverage
         if not facets:
@@ -789,10 +779,7 @@ def _recover_public_research(
                         skip_facet_ids={step.facet_id},
                     )
                     if gap is not None:
-                        gap_steps.append(gap.to_dict())
-                        step = _Phase("gap_fill", gap.query, step.cap,
-                                      facet_id=gap.facet_id, gap_reason=gap.reason,
-                                      gap_host=gap.host)
+                        step = record_gap(gap, step.cap)
                         bounded_phases[phase_index] = step
             phase, search_query, phase_cap = step.kind, step.query, step.cap
             normalized_query = " ".join(search_query.split()).casefold()
@@ -1210,12 +1197,7 @@ def _recover_public_research(
                 )
                 if gap is not None:
                     gap_used = True
-                    gap_steps.append(gap.to_dict())
-                    bounded_phases.append(
-                        _Phase("gap_fill", gap.query, 1,
-                               facet_id=gap.facet_id, gap_reason=gap.reason,
-                               gap_host=gap.host)
-                    )
+                    bounded_phases.append(record_gap(gap, 1))
             phase_index += 1
     except RecoveryDeadline:
         checkpoint("deadline_exhausted", "finalization_reserve_preserved")

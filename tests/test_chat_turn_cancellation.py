@@ -270,45 +270,49 @@ def test_preparation_cancel_at_route_checkpoint(tmp_path):
     assert thread.active_operation_id is None
 
 
-def test_preparation_cancel_at_retrieval_checkpoint(tmp_path):
+def _preparation_service(repository, deps, policy):
+    if not policy:
+        return ChatService(repository, deps)
+    from src.application.policy_chat_service import ExternalDataPolicyChatService
+    from src.task_contract import TaskAwarePedagogyEngine, TaskAwarePedagogyEvaluationService
+
+    return ExternalDataPolicyChatService(
+        repository,
+        replace(
+            deps,
+            pedagogy_engine=TaskAwarePedagogyEngine(),
+            pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
+                lambda **kwargs: {"decision": "accept", "reason": "test"}
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("policy", [False, True], ids=["ordinary", "policy"])
+def test_preparation_cancel_at_retrieval_checkpoint(tmp_path, policy):
     repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
+    command = ChatCommand(
+        user_input="q",
+        thread_id="chat_pol" if policy else "chat_cr",
+        operation_id="op_pol" if policy else "op_cr",
+        turn_id="turn_pol" if policy else "turn_cr",
+    )
 
     def cancelling_retrieve(*args, **kwargs):
-        return FakeRagResult()
-
-    deps = _dependencies(retrieve=cancelling_retrieve)
-    service = ChatService(repository, deps)
-    prepared_holder: dict[str, object] = {}
-
-    original_start = ChatService.start_turn
-
-    def spy_start(self, command):
-        prepared_holder["command"] = command
-        return original_start(self, command)
-
-    # Cancel right before the retrieval call via a wrapping dependency that
-    # registers the cancel then performs retrieval; the post-retrieval
-    # checkpoint ("web_tools") must observe it and raise.
-    def retrieve_then_register(*args, **kwargs):
         result = FakeRagResult()
-        repository.request_turn_cancel(
-            prepared_holder["turn_id"], expected_operation_id=prepared_holder["op"]
-        )
+        repository.request_turn_cancel(command.turn_id, expected_operation_id=command.operation_id)
         return result
 
-    deps = replace(deps, retrieve_local_knowledge=retrieve_then_register)
-    service = ChatService(repository, deps)
-    command = ChatCommand(
-        user_input="q", thread_id="chat_cr", operation_id="op_cr", turn_id="turn_cr"
-    )
-    prepared_holder["turn_id"] = command.turn_id
-    prepared_holder["op"] = command.operation_id
+    service = _preparation_service(repository, _dependencies(retrieve=cancelling_retrieve), policy)
     with pytest.raises(TurnCancelled) as excinfo:
         service.start_turn(command)
     assert excinfo.value.stage == "web_tools"
-    turn = repository.get_chat_turn("turn_cr")
+    turn = repository.get_chat_turn(command.turn_id)
     assert turn.status == "cancelled"
-    assert turn.cancel_stage == "web_tools"
+    if policy:
+        assert repository.get_chat_thread(command.thread_id).active_operation_id is None
+    else:
+        assert turn.cancel_stage == "web_tools"
 
 
 def test_generation_post_check_discards_model_output(tmp_path):
@@ -369,13 +373,19 @@ def test_generate_pre_check_skips_model_call_entirely(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_turn_is_reserved_before_preparation(tmp_path):
-    """The pending row must exist before the route dependency runs."""
+@pytest.mark.parametrize("policy", [False, True], ids=["ordinary", "policy"])
+def test_turn_is_reserved_before_preparation(tmp_path, policy):
+    """The pending row must exist before either route dependency runs."""
     repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
+    suffix = "polres" if policy else "res"
+    command = ChatCommand(
+        user_input="q", thread_id=f"chat_{suffix}", operation_id=f"op_{suffix}",
+        turn_id=f"turn_{suffix}",
+    )
     observed: dict[str, object] = {}
 
     def route_probe(**kwargs):
-        observed["row"] = repository.get_chat_turn(observed["turn_id"])
+        observed["row"] = repository.get_chat_turn(command.turn_id)
         return {
             "role": "nahida",
             "mode": "普通",
@@ -383,18 +393,16 @@ def test_turn_is_reserved_before_preparation(tmp_path):
             "reason": "test",
         }
 
-    deps = replace(_dependencies(), route_request=route_probe)
-    service = ChatService(repository, deps)
-    command = ChatCommand(
-        user_input="q", thread_id="chat_res", operation_id="op_res", turn_id="turn_res"
+    service = _preparation_service(
+        repository, replace(_dependencies(), route_request=route_probe), policy,
     )
-    observed["turn_id"] = command.turn_id
     service.start_turn(command)
     row = observed["row"]
     assert row is not None
     assert row.status == "pending"
-    assert row.operation_id == "op_res"
-    assert row.user_message == "q"
+    assert row.operation_id == command.operation_id
+    if not policy:
+        assert row.user_message == "q"
 
 
 def test_reservation_failure_keeps_thread_usable(tmp_path):
@@ -511,88 +519,6 @@ def test_stale_recovery_without_cancel_marks_interrupted(tmp_path):
 # Shared shell between base ChatService and ExternalDataPolicyChatService
 # (G12 decision 13)
 # ---------------------------------------------------------------------------
-
-
-def test_policy_service_shares_cancellation_semantics(tmp_path):
-    from src.application.policy_chat_service import ExternalDataPolicyChatService
-    from src.task_contract import (
-        TaskAwarePedagogyEngine,
-        TaskAwarePedagogyEvaluationService,
-    )
-
-    repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    base_deps = _dependencies()
-    deps = replace(
-        base_deps,
-        pedagogy_engine=TaskAwarePedagogyEngine(),
-        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
-            lambda **kwargs: {"decision": "accept", "reason": "test"}
-        ),
-        route_request=lambda **kwargs: {
-            "role": "nahida",
-            "mode": "普通",
-            "model_profile": "flash",
-            "reason": "test",
-        },
-    )
-    command = ChatCommand(
-        user_input="q", thread_id="chat_pol", operation_id="op_pol", turn_id="turn_pol"
-    )
-
-    def cancelling_retrieve(*args, **kwargs):
-        repository.request_turn_cancel(command.turn_id, expected_operation_id=command.operation_id)
-        return FakeRagResult()
-
-    deps = replace(deps, retrieve_local_knowledge=cancelling_retrieve)
-    policy_service = ExternalDataPolicyChatService(repository, deps)
-    with pytest.raises(TurnCancelled) as excinfo:
-        policy_service.start_turn(command)
-    assert excinfo.value.stage == "web_tools"
-    turn = repository.get_chat_turn("turn_pol")
-    assert turn.status == "cancelled"
-    thread = repository.get_chat_thread("chat_pol")
-    assert thread.active_operation_id is None
-
-
-def test_policy_service_reserves_before_preparation(tmp_path):
-    from src.application.policy_chat_service import ExternalDataPolicyChatService
-    from src.task_contract import (
-        TaskAwarePedagogyEngine,
-        TaskAwarePedagogyEvaluationService,
-    )
-
-    repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    observed: dict[str, object] = {}
-
-    def route_probe(**kwargs):
-        observed["row"] = repository.get_chat_turn("turn_polres")
-        return {
-            "role": "nahida",
-            "mode": "普通",
-            "model_profile": "flash",
-            "reason": "test",
-        }
-
-    deps = replace(
-        _dependencies(),
-        route_request=route_probe,
-        pedagogy_engine=TaskAwarePedagogyEngine(),
-        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(
-            lambda **kwargs: {"decision": "accept", "reason": "test"}
-        ),
-    )
-    service = ExternalDataPolicyChatService(repository, deps)
-    command = ChatCommand(
-        user_input="q",
-        thread_id="chat_polres",
-        operation_id="op_polres",
-        turn_id="turn_polres",
-    )
-    service.start_turn(command)
-    row = observed["row"]
-    assert row is not None
-    assert row.status == "pending"
-    assert row.operation_id == "op_polres"
 
 
 # ---------------------------------------------------------------------------

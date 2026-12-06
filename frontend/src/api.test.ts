@@ -61,6 +61,33 @@ function sseResponse(chunks: string[]): Response {
   );
 }
 
+describe("shared SSE transport framing", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["chat", "wechat"] as const)("decodes split UTF-8 and final unterminated frame for %s", async (endpoint) => {
+    const raw = 'event: token\r\ndata: {"text":"中文"}\r\n\r\n'
+      + 'event: done\r\ndata: {"reply":"中文","session_id":"s"}';
+    const bytes = new TextEncoder().encode(raw);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      }
+    }), { status: 200, headers: { "Content-Type": "text/event-stream" } })));
+    const tokens: string[] = [];
+    const done = vi.fn();
+    const options = { ragEnabled: false, chatSettings, ragSettings };
+    const handlers = { onToken: (token: string) => tokens.push(token), onDone: done };
+    const response = endpoint === "chat"
+      ? await sendChatStream("test", [], options, handlers)
+      : await sendWechatMessageStream("test", options, handlers);
+    expect(tokens).toEqual(["中文"]);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(response.reply).toBe("中文");
+    expect(response.session_id).toBe("s");
+  });
+});
+
 describe("sendChatStream", () => {
   it("reuses the same message payload when SSE falls back to non-stream chat", async () => {
     const fetchMock = vi.fn()

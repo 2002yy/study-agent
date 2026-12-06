@@ -34,11 +34,15 @@ from src.domain.research_state import (
     STATE_STOPPED,
     ResearchRound,
 )
-from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.research_state_repository import (
     ResearchLeaseHeld,
-    ResearchStateRepository,
     StaleResearchWriter,
+)
+
+from tests.support.research_state import (
+    db as db,
+    state_repository as state_repository,
+    create_research as _create,
 )
 
 RESEARCH = "research-1"
@@ -52,29 +56,6 @@ THREAD = "thread-1"
 # it replaces expired, and the boundary is exclusive.
 EXPIRED_NOW = "2020-01-01T00:00:00+00:00"
 EXPIRED_LATER = "2020-01-01T00:00:02+00:00"
-
-
-@pytest.fixture
-def db(tmp_path):
-    database = RuntimeDatabase(tmp_path / "runtime.sqlite")
-    database.initialize()
-    return database
-
-
-@pytest.fixture
-def repository(db):
-    return ResearchStateRepository(db)
-
-
-def _create(repository, research_id=RESEARCH, *, question="what is the state of X?"):
-    return repository.create(
-        research_id=research_id,
-        thread_id=THREAD,
-        operation_id="operation-1",
-        original_question=question,
-        question=question,
-        tier="standard",
-    )
 
 
 def _round(research_id, index, *, question="what is the state of X?", evidence=()):

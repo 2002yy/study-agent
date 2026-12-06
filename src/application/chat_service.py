@@ -9,7 +9,7 @@ import asyncio
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, Literal
 
 from src.application.research_deadline import (
     bounded_model_call,
@@ -85,6 +85,7 @@ from src.domain.answer_validation import (
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
 from src.llm_client import async_stream_chat, chat, stream_chat
 from src.interactive_restore import (
+    RestoreOutcome,
     resolve_command_restore,
     restore_context_block,
     restore_record,
@@ -103,7 +104,7 @@ from src.mode_manager import load_runtime_modes
 from src.performance_budget import chat_max_tokens, interactive_reply_budget
 from src.pedagogy.engine import PedagogyEngine
 from src.pedagogy.evaluation import PedagogyEvalRun, PedagogyEvaluationService
-from src.pedagogy.evidence import EvidenceDisclosurePolicy, build_evidence_units
+from src.pedagogy.evidence import DisclosedEvidence, EvidenceDisclosurePolicy, EvidenceUnit, build_evidence_units
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import RetrievalQueryPlan, build_retrieval_query_plan
@@ -624,6 +625,106 @@ class ChatService:
         )
         return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
 
+    def _bind_preparation_skills(self, command: ChatCommand, parent: ChatTurn | None) -> ChatCommand:
+        return replace(
+            command,
+            selected_skill_ids=bound_skill_ids(
+                command.selected_skill_ids, parent.route_snapshot if parent else None
+            ),
+        )
+
+    def _preparation_identity(
+        self, command: ChatCommand, existing: ChatTurn | None,
+    ) -> tuple[str, bool, int, ChatThread]:
+        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
+        is_continuation = bool(command.continuation_of_turn_id)
+        prior_generation_calls = (
+            _persisted_generation_calls(existing)
+            if is_continuation and existing is not None else 0
+        )
+        thread_id = command.thread_id or (
+            existing.thread_id if existing is not None and is_continuation else ChatThread().id
+        )
+        if existing is not None and not is_continuation:
+            raise ValueError(f"Chat turn already exists: {turn_id}")
+        return turn_id, is_continuation, prior_generation_calls, self.repository.ensure_chat_thread(thread_id)
+
+    def _preparation_base_reply(
+        self, command: ChatCommand, existing: ChatTurn | None, is_continuation: bool,
+    ) -> str:
+        return _preferred_partial_reply(
+            existing.assistant_message if existing else "", command.partial_reply,
+        ) if is_continuation else ""
+
+    def _preparation_web_context(self, authorized_context: str, web_tools: WebToolTrace) -> str:
+        return "\n\n".join(part for part in (authorized_context, web_tools.context_block()) if part.strip())
+
+    def _preparation_disclosure(
+        self, authorized_rag: dict[str, Any], web_context: str, plan: PedagogyTurnPlan,
+    ) -> tuple[list[EvidenceUnit], DisclosedEvidence]:
+        units = build_evidence_units(rag=authorized_rag, web_context=web_context)
+        return units, self.dependencies.disclosure_policy.select(units=units, plan=plan)
+
+    def _evaluate_preparation(
+        self, command: ChatCommand, route: dict[str, Any],
+        learning_state: LearningState, eval_state: LearningState,
+        expected_concepts: tuple[str, ...], evidence_ids: tuple[str, ...], *,
+        evaluation_options: dict[str, Any] | None = None,
+        plan_options: dict[str, Any] | None = None,
+    ) -> tuple[PedagogyEvalRun, LearningState, PedagogyTurnPlan, LearningState]:
+        """Evaluate then plan using only options explicitly selected by the caller."""
+        learner_evaluation = self.dependencies.pedagogy_evaluation.evaluate_learner(
+            learner_input=command.user_input, state=eval_state,
+            expected_concepts=expected_concepts, evidence=evidence_ids,
+            **(evaluation_options or {}),
+        )
+        learning_state = LearningState.from_dict({
+            **learning_state.to_dict(),
+            "payload": {**learning_state.payload, "pedagogy_evaluation": learner_evaluation.to_dict()},
+        })
+        pedagogy_plan, next_learning_state = self.dependencies.pedagogy_engine.plan(
+            user_input=command.user_input, mode=route["mode"], state=learning_state,
+            **(plan_options or {}),
+        )
+        return learner_evaluation, learning_state, pedagogy_plan, next_learning_state
+
+    def _preparation_instruction(
+        self, command: ChatCommand, web_tools: WebToolTrace, skill_instruction: str,
+    ) -> str:
+        from src.web.research.research_interaction import steering_answer_instruction
+
+        effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
+        return "\n\n".join(part for part in (effective, skill_instruction) if part)
+
+    def _preparation_pedagogy_snapshot(
+        self, plan: PedagogyTurnPlan, before: LearningState,
+        after: LearningState, disclosed: DisclosedEvidence,
+    ) -> dict[str, Any]:
+        return {
+            **plan.to_dict(),
+            "learning_state_before": before.to_dict(),
+            "learning_state_after": after.to_dict(),
+            "evidence_disclosure": disclosed.policy,
+            "evidence_units": list(disclosed.units),
+        }
+
+    def _preparation_truth(
+        self, command: ChatCommand, reserved: ChatTurn | None, retry_parent: ChatTurn | None,
+        thread_id: str, turn_id: str, operation_id: str, base_reply: str,
+        route: dict[str, Any], rag: dict[str, Any], pedagogy_snapshot: dict[str, Any],
+        effective_instruction: str,
+    ) -> ChatTurn:
+        # ChatTurn construction normalizes evidence, claims and answer audit.
+        return _normalized_turn_truth(
+            turn=reserved, fallback_turn_id=turn_id, thread_id=thread_id,
+            user_message=command.user_input, assistant_message=base_reply,
+            status="streaming", role=route["role"], mode=route["mode"],
+            model=route["model_profile"], route_snapshot=route, rag_snapshot=rag,
+            pedagogy_snapshot=pedagogy_snapshot,
+            parent_turn_id=retry_parent.id if retry_parent else None,
+            operation_id=operation_id, conversation_instruction=effective_instruction,
+        )
+
     def _retrieve_preparation_rag(
         self, command: ChatCommand, retrieval_plan: RetrievalQueryPlan, *,
         enabled: bool, force: bool, should_cancel: Callable[[], bool],
@@ -638,6 +739,106 @@ class ChatService:
         rag = rag_result.to_dict()
         rag["query_plan"] = retrieval_plan.to_dict()
         return rag
+
+    def _resolve_preparation_web(
+        self, command: ChatCommand, existing: ChatTurn | None, thread_id: str,
+        turn_id: str, *, route: dict[str, Any], attachment_material: list[dict[str, Any]],
+        run_tools: bool, is_continuation: bool, research_intent: bool,
+        history_allowed: bool | None = None,
+    ) -> WebToolTrace:
+        """Execute a caller-authorized research request with same-thread continuity.
+
+        None retains the legacy resolver signature and context. The policy path
+        supplies an explicit history permission and forwards user constraints.
+        """
+        if not run_tools:
+            return WebToolTrace(enabled=False)
+        from src.application.research_continuity import resume_kwargs, resume_trace_for_turn
+
+        resume_requested = is_continuation or _research_resume_requested(command)
+        resume_trace = (
+            resume_trace_for_turn(
+                existing, repository=self.repository, thread_id=thread_id,
+                resume_requested=resume_requested,
+            )
+            if resume_requested else None
+        )
+        research_context = (
+            _tool_context(command.chat_history) if history_allowed is not False else ""
+        )
+        policy_kwargs: dict[str, Any] = {}
+        if history_allowed is not None:
+            instruction = str(getattr(command, "conversation_instruction", "") or "").strip()
+            if instruction:
+                research_context = (
+                    f"{research_context}\n\nUser constraints (verbatim): {instruction}"
+                ).strip()
+            policy_kwargs["history_allowed"] = history_allowed
+        return self.dependencies.resolve_web_tools(
+            command.user_input,
+            model_profile=route["model_profile"],
+            conversation_context=research_context,
+            owner_thread_id=thread_id,
+            owner_turn_id=turn_id,
+            attachment_material=attachment_material,
+            research_intent=research_intent,
+            deep_requested=False,
+            **policy_kwargs,
+            **resume_kwargs(
+                self.dependencies.resolve_web_tools, resume_trace, requested=resume_requested,
+            ),
+        )
+
+    def _append_preparation_context(
+        self, command: ChatCommand, thread_id: str, turn_id: str, *,
+        route: dict[str, Any], context_blocks: list[str],
+        disclosed: DisclosedEvidence, attachment_material: list[dict[str, Any]],
+    ) -> RestoreOutcome | None:
+        """Append already selected evidence, explicit attachments and restore state in order."""
+        route["evidence_disclosure"] = disclosed.policy
+        if disclosed.private_context:
+            context_blocks.append(disclosed.private_context)
+        if disclosed.context:
+            context_blocks.append(disclosed.context)
+        attachment_block = attachment_context_block(
+            self.repository, turn_id, material=attachment_material
+        )
+        if attachment_block:
+            context_blocks.append(attachment_block)
+        restore = resolve_command_restore(self.repository, thread_id, command)
+        if restore is not None:
+            context_blocks.append(restore_context_block(restore))
+            route["interactive_restore"] = restore_record(restore)
+        return restore
+
+    def _build_preparation_messages(
+        self, command: ChatCommand, *, route: dict[str, Any], role_prompt: str,
+        memory_bundle: dict[str, str], chat_history: list[dict[str, Any]],
+        runtime_modes: Any, context_mode: str, context_blocks: list[str],
+        effective_instruction: str, pedagogy_plan: PedagogyTurnPlan,
+        learning_state: LearningState, restore: RestoreOutcome | None,
+    ) -> list[dict[str, Any]]:
+        """Build messages from caller-approved inputs; do not make privacy decisions here."""
+        return self.dependencies.build_messages(
+            user_input=command.user_input,
+            role_prompt=role_prompt,
+            mode=route["mode"],
+            memory_bundle=memory_bundle,
+            chat_history=chat_history,
+            relationship_mode=command.relationship_mode,
+            runtime_modes=runtime_modes,
+            context_mode=context_mode,
+            rag_context="\n\n".join(context_blocks),
+            scene=command.scene,
+            conversation_instruction=effective_instruction,
+            pedagogy_plan=pedagogy_plan,
+            learning_state=learning_state,
+            interactive_target=(
+                (restore.request.id, restore.request.revision)
+                if restore is not None
+                else None
+            ),
+        )
 
     def _reserve_chat_turn(
         self, command: ChatCommand, existing: ChatTurn | None,
@@ -743,13 +944,7 @@ class ChatService:
 
     def _start_turn(self, command: ChatCommand) -> PreparedChatTurn:
         command, existing, retry_parent = self._validate_turn_command(command)
-        parent = existing or retry_parent
-        command = replace(
-            command,
-            selected_skill_ids=bound_skill_ids(
-                command.selected_skill_ids, parent.route_snapshot if parent else None
-            ),
-        )
+        command = self._bind_preparation_skills(command, existing or retry_parent)
         from src.application.review_turn_context import (
             resolve_review_answer,
             review_evaluation_inputs,
@@ -761,19 +956,9 @@ class ChatService:
         runtime_modes = self._runtime_modes(command.performance_mode)
         context_mode = resolve_context_mode(command.context_mode, runtime_modes.context_mode)
         settings = _session_settings(command, context_mode)
-        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
-        is_continuation = bool(command.continuation_of_turn_id)
-        prior_generation_calls = (
-            _persisted_generation_calls(existing)
-            if is_continuation and existing is not None
-            else 0
+        turn_id, is_continuation, prior_generation_calls, thread = (
+            self._preparation_identity(command, existing)
         )
-        thread_id = command.thread_id or (
-            existing.thread_id if existing is not None and is_continuation else ChatThread().id
-        )
-        if existing is not None and not is_continuation:
-            raise ValueError(f"Chat turn already exists: {turn_id}")
-        thread = self.repository.ensure_chat_thread(thread_id)
         operation_id = command.operation_id or new_id("op")
         thread, reserved_existing, cancel_check = self._acquire_preparation(
             command, existing, retry_parent, thread.id, turn_id, operation_id,
@@ -865,25 +1050,9 @@ class ChatService:
                 route["review"] = review_binding.snapshot("answer")
                 route["task_contract"] = default_contract("explain_back").to_dict()
             cancel_check("pedagogy_evaluate")
-            learner_evaluation = self.dependencies.pedagogy_evaluation.evaluate_learner(
-                learner_input=command.user_input,
-                state=eval_state,
-                expected_concepts=expected_concepts,
-                evidence=evidence_ids,
-            )
-            learning_state = LearningState.from_dict(
-                {
-                    **learning_state.to_dict(),
-                    "payload": {
-                        **learning_state.payload,
-                        "pedagogy_evaluation": learner_evaluation.to_dict(),
-                    },
-                }
-            )
-            pedagogy_plan, next_learning_state = self.dependencies.pedagogy_engine.plan(
-                user_input=command.user_input,
-                mode=route["mode"],
-                state=learning_state,
+            learner_evaluation, learning_state, pedagogy_plan, next_learning_state = (
+                self._evaluate_preparation(command, route, learning_state, eval_state,
+                                           expected_concepts, evidence_ids)
             )
             # 164.34/Persistence Isolation: the durable overlay drives this turn's
             # effective state, but must not migrate into the legacy persistence plane.
@@ -933,44 +1102,12 @@ class ChatService:
                     command.answer_only and command.web_context.strip()
                 ),
             )
-            if web_use.run_tools:
-                from src.application.research_continuity import (
-                    resume_kwargs,
-                    resume_trace_for_turn,
-                )
-
-                resume_requested = is_continuation or _research_resume_requested(
-                    command
-                )
-                resume_trace = (
-                    resume_trace_for_turn(
-                        existing,
-                        repository=self.repository,
-                        thread_id=thread.id,
-                        resume_requested=resume_requested,
-                    )
-                    if resume_requested
-                    else None
-                )
-                web_tools = self.dependencies.resolve_web_tools(
-                    command.user_input,
-                    model_profile=route["model_profile"],
-                    conversation_context=_tool_context(command.chat_history),
-                    owner_thread_id=thread.id,
-                    owner_turn_id=turn_id,
-                    attachment_material=selected_attachment_material,
-                    research_intent=bool(
-                        (route.get("task_contract") or {}).get("task_intent") == "research"
-                    ),
-                    deep_requested=False,  # Memory scope is not a research instruction.
-                    **resume_kwargs(
-                        self.dependencies.resolve_web_tools,
-                        resume_trace,
-                        requested=resume_requested,
-                    ),
-                )
-            else:
-                web_tools = WebToolTrace(enabled=False)
+            web_tools = self._resolve_preparation_web(
+                command, existing, thread.id, turn_id,
+                route=route, attachment_material=selected_attachment_material,
+                run_tools=web_use.run_tools, is_continuation=is_continuation,
+                research_intent=bool((route.get("task_contract") or {}).get("task_intent") == "research"),
+            )
             rag["web_tools"] = {**web_tools.to_dict(), "policy_reason": web_use.reason}
             # A research turn that read real pages keeps its publication gate:
             # the plan is built from those reads instead of being absent (which
@@ -979,15 +1116,8 @@ class ChatService:
             answer_validation = inline_research_validation_plan(
                 web_tools, route, command.user_input, command.answer_validation
             )
-            from src.web.research.research_interaction import (
-                steering_answer_instruction,
-            )
-
-            effective_instruction = steering_answer_instruction(
-                web_tools.calls, command.conversation_instruction
-            )
-            effective_instruction = "\n\n".join(
-                part for part in (effective_instruction, skill_instruction) if part
+            effective_instruction = self._preparation_instruction(
+                command, web_tools, skill_instruction,
             )
             web_tool_error = str(rag["web_tools"].get("error") or "")
             rag["web_context"] = _web_context_provenance(
@@ -1005,32 +1135,13 @@ class ChatService:
                     "本轮没有执行联网检索（用户或策略未允许）。不得声称已经搜索、"
                     "查证或依据联网结果；如需最新信息，请提示用户允许联网。"
                 )
-            evidence_units = build_evidence_units(
-                rag=rag,
-                web_context="\n\n".join(
-                    part
-                    for part in (command.web_context, web_tools.context_block())
-                    if part.strip()
-                ),
+            _, disclosed = self._preparation_disclosure(
+                rag, self._preparation_web_context(command.web_context, web_tools), pedagogy_plan,
             )
-            disclosed = self.dependencies.disclosure_policy.select(
-                units=evidence_units,
-                plan=pedagogy_plan,
+            restore = self._append_preparation_context(
+                command, thread.id, turn_id, route=route, context_blocks=context_blocks,
+                disclosed=disclosed, attachment_material=selected_attachment_material,
             )
-            route["evidence_disclosure"] = disclosed.policy
-            if disclosed.private_context:
-                context_blocks.append(disclosed.private_context)
-            if disclosed.context:
-                context_blocks.append(disclosed.context)
-            attachment_block = attachment_context_block(
-                self.repository, turn_id, material=selected_attachment_material
-            )
-            if attachment_block:
-                context_blocks.append(attachment_block)
-            restore = resolve_command_restore(self.repository, thread.id, command)
-            if restore is not None:
-                context_blocks.append(restore_context_block(restore))
-                route["interactive_restore"] = restore_record(restore)
             if web_tool_error and not web_tools.used:
                 context_blocks.append(
                     "联网搜索未获得可信来源。必须明确说明本回答未使用联网来源；"
@@ -1038,60 +1149,23 @@ class ChatService:
                 )
             if continuation_instruction:
                 context_blocks.append(continuation_instruction)
-            messages = self.dependencies.build_messages(
-                user_input=command.user_input,
-                role_prompt=role_prompt,
-                mode=route["mode"],
-                memory_bundle=memory_bundle,
+            messages = self._build_preparation_messages(
+                command, route=route, role_prompt=role_prompt, memory_bundle=memory_bundle,
                 chat_history=command.chat_history,
-                relationship_mode=command.relationship_mode,
-                runtime_modes=runtime_modes,
-                context_mode=context_mode,
-                rag_context="\n\n".join(context_blocks),
-                scene=command.scene,
-                conversation_instruction=effective_instruction,
+                runtime_modes=runtime_modes, context_mode=context_mode,
+                context_blocks=context_blocks, effective_instruction=effective_instruction,
                 pedagogy_plan=pedagogy_plan,
-                learning_state=learning_state,
-                interactive_target=(
-                    (restore.request.id, restore.request.revision)
-                    if restore is not None
-                    else None
-                ),
+                learning_state=learning_state, restore=restore,
             )
-            base_reply = ""
-            if is_continuation:
-                base_reply = _preferred_partial_reply(
-                    existing.assistant_message if existing else "",
-                    command.partial_reply,
-                )
-            pedagogy_snapshot = {
-                **pedagogy_plan.to_dict(),
-                "learning_state_before": learning_state.to_dict(),
-                "learning_state_after": next_learning_state.to_dict(),
-                "evidence_disclosure": disclosed.policy,
-                "evidence_units": list(disclosed.units),
-                **(
-                    {"durable_adjudication": durable_adjudication}
-                    if durable_adjudication
-                    else {}
-                ),
-            }
-            streaming_truth = _normalized_turn_truth(
-                turn=reserved_existing,
-                fallback_turn_id=turn_id,
-                thread_id=thread.id,
-                user_message=command.user_input,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=rag,
-                pedagogy_snapshot=pedagogy_snapshot,
-                parent_turn_id=retry_parent.id if retry_parent else None,
-                operation_id=operation_id,
-                conversation_instruction=effective_instruction,
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
+            pedagogy_snapshot = self._preparation_pedagogy_snapshot(
+                pedagogy_plan, learning_state, next_learning_state, disclosed,
+            )
+            if durable_adjudication:
+                pedagogy_snapshot["durable_adjudication"] = durable_adjudication
+            streaming_truth = self._preparation_truth(
+                command, reserved_existing, retry_parent, thread.id, turn_id,
+                operation_id, base_reply, route, rag, pedagogy_snapshot, effective_instruction,
             )
             # --- 164-C1b-1 shadow read: DEAD END, telemetry only (docs 164.15) ---
             # Decision-input hashes are computed *before* the shadow call and passed
@@ -1243,6 +1317,14 @@ class ChatService:
             return [block, *messages]
         return messages
 
+    def _settle_generation_cancel(self, prepared: PreparedChatTurn, stage: str) -> None:
+        self._settle_cancelled_preparation(
+            turn_id=prepared.turn.id,
+            operation_id=prepared.turn.operation_id or "",
+            stage=stage,
+            assistant_message=prepared.base_reply if prepared.is_continuation else "",
+        )
+
     def _generate(self, prepared: PreparedChatTurn) -> str:
         cancel_check = self._make_cancel_check(
             prepared.turn.id, prepared.turn.operation_id or ""
@@ -1262,14 +1344,7 @@ class ChatService:
             self.fail_turn(prepared)
             raise
         if not self._begin_generation_call(prepared):
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_pre",
-                assistant_message=(
-                    prepared.base_reply if prepared.is_continuation else ""
-                ),
-            )
+            self._settle_generation_cancel(prepared, "generate_pre")
             raise TurnCancelled(
                 stage="generate_pre",
                 turn_id=prepared.turn.id,
@@ -1291,12 +1366,7 @@ class ChatService:
                 ),
             )
         except TurnCancelled:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_pre",
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, "generate_pre")
             raise
         except Exception as exc:
             prepared.route["generation"] = error_outcome(exc)
@@ -1305,22 +1375,12 @@ class ChatService:
         try:
             cancel_check("generate_post")
         except TurnCancelled:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage="generate_post",
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, "generate_post")
             raise
         try:
             return self.complete_turn(prepared, suffix).assistant_message
         except TurnCancelled as exc:
-            self._settle_cancelled_preparation(
-                turn_id=prepared.turn.id,
-                operation_id=prepared.turn.operation_id or "",
-                stage=exc.stage,
-                assistant_message=prepared.base_reply if prepared.is_continuation else "",
-            )
+            self._settle_generation_cancel(prepared, exc.stage)
             raise
         except ValueError:
             operation_id = prepared.turn.operation_id or ""
@@ -2494,63 +2554,31 @@ class ChatService:
         return updated
 
     def interrupt_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
-        reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
-        if _official_publication_required(prepared):
-            reply = ""
-        interrupted_truth = _normalized_turn_truth(
-            turn=prepared.turn,
-            fallback_turn_id=prepared.turn.id,
-            thread_id=prepared.thread.id,
-            user_message=prepared.turn.user_message,
-            assistant_message=reply,
-            status="interrupted",
-            role=prepared.route["role"],
-            mode=prepared.route["mode"],
-            model=prepared.route["model_profile"],
-            route_snapshot={
-                **prepared.route,
-                "interrupted": True,
-                "answer_generation_calls": _route_generation_calls(prepared.route),
-            },
-            rag_snapshot=prepared.rag,
-            pedagogy_snapshot=prepared.turn.pedagogy_snapshot,
-            parent_turn_id=prepared.turn.parent_turn_id,
-            operation_id=prepared.turn.operation_id,
-            conversation_instruction=prepared.turn.conversation_instruction,
-        )
-        updated = self.repository.update_chat_turn(
-            prepared.turn.id,
-            assistant_message=reply,
-            status="interrupted",
-            route_snapshot=interrupted_truth.route_snapshot,
-            rag_snapshot=interrupted_truth.rag_snapshot,
-            pedagogy_snapshot=interrupted_truth.pedagogy_snapshot,
-            operation_id=prepared.turn.operation_id,
-            expected_operation_id=prepared.turn.operation_id,
-            enforce_operation_owner=True,
-            expected_status="streaming",
-            release_operation=True,
-            forbid_cancel_requested=True,
-        )
-        if updated is None:
-            raise RuntimeError(f"Chat turn disappeared: {prepared.turn.id}")
-        return updated
+        return self._finish_incomplete_turn(prepared, suffix, status="interrupted")
 
     def fail_turn(self, prepared: PreparedChatTurn, suffix: str = "") -> ChatTurn:
+        return self._finish_incomplete_turn(prepared, suffix, status="failed")
+
+    def _finish_incomplete_turn(
+        self, prepared: PreparedChatTurn, suffix: str, *, status: Literal["interrupted", "failed"]
+    ) -> ChatTurn:
         reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
         if _official_publication_required(prepared):
             reply = ""
-        failed_truth = _normalized_turn_truth(
+        route_snapshot = {**prepared.route, status: True}
+        if status == "interrupted":
+            route_snapshot["answer_generation_calls"] = _route_generation_calls(prepared.route)
+        truth = _normalized_turn_truth(
             turn=prepared.turn,
             fallback_turn_id=prepared.turn.id,
             thread_id=prepared.thread.id,
             user_message=prepared.turn.user_message,
             assistant_message=reply,
-            status="failed",
+            status=status,
             role=prepared.route["role"],
             mode=prepared.route["mode"],
             model=prepared.route["model_profile"],
-            route_snapshot={**prepared.route, "failed": True},
+            route_snapshot=route_snapshot,
             rag_snapshot=prepared.rag,
             pedagogy_snapshot=prepared.turn.pedagogy_snapshot,
             parent_turn_id=prepared.turn.parent_turn_id,
@@ -2560,10 +2588,10 @@ class ChatService:
         updated = self.repository.update_chat_turn(
             prepared.turn.id,
             assistant_message=reply,
-            status="failed",
-            route_snapshot=failed_truth.route_snapshot,
-            rag_snapshot=failed_truth.rag_snapshot,
-            pedagogy_snapshot=failed_truth.pedagogy_snapshot,
+            status=status,
+            route_snapshot=truth.route_snapshot,
+            rag_snapshot=truth.rag_snapshot,
+            pedagogy_snapshot=truth.pedagogy_snapshot,
             operation_id=prepared.turn.operation_id,
             expected_operation_id=prepared.turn.operation_id,
             enforce_operation_owner=True,

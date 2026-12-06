@@ -23,6 +23,41 @@ def _load_object(raw: str) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _chat_turn_values(turn: ChatTurn) -> tuple[Any, ...]:
+    """Shared insert prefix; callers retain their distinct column/write contracts."""
+    return (
+        turn.id,
+        turn.thread_id,
+        turn.user_message,
+        turn.assistant_message,
+        turn.status,
+        turn.role,
+        turn.mode,
+        turn.model,
+        _dump(turn.route_snapshot),
+        _dump(turn.rag_snapshot),
+        _dump(turn.pedagogy_snapshot),
+        turn.parent_turn_id,
+        turn.operation_id,
+        turn.conversation_instruction,
+        turn.created_at,
+        turn.updated_at,
+    )
+
+
+def _touch_thread(
+    connection: sqlite3.Connection, updated_at: str, thread_id: str
+) -> None:
+    connection.execute(
+        """
+        UPDATE chat_threads
+        SET updated_at = ?, version = version + 1
+        WHERE id = ?
+        """,
+        (updated_at, thread_id),
+    )
+
+
 class RuntimeRepository:
     def __init__(self, database: RuntimeDatabase):
         self.database = database
@@ -770,36 +805,14 @@ class RuntimeRepository:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    turn.id,
-                    turn.thread_id,
-                    turn.user_message,
-                    turn.assistant_message,
-                    turn.status,
-                    turn.role,
-                    turn.mode,
-                    turn.model,
-                    _dump(turn.route_snapshot),
-                    _dump(turn.rag_snapshot),
-                    _dump(turn.pedagogy_snapshot),
-                    turn.parent_turn_id,
-                    turn.operation_id,
-                    turn.conversation_instruction,
-                    turn.created_at,
-                    turn.updated_at,
+                    *_chat_turn_values(turn),
                     turn.cancel_requested_at,
                     turn.cancel_stage,
                     turn.cancel_reason,
                     _dump([dict(item) for item in turn.attachment_refs]),
                 ),
             )
-            connection.execute(
-                """
-                UPDATE chat_threads
-                SET updated_at = ?, version = version + 1
-                WHERE id = ?
-                """,
-                (turn.updated_at, turn.thread_id),
-            )
+            _touch_thread(connection, turn.updated_at, turn.thread_id)
         return turn
 
     def upsert_chat_turn(self, turn: ChatTurn) -> ChatTurn:
@@ -826,33 +839,9 @@ class RuntimeRepository:
                     conversation_instruction = excluded.conversation_instruction,
                     updated_at = excluded.updated_at
                 """,
-                (
-                    turn.id,
-                    turn.thread_id,
-                    turn.user_message,
-                    turn.assistant_message,
-                    turn.status,
-                    turn.role,
-                    turn.mode,
-                    turn.model,
-                    _dump(turn.route_snapshot),
-                    _dump(turn.rag_snapshot),
-                    _dump(turn.pedagogy_snapshot),
-                    turn.parent_turn_id,
-                    turn.operation_id,
-                    turn.conversation_instruction,
-                    turn.created_at,
-                    turn.updated_at,
-                ),
+                _chat_turn_values(turn),
             )
-            connection.execute(
-                """
-                UPDATE chat_threads
-                SET updated_at = ?, version = version + 1
-                WHERE id = ?
-                """,
-                (turn.updated_at, turn.thread_id),
-            )
+            _touch_thread(connection, turn.updated_at, turn.thread_id)
         stored = self.get_chat_turn(turn.id)
         if stored is None:
             raise ValueError(f"Chat turn was not persisted: {turn.id}")
@@ -964,14 +953,7 @@ class RuntimeRepository:
                     raise ValueError(
                         f"Retry parent is not supersedable: {supersede_parent_turn_id}"
                     )
-            connection.execute(
-                """
-                UPDATE chat_threads
-                SET updated_at = ?, version = version + 1
-                WHERE id = ?
-                """,
-                (updated_at, current.thread_id),
-            )
+            _touch_thread(connection, updated_at, current.thread_id)
             if release_operation:
                 released = connection.execute(
                     """

@@ -155,32 +155,10 @@ def _fetch_html_payload(
     "non_html_resource", "empty_response", etc. A security refusal propagates
     (``SafeFetchRefusal``) so callers never route it into a weaker fallback.
     """
-    try:
-        deadline = time.monotonic() + float(timeout)
-        result = safe_fetch_result(url, timeout=float(timeout), max_bytes=max_bytes, deadline=deadline)
-    except SafeFetchRefusal:
-        raise
-    except SafeFetchError as exc:
-        # Preserve the stable transport reason (site_challenge, http_403,
-        # decompress_failed, deadline_exhausted, ...) instead of flattening every
-        # ordinary failure into "fetch_failed". Still fail-closed: no weaker
-        # fallback is entered.
-        return "", url, "", exc.reason or "fetch_failed"
-    except Exception:  # noqa: BLE001 - ordinary network/status failure
-        return "", url, "", "fetch_failed"
-
-    final_url = result["final_url"]
-    if final_url and not _is_fetchable_article_url(final_url):
-        return "", final_url or url, "", "unsafe_redirect_target"
-
-    content_type = result["content_type"]
-    if "html" not in content_type.lower() and "text" not in content_type.lower():
-        return "", final_url or url, content_type, "non_html_resource"
-
-    payload = _decompress_transport_payload(result["raw"], result["content_encoding"])
-    if len(payload) > MAX_DECOMPRESSED:  # decompression-bomb guard, NOT the wire cap
-        return "", final_url or url, content_type, "response_too_large"
-    return _decode_html_payload(payload, content_type), final_url or url, content_type, ""
+    return _fetch_textual_payload(
+        url, timeout, max_bytes,
+        mime_tokens=("html", "text"), non_resource_reason="non_html_resource",
+    )
 
 
 def _fetch_text_payload(
@@ -194,6 +172,22 @@ def _fetch_text_payload(
     ``/sitemap.xml``). Uses the shared safe transport; a security refusal
     propagates.
     """
+    return _fetch_textual_payload(
+        url, timeout, max_bytes,
+        mime_tokens=("html", "text", "xml", "json", "javascript"),
+        non_resource_reason="non_text_resource",
+    )
+
+
+def _fetch_textual_payload(
+    url: str,
+    timeout: float,
+    max_bytes: int,
+    *,
+    mime_tokens: tuple[str, ...],
+    non_resource_reason: str,
+) -> tuple[str, str, str, str]:
+    """Shared safe textual transport; callers own MIME policy."""
     try:
         deadline = time.monotonic() + float(timeout)
         result = safe_fetch_result(url, timeout=float(timeout), max_bytes=max_bytes, deadline=deadline)
@@ -214,8 +208,8 @@ def _fetch_text_payload(
 
     content_type = result["content_type"]
     lowered = content_type.lower()
-    if not any(token in lowered for token in ("html", "text", "xml", "json", "javascript")):
-        return "", final_url or url, content_type, "non_text_resource"
+    if not any(token in lowered for token in mime_tokens):
+        return "", final_url or url, content_type, non_resource_reason
 
     payload = _decompress_transport_payload(result["raw"], result["content_encoding"])
     if len(payload) > MAX_DECOMPRESSED:  # decompression-bomb guard, NOT the wire cap

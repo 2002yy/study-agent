@@ -18,39 +18,27 @@ from src.application.chat_service import (
     PreparedChatTurn,
     TurnCancelled,
     _continuation_instruction,
-    _normalized_turn_truth,
-    _persisted_generation_calls,
     _poll_cancel,
-    _preferred_partial_reply,
     _previous_assistant_role,
     _research_resume_requested,
     require_turn_attachment_material,
     inline_research_validation_plan,
-    attachment_context_block,
     _session_settings,
-    _tool_context,
     _web_context_provenance,
 )
 from src.application.helpers import load_frontend_settings, resolve_context_mode
-from src.application.skill_context import bound_skill_ids, selected_skill_context
+from src.application.skill_context import selected_skill_context
 from src.application.learning_authority_projection import (
     resolve_expected_concepts,
 )
 from src.context_builder import chat_history_limit, trim_duplicate_current_user_input
-from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
+from src.domain.runtime_entities import ChatTurn, new_id, utc_now
 from src.external_data_policy import decide_external_data, decide_web_use
-from src.interactive_restore import (
-    resolve_command_restore,
-    restore_context_block,
-    restore_record,
-)
-from src.pedagogy.evidence import build_evidence_units
 from src.pedagogy.types import LearningState
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import build_retrieval_query_plan
 from src.task_contract import resolve_turn_task_contract
 from src.task_intent import SourcePolicy, TaskIntent
-from src.tools.web_agent import WebToolTrace
 
 WEB_CONSENT_MARKER = "__STUDY_AGENT_WEB_CONSENT__"
 EXTERNAL_DATA_AUDIT_VERSION = 2
@@ -295,13 +283,7 @@ class ExternalDataPolicyChatService(ChatService):
             policy_command
         )
         command = cast(PolicyChatCommand, validated_command)
-        parent = existing or retry_parent
-        command = replace(
-            command,
-            selected_skill_ids=bound_skill_ids(
-                command.selected_skill_ids, parent.route_snapshot if parent else None
-            ),
-        )
+        command = cast(PolicyChatCommand, self._bind_preparation_skills(command, existing or retry_parent))
         from src.application.review_turn_context import (
             resolve_review_answer,
             review_evaluation_inputs,
@@ -331,19 +313,9 @@ class ExternalDataPolicyChatService(ChatService):
             "cloudContextPolicy": effective_cloud_context_policy,
             "memoryPolicy": effective_memory_policy,
         }
-        turn_id = command.turn_id or command.continuation_of_turn_id or new_id("turn")
-        is_continuation = bool(command.continuation_of_turn_id)
-        prior_generation_calls = (
-            _persisted_generation_calls(existing)
-            if is_continuation and existing is not None
-            else 0
+        turn_id, is_continuation, prior_generation_calls, thread = (
+            self._preparation_identity(command, existing)
         )
-        thread_id = command.thread_id or (
-            existing.thread_id if existing is not None and is_continuation else ChatThread().id
-        )
-        if existing is not None and not is_continuation:
-            raise ValueError(f"Chat turn already exists: {turn_id}")
-        thread = self.repository.ensure_chat_thread(thread_id)
         learning_state = LearningState.from_dict(thread.learning_state)
         persisted_turn = existing if is_continuation else retry_parent
         command = _restore_persisted_research_truth(command, persisted_turn)
@@ -435,32 +407,12 @@ class ExternalDataPolicyChatService(ChatService):
                 review_binding, learning_state, expected_concepts, evidence_ids
             )
             cancel_check("pedagogy_evaluate")
-            learner_evaluation = cast(
-                Any, self.dependencies.pedagogy_evaluation
-            ).evaluate_learner(
-                learner_input=command.user_input,
-                state=eval_state,
-                expected_concepts=expected_concepts,
-                evidence=evidence_ids,
-                task_contract=task_contract,
-                semantic_review_allowed=decision.memory_allowed,
-            )
-            learning_state = LearningState.from_dict(
-                {
-                    **learning_state.to_dict(),
-                    "payload": {
-                        **learning_state.payload,
-                        "pedagogy_evaluation": learner_evaluation.to_dict(),
-                    },
-                }
-            )
-            pedagogy_plan, next_learning_state = cast(
-                Any, self.dependencies.pedagogy_engine
-            ).plan(
-                user_input=command.user_input,
-                mode=route["mode"],
-                state=learning_state,
-                task_contract=task_contract,
+            learner_evaluation, learning_state, pedagogy_plan, next_learning_state = (
+                self._evaluate_preparation(
+                    command, route, learning_state, eval_state, expected_concepts, evidence_ids,
+                    evaluation_options={"task_contract": task_contract, "semantic_review_allowed": decision.memory_allowed},
+                    plan_options={"task_contract": task_contract},
+                )
             )
             route = {
                 **route,
@@ -521,57 +473,13 @@ class ExternalDataPolicyChatService(ChatService):
                     command.answer_only and command.web_context.strip()
                 ),
             )
-            if web_use.run_tools:
-                from src.application.research_continuity import (
-                    resume_kwargs,
-                    resume_trace_for_turn,
-                )
-
-                resume_requested = is_continuation or _research_resume_requested(
-                    command
-                )
-                resume_trace = (
-                    resume_trace_for_turn(
-                        existing,
-                        repository=self.repository,
-                        thread_id=thread.id,
-                        resume_requested=resume_requested,
-                    )
-                    if resume_requested
-                    else None
-                )
-                research_context = (
-                    _tool_context(command.chat_history)
-                    if decision.history_allowed
-                    else ""
-                )
-                instruction = str(
-                    getattr(command, "conversation_instruction", "") or ""
-                ).strip()
-                if instruction:
-                    # The user's explicit constraint is task material, not a
-                    # model guess: hand it to the research planner verbatim.
-                    research_context = (
-                        f"{research_context}\n\nUser constraints (verbatim): {instruction}"
-                    ).strip()
-                web_tools = self.dependencies.resolve_web_tools(
-                    command.user_input,
-                    model_profile=route["model_profile"],
-                    conversation_context=research_context,
-                    owner_thread_id=thread.id,
-                    owner_turn_id=turn_id,
-                    attachment_material=selected_attachment_material,
-                    research_intent=task_contract.task_intent == "research",
-                    history_allowed=decision.history_allowed,
-                    deep_requested=False,  # Explicit research is selected by the request text.
-                    **resume_kwargs(
-                        self.dependencies.resolve_web_tools,
-                        resume_trace,
-                        requested=resume_requested,
-                    ),
-                )
-            else:
-                web_tools = WebToolTrace(enabled=False)
+            web_tools = self._resolve_preparation_web(
+                command, existing, thread.id, turn_id,
+                route=route, attachment_material=selected_attachment_material,
+                run_tools=web_use.run_tools, is_continuation=is_continuation,
+                research_intent=task_contract.task_intent == "research",
+                history_allowed=decision.history_allowed,
+            )
             rag["web_tools"] = {
                 **web_tools.to_dict(),
                 "policy_reason": web_use.reason,
@@ -579,23 +487,11 @@ class ExternalDataPolicyChatService(ChatService):
             web_tool_error = str(rag["web_tools"].get("error") or "")
             continuation_instruction = _continuation_instruction(command)
             context_blocks: list[str] = []
-            from src.web.research.research_interaction import (
-                steering_answer_instruction,
+            effective_instruction = self._preparation_instruction(
+                command, web_tools, skill_instruction,
             )
-
-            effective_instruction = steering_answer_instruction(
-                web_tools.calls, command.conversation_instruction
-            )
-            effective_instruction = "\n\n".join(
-                part for part in (effective_instruction, skill_instruction) if part
-            )
-            web_context = "\n\n".join(
-                part
-                for part in (
-                    manual_web_context if decision.web_allowed else "",
-                    web_tools.context_block(),
-                )
-                if part.strip()
+            web_context = self._preparation_web_context(
+                manual_web_context if decision.web_allowed else "", web_tools,
             )
             rag["web_context"] = _web_context_provenance(
                 manual_web_context if decision.web_allowed else "",
@@ -608,13 +504,8 @@ class ExternalDataPolicyChatService(ChatService):
                 if decision.local_evidence_to_model_allowed
                 else {**rag, "results": []}
             )
-            evidence_units = build_evidence_units(
-                rag=evidence_rag,
-                web_context=web_context,
-            )
-            disclosed = self.dependencies.disclosure_policy.select(
-                units=evidence_units,
-                plan=pedagogy_plan,
+            evidence_units, disclosed = self._preparation_disclosure(
+                evidence_rag, web_context, pedagogy_plan,
             )
             web_call_rows = list(web_tools.calls)
             local_evidence_units = [
@@ -670,20 +561,10 @@ class ExternalDataPolicyChatService(ChatService):
             external_data_execution = _refresh_execution_truth(external_data_execution)
             route["external_data_policy"] = external_data_execution
             rag["external_data_policy"] = external_data_execution
-            route["evidence_disclosure"] = disclosed.policy
-            if disclosed.private_context:
-                context_blocks.append(disclosed.private_context)
-            if disclosed.context:
-                context_blocks.append(disclosed.context)
-            attachment_block = attachment_context_block(
-                self.repository, turn_id, material=selected_attachment_material
+            restore = self._append_preparation_context(
+                command, thread.id, turn_id, route=route, context_blocks=context_blocks,
+                disclosed=disclosed, attachment_material=selected_attachment_material,
             )
-            if attachment_block:
-                context_blocks.append(attachment_block)
-            restore = resolve_command_restore(self.repository, thread.id, command)
-            if restore is not None:
-                context_blocks.append(restore_context_block(restore))
-                route["interactive_restore"] = restore_record(restore)
             if web_use.run_tools and (
                 task_contract.task_intent == "research"
                 or web_tools.to_dict().get("recovery") is not None
@@ -738,57 +619,23 @@ class ExternalDataPolicyChatService(ChatService):
                     evidence_ids=(),
                 )
             )
-            messages = self.dependencies.build_messages(
-                user_input=command.user_input,
-                role_prompt=role_prompt,
-                mode=route["mode"],
-                memory_bundle=memory_bundle,
-                chat_history=(command.chat_history if decision.history_allowed else []),
-                relationship_mode=command.relationship_mode,
-                runtime_modes=runtime_modes,
-                context_mode=context_mode,
-                rag_context="\n\n".join(context_blocks),
-                scene=command.scene,
-                conversation_instruction=effective_instruction,
+            messages = self._build_preparation_messages(
+                command, route=route, role_prompt=role_prompt, memory_bundle=memory_bundle,
+                chat_history=command.chat_history if decision.history_allowed else [],
+                runtime_modes=runtime_modes, context_mode=context_mode,
+                context_blocks=context_blocks, effective_instruction=effective_instruction,
                 pedagogy_plan=model_pedagogy_plan,
-                learning_state=model_learning_state,
-                interactive_target=(
-                    (restore.request.id, restore.request.revision)
-                    if restore is not None
-                    else None
-                ),
+                learning_state=model_learning_state, restore=restore,
             )
-            base_reply = ""
-            if is_continuation:
-                base_reply = _preferred_partial_reply(
-                    existing.assistant_message if existing else "",
-                    command.partial_reply,
-                )
-            pedagogy_snapshot = {
-                **pedagogy_plan.to_dict(),
-                "learning_state_before": learning_state.to_dict(),
-                "learning_state_after": next_learning_state.to_dict(),
-                "evidence_disclosure": disclosed.policy,
-                "evidence_units": list(disclosed.units),
-                "external_data_policy": external_data_execution,
-                "task_contract": task_contract.to_dict(),
-            }
-            streaming_truth = _normalized_turn_truth(
-                turn=reserved_existing,
-                fallback_turn_id=turn_id,
-                thread_id=thread.id,
-                user_message=command.user_input,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=rag,
-                pedagogy_snapshot=pedagogy_snapshot,
-                parent_turn_id=retry_parent.id if retry_parent else None,
-                operation_id=operation_id,
-                conversation_instruction=effective_instruction,
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
+            pedagogy_snapshot = self._preparation_pedagogy_snapshot(
+                pedagogy_plan, learning_state, next_learning_state, disclosed,
+            )
+            pedagogy_snapshot.update(external_data_policy=external_data_execution,
+                                     task_contract=task_contract.to_dict())
+            streaming_truth = self._preparation_truth(
+                command, reserved_existing, retry_parent, thread.id, turn_id,
+                operation_id, base_reply, route, rag, pedagogy_snapshot, effective_instruction,
             )
             streaming = self._mark_prepared_turn_streaming(
                 reserved_existing, turn_id, operation_id, base_reply,

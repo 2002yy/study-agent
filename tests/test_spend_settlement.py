@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.spend import clean_spend_environment
+from tests.support.spend import clean_spend_environment, configure_spend_environment
 from src.application.spend_settlement_adapter import (
     COST_LEDGER_REFUSED,
     COST_UPPER_BOUND_INVALIDATED,
@@ -780,11 +780,7 @@ def test_an_unknown_cost_is_not_an_overrun(ledger, repository):
 
 
 def _configure(monkeypatch, database: Path, *, cap: str = "10") -> None:
-    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", EXPERIMENT)
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", cap)
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")
+    configure_spend_environment(monkeypatch, database, experiment=EXPERIMENT, cap=cap)
 
 
 def _identity(experiment: str = EXPERIMENT):
@@ -861,7 +857,15 @@ def test_an_ambiguous_request_key_is_refused(database):
     assert refused.value.reason == "ambiguous_request_key"
 
 
-def test_an_overrun_blocks_further_reservations(monkeypatch, database):
+@pytest.mark.parametrize(
+    ("outcome", "receipt"),
+    [
+        pytest.param(SETTLEMENT_SETTLED, "r1", id="settled"),
+        pytest.param(SETTLEMENT_FAILED, "failure-receipt", id="failed"),
+    ],
+)
+def test_an_overrun_blocks_further_reservations(monkeypatch, database, outcome, receipt):
+    """A known overrun invalidates admission even if the call failed."""
     _configure(monkeypatch, database)
     repository = SpendSettlementRepository(database)
     adapter = SettlementLedgerAdapter(repository)
@@ -869,30 +873,10 @@ def test_an_overrun_blocks_further_reservations(monkeypatch, database):
         assert _reserve_through(adapter) == RESERVED
         adapter.settle(
             "key-1",
-            outcome=SETTLEMENT_SETTLED,
+            outcome=outcome,
             cost_micros=10_000_000,
             cost_basis=COST_BASIS_MEASURED_USAGE,
-            evidence_ref=_evidence(kind="provider_result"),
-        )
-        assert _reserve_through(adapter, key="key-2") == COST_UPPER_BOUND_INVALIDATED
-    keys = [row["request_key"] for row in _rows(database, "SELECT * FROM llm_spend_reservations")]
-    assert keys == ["key-1"]
-
-
-def test_an_overrun_from_a_failed_call_blocks_further_reservations(monkeypatch, database):
-    """The P1 at the point where it matters: the next reserve is refused."""
-
-    _configure(monkeypatch, database)
-    repository = SpendSettlementRepository(database)
-    adapter = SettlementLedgerAdapter(repository)
-    with _identity():
-        assert _reserve_through(adapter) == RESERVED
-        adapter.settle(
-            "key-1",
-            outcome=SETTLEMENT_FAILED,
-            cost_micros=10_000_000,
-            cost_basis=COST_BASIS_MEASURED_USAGE,
-            evidence_ref=_evidence(kind="provider_result", receipt="failure-receipt"),
+            evidence_ref=_evidence(kind="provider_result", receipt=receipt),
         )
         assert _reserve_through(adapter, key="key-2") == COST_UPPER_BOUND_INVALIDATED
     keys = [row["request_key"] for row in _rows(database, "SELECT * FROM llm_spend_reservations")]

@@ -46,49 +46,25 @@ refusing everything.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.research_state_repository import ResearchStateRepository
 from src.repositories.research_tier_repository import (
     ResearchTierRepository,
     TierAuthorizationDenied,
 )
 
+from tests.support.research_state import (
+    db as db,
+    tier_repository as tier_repository,
+    now as _now,
+    create_authorized_research as _create_research,
+)
+
 RESEARCH = "research-1"
 THREAD = "thread-1"
 OPERATION = "operation-1"
-
-
-@pytest.fixture
-def db(tmp_path):
-    database = RuntimeDatabase(tmp_path / "runtime.sqlite")
-    database.initialize()
-    return database
-
-
-@pytest.fixture
-def repository(db):
-    return ResearchTierRepository(db)
-
-
-def _now(offset_seconds: float = 0.0) -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)).isoformat()
-
-
-def _create_research(db, research_id=RESEARCH, *, operation_id=OPERATION, tier="standard"):
-    states = ResearchStateRepository(db)
-    states.create(
-        research_id=research_id,
-        thread_id=THREAD,
-        operation_id=operation_id,
-        original_question="what is X?",
-        question="what is X?",
-        tier=tier,
-    )
-    return states
 
 
 def _request(repository, **overrides):

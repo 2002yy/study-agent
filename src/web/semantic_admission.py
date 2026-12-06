@@ -30,6 +30,7 @@ second time.
 from __future__ import annotations
 
 import hashlib
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
@@ -220,12 +221,7 @@ class AdmittedCompletion:
             # The authorization proves it, states its bounds, and is consumed by
             # the first send: the transport may send within those bounds, but must
             # not reserve a second time or exceed them.
-            if authorization is not None:
-                with pre_reserved_send(authorization):
-                    value = self._completion(
-                        messages=messages, timeout=timeout, task_name=task_name, **_kwargs
-                    )
-            else:
+            with pre_reserved_send(authorization) if authorization is not None else nullcontext():
                 value = self._completion(
                     messages=messages, timeout=timeout, task_name=task_name, **_kwargs
                 )

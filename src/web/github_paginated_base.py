@@ -11,7 +11,7 @@ from src.web.github_provider_pagination import (
 )
 from src.web.github_reader import GitHubTarget, _api, _token, parse_github_url
 from src.web.github_work_items import (
-    GitHubWorkItemService,
+    GitHubWorkItemPrimitives,
     _bounded_text,
     _provider_error,
 )
@@ -45,7 +45,7 @@ def collection_partial(result: dict[str, Any]) -> bool:
     }
 
 
-class PaginatedGitHubBase(GitHubWorkItemService):
+class PaginatedGitHubBase(GitHubWorkItemPrimitives):
     """Base service that owns bounded REST and GraphQL collection reads."""
 
     def _budgeted_json(

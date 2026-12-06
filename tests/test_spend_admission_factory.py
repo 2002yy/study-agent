@@ -20,6 +20,7 @@ from src.application.spend_admission_factory import (
     settlement_admission_enabled,
 )
 from src.infrastructure.sqlite.database import RuntimeDatabase
+from tests.support.spend import configure_spend_environment
 
 EXPERIMENT = "factory-experiment"
 
@@ -45,11 +46,7 @@ def _configure(monkeypatch, tmp_path: Path) -> Path:
     database = tmp_path / "runtime.sqlite"
     RuntimeDatabase(database).initialize()
     monkeypatch.setenv(ASSEMBLY_FLAG, "1")
-    monkeypatch.setenv("LLM_SPEND_LEDGER_DB", str(database.resolve()))
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_ID", EXPERIMENT)
-    monkeypatch.setenv("LLM_SPEND_EXPERIMENT_CAP_CNY", "10")
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "1")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "1")
+    configure_spend_environment(monkeypatch, database, experiment=EXPERIMENT)
     return database
 
 
