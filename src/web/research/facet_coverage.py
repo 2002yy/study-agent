@@ -319,9 +319,10 @@ def plan_facets(
 ) -> tuple[Facet, ...]:
     """Build the facet list from the plan's research-question ids.
 
-    ``questions`` maps an rq id to the question text the interpreter wrote; the
-    plan row's ``query`` is the search-shaped phrase for it. Terms come from the
-    question text (it names the facet), the query is what a gap step searches.
+    A plan row may carry its own ``question`` text alongside the search-shaped
+    ``query``. The legacy ``questions`` map is a fallback for older callers.
+    Terms come from both the facet question and the planned query; a gap step
+    can use either without requiring a model session.
     A plan-less run has exactly one facet: the question itself, which is never
     used for an early stop.
     """
@@ -337,7 +338,7 @@ def plan_facets(
         if not query or rq_id in seen:
             continue
         seen.add(rq_id)
-        text = str(question_map.get(rq_id) or "").strip() or query
+        text = str(row.get("question") or "").strip() or str(question_map.get(rq_id) or "").strip() or query
         # The question names the facet; the planned query is what a search
         # engine will be given, so both vocabularies can appear in a body.
         rows.append(Facet(id=rq_id, question=text, query=query,
