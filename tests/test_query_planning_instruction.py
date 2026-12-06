@@ -1,115 +1,57 @@
-"""QP-1B contracts for the model planning instruction.
-
-These lock the three things the instruction change is meant to guarantee, without
-calling a model: entity anchoring, task focus, and a conditional official-domain
-query. The schema, decision parsing, RQ binding and the semantic call budget are
-deliberately untouched, and are asserted here so a later edit cannot widen them.
-"""
+"""Planning constraints on the live autonomous path, not a retired parser."""
 
 from __future__ import annotations
 
-import json
-import time
+from dataclasses import replace
 
-import pytest
-
-from src.web.semantic_recovery import (
-    _TURN_INSTRUCTION,
-    ResearchEpisode,
-    ResearchSemanticSession,
-)
-
-RQS = [
-    {"id": "rq-mechanic", "question": "虚构叙事当期增益是什么"},
-    {"id": "rq-compare", "question": "黄泉队与流萤队自动战斗对比"},
-]
+from src.application.chat_service import ChatCommand
+from src.tools.persistent_web_agent import AUTONOMOUS_RESEARCH_FLAG
+from src.tools.web_agent import WebToolTrace
+from tests.support.autonomous import FakeRunLoop, autonomous_agent
+from tests.test_chat_service import _service
 
 
-def _episode() -> ResearchEpisode:
-    return ResearchEpisode(
-        "task-qp",
-        "thread-qp",
-        "《星铁》虚构叙事中，黄泉队、流萤队、Archer 队哪个更适合自动战斗？",
-        RQS,
+def test_live_planner_receives_entity_focus_source_and_budget_constraints(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "7")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "5")
+    loop = FakeRunLoop()
+    question = "崩坏星穹铁道虚构叙事中黄泉与流萤队自动战斗对比"
+    autonomous_agent(loop).resolve(question, research_intent=True)
+
+    system = loop.messages[0][0]["content"]
+    for term in ("entity anchors", "character", "version", "task focus",
+                 "comparison", "auto-battle", "release notes"):
+        assert term in system
+    assert "official domain only for questions that publisher can answer" in system
+    assert "community and independent sources" in system
+    assert question in loop.messages[0][1]["content"]
+    assert "at most 7 model calls" in system
+    assert "5 searches" in system
+    assert loop.kwargs[0]["max_model_calls"] == 7
+    assert "Snippets are never evidence" in system
+
+
+def test_disallowed_history_is_filtered_before_the_research_resolver(tmp_path):
+    service, _ = _service(tmp_path)
+    captured = {}
+
+    def resolve(_query, **kwargs):
+        captured.update(kwargs)
+        return WebToolTrace(enabled=False)
+
+    service.dependencies = replace(service.dependencies, resolve_web_tools=resolve)
+    command = ChatCommand(
+        user_input="Research Godot performance",
+        chat_history=[{"role": "user", "content": "private-history-marker"}],
+        conversation_instruction="Godot only",
     )
-
-
-def _decision() -> dict:
-    return {
-        "task_id": "task-qp",
-        "intent": "NEW_RESEARCH",
-        "subject": "崩坏：星穹铁道 虚构叙事 自动战斗配队",
-        "constraints_delta": {},
-        "unresolved_questions": RQS,
-        "suggested_next_action": "compare the three teams for auto-battle",
-        "proposed_queries": [
-            {"rq_id": "rq-mechanic", "query": "崩坏星穹铁道 虚构叙事 当期增益"},
-            {"rq_id": "rq-compare", "query": "黄泉队 流萤队 Archer 自动战斗 配队"},
-        ],
-    }
-
-
-def test_instruction_requires_entity_anchors_and_task_focus() -> None:
-    assert "entity anchors" in _TURN_INSTRUCTION
-    for anchor in ("work", "character", "model", "product", "version"):
-        assert anchor in _TURN_INSTRUCTION
-    for focus in ("build", "comparison", "auto-battle", "release notes"):
-        assert focus in _TURN_INSTRUCTION
-    assert "a query that drops them" in _TURN_INSTRUCTION
-
-
-def test_instruction_makes_the_official_domain_query_conditional() -> None:
-    assert "site:OFFICIAL_DOMAIN only when" in _TURN_INSTRUCTION
-    assert "owned by that publisher" in _TURN_INSTRUCTION
-    assert "community and " in _TURN_INSTRUCTION
-    # The unconditional requirement is what steered community questions to
-    # official sites that cannot answer them.
-    assert "include one site:OFFICIAL_DOMAIN query" not in _TURN_INSTRUCTION
-
-
-def test_instruction_keeps_the_existing_query_budget() -> None:
-    assert "Plan 2 or 3 short queries" in _TURN_INSTRUCTION
-    assert "2-8 meaningful terms" in _TURN_INSTRUCTION
-
-
-def test_interpret_sends_the_new_instruction_and_keeps_the_schema(monkeypatch) -> None:
-    captured: dict[str, str] = {}
-
-    def completion(*, messages, timeout, task_name):
-        captured[task_name] = messages[0]["content"]
-        return json.dumps(_decision(), ensure_ascii=False)
-
-    session = ResearchSemanticSession(
-        completion,
-        deadline=time.monotonic() + 5,
-        should_cancel=lambda: False,
+    service._resolve_preparation_web(
+        command, None, "thread-1", "turn-1",
+        route={"model_profile": "flash"},
+        attachment_material=[], run_tools=True, is_continuation=False,
+        research_intent=True, history_allowed=False,
     )
-
-    decision = session.interpret(_episode(), "哪个更适合自动战斗？")
-
-    assert decision.proposed_queries
-    system = captured["research_turn_interpretation"]
-    assert "entity anchors" in system
-    assert "site:OFFICIAL_DOMAIN only when" in system
-    assert "include one site:OFFICIAL_DOMAIN query" not in system
-    # The output contract is unchanged: same fields, still parsed the same way.
-    assert '"proposed_queries"' in system
-    assert '"unresolved_questions"' in system
-    assert '"constraints_delta"' in system
-
-
-def test_semantic_call_budget_is_unchanged(monkeypatch) -> None:
-    def completion(*, messages, timeout, task_name):
-        return json.dumps(_decision(), ensure_ascii=False)
-
-    session = ResearchSemanticSession(
-        completion,
-        deadline=time.monotonic() + 5,
-        should_cancel=lambda: False,
-    )
-    session.request("stage_a", "instruction", {})
-    session.request("stage_b", "instruction", {})
-    session.request("stage_c", "instruction", {})
-
-    with pytest.raises(ValueError, match="semantic_call_limit"):
-        session.request("stage_d", "instruction", {})
+    assert captured["history_allowed"] is False
+    assert "private-history-marker" not in captured["conversation_context"]
+    assert "Godot only" in captured["conversation_context"]
