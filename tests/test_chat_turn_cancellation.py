@@ -69,7 +69,7 @@ def _dependencies(
 
 def _service(tmp_path, dependencies: ChatDependencies | None = None):
     repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
-    service = ChatService(repository, dependencies or _dependencies())
+    service = _preparation_service(repository, dependencies or _dependencies(), True)
     return service, repository
 
 
@@ -252,7 +252,7 @@ def test_preparation_cancel_at_route_checkpoint(tmp_path):
         }
 
     deps = replace(deps, route_request=slow_route)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     command = ChatCommand(
         user_input="q", thread_id="chat_cp", operation_id="op_cp", turn_id="turn_cp"
     )
@@ -330,7 +330,7 @@ def test_generation_post_check_discards_model_output(tmp_path):
         return "wasted model output"
 
     deps = replace(deps, chat=chatting)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     prepared = service.start_turn(
         ChatCommand(user_input="q", thread_id="chat_g", operation_id="op_g", turn_id="turn_g")
     )
@@ -355,7 +355,7 @@ def test_generate_pre_check_skips_model_call_entirely(tmp_path):
         return "should not happen"
 
     deps = replace(_dependencies(chat_reply="x"), chat=chatting)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     prepared = service.start_turn(
         ChatCommand(user_input="q", thread_id="chat_g2", operation_id="op_g2")
     )
@@ -411,7 +411,7 @@ def test_reservation_failure_keeps_thread_usable(tmp_path):
         _dependencies(),
         route_request=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     with pytest.raises(RuntimeError):
         service.start_turn(
             ChatCommand(user_input="q", thread_id="chat_fail", operation_id="op_fail", turn_id="turn_fail")
@@ -536,7 +536,7 @@ def test_concurrent_cancel_during_slow_retrieval(tmp_path):
         return FakeRagResult()
 
     deps = replace(_dependencies(), retrieve_local_knowledge=slow_retrieve)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     command = ChatCommand(
         user_input="q", thread_id="chat_slow", operation_id="op_slow", turn_id="turn_slow"
     )
@@ -611,7 +611,7 @@ def test_slow_retrieval_cancel_settles_with_derivable_latency(tmp_path):
         raise RetrievalCancelled(stage="inner_search")
 
     deps = replace(_dependencies(), retrieve_local_knowledge=slow_retrieve)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     command = ChatCommand(
         user_input="q", thread_id="chat_lat", operation_id="op_lat", turn_id="turn_lat"
     )
@@ -730,7 +730,7 @@ def test_retry_after_cancel_creates_fresh_operation_and_retrieval(tmp_path):
 
     repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
     deps = replace(_dependencies(), retrieve_local_knowledge=counting_retrieve)
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     command = ChatCommand(
         user_input="q", thread_id="chat_rt", operation_id="op_r1", turn_id="turn_rt"
     )
@@ -835,7 +835,7 @@ def test_queue_survives_restart_and_drains(tmp_path):
     """Decision 15: refresh/close/restart still executes the queued archive."""
     repository = RuntimeRepository(RuntimeDatabase(tmp_path / "runtime.db"))
     deps = _dependencies()
-    service = ChatService(repository, deps)
+    service = _preparation_service(repository, deps, True)
     command = ChatCommand(
         user_input="q", thread_id="chat_rs", operation_id="op_rs", turn_id="turn_rs"
     )
