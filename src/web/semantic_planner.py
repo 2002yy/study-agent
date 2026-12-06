@@ -152,49 +152,35 @@ class SemanticQueryPlanner:
 
         queries = tuple(decision.proposed_queries)
 
+        new_topic = decision.intent == "NEW_RESEARCH"
+        after: ResearchEpisode | None
         if decision.intent in NON_RESEARCH_INTENTS:
             # The host decides what to do; there is no episode merge and no query plan.
-            return PlanningRound(
-                identity=identity,
-                decision=decision,
-                queries=(),
-                episode=episode,
-                new_topic=False,
-                omitted=omitted,
-                observation_available=observation_available,
+            queries = ()
+            after = episode
+        elif new_topic:
+            after = None
+        else:
+            # §7.6: preserve original question identity and wording on continuation.
+            old = {row["id"]: row["question"] for row in episode.questions}
+            proposed = {row["id"]: row["question"] for row in decision.unresolved_questions}
+            if not set(old) <= set(proposed):
+                raise ValueError("original_rq_removed")
+            frozen = [
+                {"id": row["id"], "question": old.get(row["id"], row["question"])}
+                for row in decision.unresolved_questions
+            ]
+            after = replace(
+                episode,
+                questions=frozen,
+                constraints={**episode.constraints, **decision.constraints_delta},
             )
-
-        if decision.intent == "NEW_RESEARCH":
-            return PlanningRound(
-                identity=identity,
-                decision=decision,
-                queries=queries,
-                episode=None,
-                new_topic=True,
-                omitted=omitted,
-                observation_available=observation_available,
-            )
-
-        # §7.6: the same guarantee the old chain applies in persistent_web_agent, moved here.
-        old = {row["id"]: row["question"] for row in episode.questions}
-        proposed = {row["id"]: row["question"] for row in decision.unresolved_questions}
-        if not set(old) <= set(proposed):
-            raise ValueError("original_rq_removed")
-        frozen = [
-            {"id": row["id"], "question": old.get(row["id"], row["question"])}
-            for row in decision.unresolved_questions
-        ]
-        after = replace(
-            episode,
-            questions=frozen,
-            constraints={**episode.constraints, **decision.constraints_delta},
-        )
         return PlanningRound(
             identity=identity,
             decision=decision,
             queries=queries,
             episode=after,
-            new_topic=False,
+            new_topic=new_topic,
             omitted=omitted,
             observation_available=observation_available,
         )
