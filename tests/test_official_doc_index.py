@@ -43,7 +43,8 @@ def test_reading_only_verified_indexes_prevents_misleading_cross_host_redirect()
     assert discover_official_index("random-site.example", "backup")["status"] == "not_configured"
 
 
-def test_index_discovery_only_for_missing_official_facet_and_preserves_provenance():
+def test_index_discovery_only_for_missing_official_facet_and_preserves_provenance(monkeypatch):
+    monkeypatch.delenv("WEB_RESEARCH_COVERAGE_STOP", raising=False)
     import src.web.research_recovery as recovery_module
 
     class FakeGateway:
@@ -62,27 +63,16 @@ def test_index_discovery_only_for_missing_official_facet_and_preserves_provenanc
         def read(self, url, *, max_chars, timeout):
             self.reads.append(url)
             bodies = {
-                "wal.html": ("SQLite WAL permits one writer at a time. "
+                "wal.html": ("比较 SQLite WAL 与备份恢复。 SQLite WAL permits one writer at a time. "
                              "Long read transactions prevent checkpoint. "
                              "WAL shared memory does not work on network filesystem NFS."),
-                "backup.html": ("SQLite Backup API provides online backup "
+                "backup.html": ("比较 SQLite WAL 与备份恢复。 SQLite Backup API provides online backup "
                                 "and a way to restore database snapshots."),
             }
             return {"ok": True, "url": url, "content": bodies[url.rsplit("/", 1)[-1]]}
 
     gateway = FakeGateway()
     index_calls = []
-
-    class FreeSemanticStub:
-        stages = {"research_candidate_relevance"}
-        events = []
-        episode = None
-
-        def __init__(self):
-            self.body_questions: set[str] = set()
-
-        def relevance(self, _stage, items):
-            return {item["id"]: ["rq-wal", "rq-backup"] for item in items}
 
     def fake_index(domain, facet_query):
         index_calls.append((domain, facet_query))
@@ -95,7 +85,6 @@ def test_index_discovery_only_for_missing_official_facet_and_preserves_provenanc
     with patch.object(recovery_module, "discover_official_index", side_effect=fake_index):
         calls = recover_public_research(
             gateway, "比较 SQLite WAL 与备份恢复", query_plan=plan,
-            semantic_session=FreeSemanticStub(),
         )
 
     evidence = evidence_tool_calls(calls)
