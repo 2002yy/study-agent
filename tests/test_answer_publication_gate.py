@@ -1456,10 +1456,18 @@ def test_same_polarity_contradictions_are_not_literal_support() -> None:
     )
 
 
-def test_same_polarity_refuting_page_blocks_publication(tmp_path) -> None:
-    """A binder that cites an authentic ID cannot promote a reversed claim."""
-    page = "2026年10月，B公司收购了A公司。"
-    claim = "2026年10月，A公司收购了B公司。"
+@pytest.mark.parametrize(
+    ("page", "claim", "url", "check_outcome"),
+    [
+        pytest.param("2026年10月，B公司收购了A公司。", "2026年10月，A公司收购了B公司。",
+                     "https://example.org/acquisition", False, id="reversed-acquisition"),
+        pytest.param("Node.js 24.11.0 不支持 Windows 7，官方已在发布说明中说明。",
+                     "Node.js 24.11.0 支持 Windows 7。",
+                     "https://nodejs.example/release", True, id="contradictory-support"),
+    ],
+)
+def test_refuting_page_blocks_publication(tmp_path, page, claim, url, check_outcome) -> None:
+    """An authentic evidence ID cannot authorize a reversed or negated claim."""
 
     def chat_fn(*args: Any, **kwargs: Any) -> str:
         if kwargs.get("task_name") == "answer_claim_binding":
@@ -1469,55 +1477,21 @@ def test_same_polarity_refuting_page_blocks_publication(tmp_path) -> None:
             )
         return claim
 
-    calls = list(_read_backed_calls("https://example.org/acquisition"))
+    calls = list(_read_backed_calls(url))
     calls[1] = {**calls[1], "result": {**calls[1]["result"], "content": page}}
     service, repository = _service(
-        tmp_path,
-        chat_fn,
-        web_tools=WebToolTrace(calls=tuple(calls)),
+        tmp_path, chat_fn, web_tools=WebToolTrace(calls=tuple(calls)),
         route=_research_route(),
     )
     reply, turn = _run_turn(service, repository, _research_command())
     assert reply.startswith(DRAFT_HEADING)
     assert claim in reply
-    assert _audit(turn)["phases"]["answer_claim_binding"]["error_type"] == (
-        "ineligible_evidence_support"
-    )
+    binding = _audit(turn)["phases"]["answer_claim_binding"]
+    if check_outcome:
+        assert binding["outcome"] == "rejected"
+    assert binding["error_type"] == "ineligible_evidence_support"
     assert not (turn.rag_snapshot or {}).get("research_evidence_refs")
 
-
-def test_a_contradictory_page_blocks_publication(tmp_path) -> None:
-    """End to end: the published answer must not survive a refuting page."""
-
-    page = "Node.js 24.11.0 不支持 Windows 7，官方已在发布说明中说明。"
-    claim = "Node.js 24.11.0 支持 Windows 7。"
-
-    def chat_fn(*args: Any, **kwargs: Any) -> str:
-        if kwargs.get("task_name") == "answer_claim_binding":
-            messages = _messages(args, kwargs)
-            return _binding_payload(
-                [_segment_entry("s1", support=(_support_id(messages),))]
-            )
-        return claim
-
-    calls = list(_read_backed_calls("https://nodejs.example/release"))
-    calls[1] = {**calls[1], "result": {**calls[1]["result"], "content": page}}
-    service, repository = _service(
-        tmp_path,
-        chat_fn,
-        web_tools=WebToolTrace(calls=tuple(calls)),
-        route=_research_route(),
-    )
-    reply, turn = _run_turn(service, repository, _research_command())
-
-    assert reply.startswith(DRAFT_HEADING)
-    assert claim in reply
-    audit = _audit(turn)
-    assert audit["phases"]["answer_claim_binding"]["outcome"] == "rejected"
-    assert audit["phases"]["answer_claim_binding"]["error_type"] == (
-        "ineligible_evidence_support"
-    )
-    assert not (turn.rag_snapshot or {}).get("research_evidence_refs")
 
 def test_unexpected_gate_exception_publishes_a_labelled_draft(
     tmp_path, monkeypatch
