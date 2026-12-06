@@ -48,7 +48,8 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
         if path.suffix not in {".py", ".ts", ".tsx", ".js", ".jsx", ".json",
                                ".yml", ".yaml", ".toml", ".sh", ".ps1", ".bat", ".example"}:
             continue
-        text = path.read_text(encoding="utf-8")
+        # Python accepts a UTF-8 BOM in source; strip it before parsing text.
+        text = path.read_text(encoding="utf-8-sig")
         scanned += 1
         # Only report file/line/symbol, never arbitrary configuration or prompt text.
         for match in tokens.finditer(text):
