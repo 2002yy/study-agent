@@ -4,7 +4,7 @@ Not "the happy path works", but the specific endings that can leave money and
 audit disagreeing:
 
 * a stream is abandoned by its consumer (sync and async);
-* a research session times out while its worker is still inside a send;
+* a research answer times out while its worker is still inside a send;
 * the settlement store fails to write after the provider answered;
 * the process dies between the reservation and the observation.
 
@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,7 +33,8 @@ from src.application.spend_admission_factory import (
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.infrastructure.sqlite.spend_settlement import SettlementUnavailable
 from src.llm_spend_guard import reserve_call, spend_identity
-from src.web.semantic_recovery import ResearchSemanticSession
+from src.application.research_deadline import bounded_model_call
+from src.web.semantic_admission import AdmissionRefused
 
 EXPERIMENT = "assembly-recovery"
 MODEL = "deepseek-chat"
@@ -141,10 +143,10 @@ def test_an_async_stream_closed_during_loop_shutdown_is_unresolved(monkeypatch, 
     assert _rows(admission) == 1
 
 
-# -- a worker that outlives its session ----------------------------------------------
+# -- a worker that outlives the answer deadline -------------------------------------
 
 
-def test_a_research_worker_that_outlives_the_session_starts_no_second_send(
+def test_a_research_answer_worker_that_outlives_the_deadline_starts_no_second_send(
     monkeypatch, tmp_path
 ):
     database = _database(tmp_path)
@@ -154,40 +156,57 @@ def test_a_research_worker_that_outlives_the_session_starts_no_second_send(
     )
     assert admission is not None
 
-    calls: list[float] = []
+    started, release, finished = (threading.Event() for _ in range(3))
+    calls: list[str] = []
+    task_name = "op-1#r1#answer"
 
     def slow_completion(*, messages, timeout, task_name, **kwargs):
         reserve_call(
             prompt_chars=10, max_tokens=100, model=MODEL, request_key=task_name
         )
-        calls.append(time.monotonic())
-        time.sleep(0.5)
+        calls.append(task_name)
+        started.set()
+        assert release.wait(timeout=5)
         return json.dumps({"intent": "ANSWER"})
 
     admitted = admitted_completion_for(
         slow_completion, admission, estimate_output_tokens=100
     )
-    session = ResearchSemanticSession(
-        admitted,
-        deadline=time.monotonic() + 0.35,
-        should_cancel=lambda: False,
-        task_identity=lambda stage: f"op-1#r1#{stage}",
-    )
+
+    def send():
+        return admitted(
+            messages=[{"role": "user", "content": "hi"}],
+            timeout=2.0,
+            task_name=task_name,
+        )
+
+    def worker():
+        try:
+            return send()
+        finally:
+            finished.set()
 
     with spend_identity(
         run_id="run-1", operation_id="op-1", invocation="1", experiment=EXPERIMENT
     ):
-        with pytest.raises(TimeoutError):
-            session.request("research_turn_interpretation", "x", {})
+        try:
+            with pytest.raises(TimeoutError):
+                bounded_model_call(time.monotonic() + 1.0, worker)
+            assert started.is_set() and not finished.is_set()
+            assert calls == [task_name]
+            assert _rows(admission) == 1
+            # Reusing the identity while the first send is in flight is refused.
+            with pytest.raises(AdmissionRefused):
+                send()
+            assert calls == [task_name]
+        finally:
+            release.set()
+        assert finished.wait(timeout=5)
 
-    # The worker is still running its single send; nothing else was started.
-    time.sleep(1.0)
-    assert len(calls) == 1
+    assert calls == [task_name]
     assert _rows(admission) == 1
-    record = admission.settlements.current(
-        EXPERIMENT, "op-1#r1#research_turn_interpretation"
-    )
-    # The send did finish, so the observation is the worker's, not a duplicate.
+    record = admission.settlements.current(EXPERIMENT, task_name)
+    # The completed worker owns the one observation, never a duplicate send.
     assert record is not None and record.settled is True
 
 
