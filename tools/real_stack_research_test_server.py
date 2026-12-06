@@ -200,7 +200,6 @@ def _resolve_deterministic_autonomous(
         research_service=(
             _real_stack_deep_lookup_service() if deep else _real_stack_web_lookup_service()
         ),
-        semantic_completion=None,
         run_loop=loop,
     )
     return agent.resolve(
