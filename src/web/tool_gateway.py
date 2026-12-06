@@ -229,9 +229,6 @@ def _merge_site_results(
     that site's ranking.
     """
 
-    def key(row: dict[str, str]) -> str:
-        return _result_key(row)
-
     productive = [(site, rows) for site, rows in grouped if rows]
     seen: set[str] = set()
     merged: list[dict[str, str]] = []
@@ -242,7 +239,7 @@ def _merge_site_results(
             while len(merged) < limit and cursors[index] < len(rows):
                 row = rows[cursors[index]]
                 cursors[index] += 1
-                marker = key(row)
+                marker = _result_key(row)
                 if not marker or marker in seen:
                     continue
                 seen.add(marker)
@@ -279,7 +276,7 @@ _MERGE_TRACE_KEYS = (
 
 
 def _configured_search_strategy() -> str:
-    """The strategy the process asks for, defaulting to the unchanged fallback.
+    """The strategy the process asks for, defaulting to research.
 
     Deployment needs a way to switch strategy without editing code, but an
     unknown value must fail loudly instead of silently running something else.
@@ -549,10 +546,8 @@ class GeneralWebGateway:
                 f"unknown search strategy {strategy!r}; "
                 f"expected one of {list(SEARCH_STRATEGIES)}"
             )
-        # The default stays the sequential fallback. "merge" is the Quality-0
-        # candidate arm (E2) and "ddg_first" is the Search-1 candidate; both must
-        # be requested explicitly: an experiment that changes the production
-        # search path by accident would make every other comparison meaningless.
+        # The default is research. Alternative strategies remain explicit so
+        # controlled comparisons cannot silently change the production path.
         self.search_strategy = strategy
         self.github_reader = github_reader or GitHubSourceReader()
         self.github_snapshotter = github_snapshotter or GitHubRepositorySnapshotter()
@@ -625,7 +620,7 @@ class GeneralWebGateway:
                 if f"browse:{code}" in provider_errors:
                     reason = code
                     break
-        trace = self._merge_trace(outcome)
+        trace = merge_trace(outcome)
         if trace:
             # The delivered order, after the local domain constraint. Reporting
             # the pre-filter order would let a run claim a source it never gave
@@ -771,10 +766,8 @@ class GeneralWebGateway:
     ) -> dict[str, Any]:
         """Merge browser rows into one outcome, keeping provenance.
 
-        Browser rows go first for a dual-routed question: the engine page ranked
-        a multi-constraint CJK question far better than the aggregated fast path
-        did. The channel only adds candidates; every row still needs an ordinary
-        ``web_read`` before it can support an answer.
+        Fast rows keep priority; browser rows add new candidates only.
+        Every row still needs an ordinary ``web_read`` to support an answer.
         """
 
         merge_seconds = max(0.0, lane.deadline - time.monotonic())
@@ -879,6 +872,7 @@ class GeneralWebGateway:
         saw_available_provider = False
         variant_traces: list[dict[str, Any]] = []
         adopted_query: str | None = None
+        adopted_trace: dict[str, Any] = {}
         for variant_index, variant in enumerate(normalization.query_variants):
             if deadline is not None and time.monotonic() >= deadline:
                 provider_errors.append("search_budget_exhausted")
@@ -894,7 +888,7 @@ class GeneralWebGateway:
                 {**row, "query_index": variant_index}
                 for row in exact.get("provider_outcomes", [])
             )
-            trace = self._merge_trace(exact)
+            trace = merge_trace(exact)
             if trace:
                 variant_traces.append({"query": variant, **trace})
             if exact["status"] != "unavailable":
@@ -904,15 +898,15 @@ class GeneralWebGateway:
                     provider_errors.append(str(error))
             if exact["status"] == "unavailable" and exact.get("provider_errors"):
                 break
-            results = _dedupe_results(
-                [*results, *list(exact.get("results", []))],
-                limit,
-            )
+            # Earlier variants have no accepted results: the first productive
+            # variant terminates the loop.
+            results = _dedupe_results(list(exact.get("results", [])), limit)
             if results:
                 # The results the caller receives come from this variant, so this
                 # is the trace that describes them. Keeping the first variant's
                 # trace instead would report a merge that produced nothing.
                 adopted_query = variant
+                adopted_trace = trace
                 break
 
         if results:
@@ -939,22 +933,12 @@ class GeneralWebGateway:
         if variant_traces:
             payload["merge_traces"] = variant_traces
             payload["adopted_query"] = adopted_query
-            adopted = next(
-                (
-                    trace
-                    for trace in variant_traces
-                    if adopted_query is not None and trace["query"] == adopted_query
-                ),
-                None,
-            )
-            if adopted is not None:
+            if adopted_trace:
                 # Only an adopted variant describes the delivered answer. With no
                 # adopted variant the aggregates are omitted rather than taken
                 # from the last attempt, which would present a failed merge as
                 # the run's search evidence.
-                payload.update(
-                    {key: value for key, value in adopted.items() if key != "query"}
-                )
+                payload.update(adopted_trace)
             else:
                 payload["providers_attempted"] = []
                 payload["ranked_urls"] = []
@@ -1041,26 +1025,25 @@ class GeneralWebGateway:
         collected: list[dict[str, str]] = []
         filtered_count = 0
         fallback_used = False
+        def record_skip(name: str, reason: str) -> None:
+            skipped.append({"provider": name, "reason": reason})
+            provider_outcomes.append({
+                "provider": name, "status": "skipped",
+                "reason": reason, "result_count": 0,
+            })
+
         for index, name in enumerate(plan):
             enabled, fetch = providers[name]
             if not enabled:
                 if strategy != "fallback":
                     errors.append(f"{name}:provider_disabled")
-                skipped.append({"provider": name, "reason": "provider_disabled"})
-                provider_outcomes.append({
-                    "provider": name, "status": "skipped",
-                    "reason": "provider_disabled", "result_count": 0,
-                })
+                record_skip(name, "provider_disabled")
                 continue
             if name == "browse_sites":
                 timeout = max(0.0, pool_deadline - time.monotonic())
                 if timeout <= 1.0:
                     errors.append("browse_sites:search_budget_exhausted")
-                    skipped.append({"provider": name, "reason": "search_budget_exhausted"})
-                    provider_outcomes.append({
-                        "provider": name, "status": "skipped",
-                        "reason": "search_budget_exhausted", "result_count": 0,
-                    })
+                    record_skip(name, "search_budget_exhausted")
                     continue
             else:
                 timeout = _provider_timeout(deadline, provider_timeout, name, errors)
@@ -1072,11 +1055,7 @@ class GeneralWebGateway:
                         max(0.5, deadline - time.monotonic() - 4.0),
                     )
             if not timeout:
-                skipped.append({"provider": name, "reason": "search_budget_exhausted"})
-                provider_outcomes.append({
-                    "provider": name, "status": "skipped",
-                    "reason": "search_budget_exhausted", "result_count": 0,
-                })
+                record_skip(name, "search_budget_exhausted")
                 continue
             attempted.append(name)
             fallback_used = fallback_used or index > 0
@@ -1261,17 +1240,6 @@ class GeneralWebGateway:
         ]
         error = get_last_searxng_error() if not rows else ""
         return results, f"searxng:{error}" if error else ""
-
-    @staticmethod
-    def _merge_trace(outcome: dict[str, Any]) -> dict[str, Any]:
-        """Carry the E2 decision fields through the compatibility wrappers.
-
-        Empty for the fallback strategy: those fields describe a merge that did
-        not happen, and a trace that always contains them would let a caller
-        believe both providers were consulted when only one was.
-        """
-
-        return merge_trace(outcome)
 
     def can_read_in_parallel(
         self, mode: str = "auto", url: str = "", *,
