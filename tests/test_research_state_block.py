@@ -330,3 +330,28 @@ def test_a_failed_read_is_not_listed_as_an_unread_candidate():
 
     assert "read_failed: dead.example (http_403)" in block
     assert "seen_unread" not in block
+
+
+def test_successful_retry_clears_prior_failures_without_losing_attempt_identity():
+    url = "https://docs.example/retry"
+    evidence = [
+        {"name": "web_search", "result": {"results": [{"url": url}]}},
+        {"name": "web_read", "result": {"url": url, "ok": False, "error": "timeout"}},
+        {"name": "web_read", "result": {"url": url, "ok": True, "content": ""}},
+        {"name": "web_read", "result": {
+            "url": url, "ok": True, "content": "valid body", "read_id": "R01",
+        }},
+    ]
+    block = build_research_state(evidence, next_round=2, max_rounds=4)
+    assert "R01 docs.example" in block
+    assert "read_failed" not in block
+    assert "read_unusable" not in block
+    assert "seen_unread" not in block
+
+
+def test_state_ignores_malformed_non_records():
+    evidence = [
+        {"name": "web_read", "arguments": ["invalid"], "result": {}},
+        {"name": "web_read", "result": "invalid"},
+    ]
+    assert build_research_state(evidence, next_round=2, max_rounds=4) == ""
