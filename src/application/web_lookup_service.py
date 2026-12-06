@@ -1,7 +1,6 @@
 """Application service for durable, resumable general-web research."""
 
 from __future__ import annotations
-from collections.abc import Callable
 
 import time
 from typing import Any, Protocol, Sequence
@@ -55,18 +54,12 @@ class WebLookupService:
         repository: WebLookupRepository,
         gateway: WebLookupGateway | None = None,
         compute_registry: Any = None,
-        backup_query: Callable[[str], str] | None = None,
     ):
         self.repository = repository
         self.gateway = gateway or ResearchWebGateway()
         # Slice B: compute tools reuse the shared tool registry; built lazily so
         # a service without computation never pays for it.
         self._compute_registry = compute_registry
-        # Search-3A: the deterministic normalizer often yields one query, so a
-        # failed first batch can leave nothing to retry. This callable asks the
-        # existing semantic planner for one different query wording. It is only
-        # called when the retry gate fires, so the normal path spends nothing.
-        self.backup_query = backup_query
 
     @property
     def compute_registry(self) -> Any:
