@@ -18,7 +18,6 @@ from src.application.chat_service import (
     PreparedChatTurn,
     TurnCancelled,
     _continuation_instruction,
-    _normalized_turn_truth,
     _persisted_generation_calls,
     _poll_cancel,
     _preferred_partial_reply,
@@ -427,32 +426,12 @@ class ExternalDataPolicyChatService(ChatService):
                 review_binding, learning_state, expected_concepts, evidence_ids
             )
             cancel_check("pedagogy_evaluate")
-            learner_evaluation = cast(
-                Any, self.dependencies.pedagogy_evaluation
-            ).evaluate_learner(
-                learner_input=command.user_input,
-                state=eval_state,
-                expected_concepts=expected_concepts,
-                evidence=evidence_ids,
-                task_contract=task_contract,
-                semantic_review_allowed=decision.memory_allowed,
-            )
-            learning_state = LearningState.from_dict(
-                {
-                    **learning_state.to_dict(),
-                    "payload": {
-                        **learning_state.payload,
-                        "pedagogy_evaluation": learner_evaluation.to_dict(),
-                    },
-                }
-            )
-            pedagogy_plan, next_learning_state = cast(
-                Any, self.dependencies.pedagogy_engine
-            ).plan(
-                user_input=command.user_input,
-                mode=route["mode"],
-                state=learning_state,
-                task_contract=task_contract,
+            learner_evaluation, learning_state, pedagogy_plan, next_learning_state = (
+                self._evaluate_preparation(
+                    command, route, learning_state, eval_state, expected_concepts, evidence_ids,
+                    evaluation_options={"task_contract": task_contract, "semantic_review_allowed": decision.memory_allowed},
+                    plan_options={"task_contract": task_contract},
+                )
             )
             route = {
                 **route,
@@ -527,15 +506,8 @@ class ExternalDataPolicyChatService(ChatService):
             web_tool_error = str(rag["web_tools"].get("error") or "")
             continuation_instruction = _continuation_instruction(command)
             context_blocks: list[str] = []
-            from src.web.research.research_interaction import (
-                steering_answer_instruction,
-            )
-
-            effective_instruction = steering_answer_instruction(
-                web_tools.calls, command.conversation_instruction
-            )
-            effective_instruction = "\n\n".join(
-                part for part in (effective_instruction, skill_instruction) if part
+            effective_instruction = self._preparation_instruction(
+                command, web_tools, skill_instruction,
             )
             web_context = "\n\n".join(
                 part
@@ -690,31 +662,14 @@ class ExternalDataPolicyChatService(ChatService):
                     existing.assistant_message if existing else "",
                     command.partial_reply,
                 )
-            pedagogy_snapshot = {
-                **pedagogy_plan.to_dict(),
-                "learning_state_before": learning_state.to_dict(),
-                "learning_state_after": next_learning_state.to_dict(),
-                "evidence_disclosure": disclosed.policy,
-                "evidence_units": list(disclosed.units),
-                "external_data_policy": external_data_execution,
-                "task_contract": task_contract.to_dict(),
-            }
-            streaming_truth = _normalized_turn_truth(
-                turn=reserved_existing,
-                fallback_turn_id=turn_id,
-                thread_id=thread.id,
-                user_message=command.user_input,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=rag,
-                pedagogy_snapshot=pedagogy_snapshot,
-                parent_turn_id=retry_parent.id if retry_parent else None,
-                operation_id=operation_id,
-                conversation_instruction=effective_instruction,
+            pedagogy_snapshot = self._preparation_pedagogy_snapshot(
+                pedagogy_plan, learning_state, next_learning_state, disclosed,
+            )
+            pedagogy_snapshot.update(external_data_policy=external_data_execution,
+                                     task_contract=task_contract.to_dict())
+            streaming_truth = self._preparation_truth(
+                command, reserved_existing, retry_parent, thread.id, turn_id,
+                operation_id, base_reply, route, rag, pedagogy_snapshot, effective_instruction,
             )
             streaming = self._mark_prepared_turn_streaming(
                 reserved_existing, turn_id, operation_id, base_reply,

@@ -625,6 +625,66 @@ class ChatService:
         )
         return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
 
+    def _evaluate_preparation(
+        self, command: ChatCommand, route: dict[str, Any],
+        learning_state: LearningState, eval_state: LearningState,
+        expected_concepts: tuple[str, ...], evidence_ids: tuple[str, ...], *,
+        evaluation_options: dict[str, Any] | None = None,
+        plan_options: dict[str, Any] | None = None,
+    ) -> tuple[PedagogyEvalRun, LearningState, PedagogyTurnPlan, LearningState]:
+        """Evaluate then plan using only options explicitly selected by the caller."""
+        learner_evaluation = self.dependencies.pedagogy_evaluation.evaluate_learner(
+            learner_input=command.user_input, state=eval_state,
+            expected_concepts=expected_concepts, evidence=evidence_ids,
+            **(evaluation_options or {}),
+        )
+        learning_state = LearningState.from_dict({
+            **learning_state.to_dict(),
+            "payload": {**learning_state.payload, "pedagogy_evaluation": learner_evaluation.to_dict()},
+        })
+        pedagogy_plan, next_learning_state = self.dependencies.pedagogy_engine.plan(
+            user_input=command.user_input, mode=route["mode"], state=learning_state,
+            **(plan_options or {}),
+        )
+        return learner_evaluation, learning_state, pedagogy_plan, next_learning_state
+
+    def _preparation_instruction(
+        self, command: ChatCommand, web_tools: WebToolTrace, skill_instruction: str,
+    ) -> str:
+        from src.web.research.research_interaction import steering_answer_instruction
+
+        effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
+        return "\n\n".join(part for part in (effective, skill_instruction) if part)
+
+    def _preparation_pedagogy_snapshot(
+        self, plan: PedagogyTurnPlan, before: LearningState,
+        after: LearningState, disclosed: DisclosedEvidence,
+    ) -> dict[str, Any]:
+        return {
+            **plan.to_dict(),
+            "learning_state_before": before.to_dict(),
+            "learning_state_after": after.to_dict(),
+            "evidence_disclosure": disclosed.policy,
+            "evidence_units": list(disclosed.units),
+        }
+
+    def _preparation_truth(
+        self, command: ChatCommand, reserved: ChatTurn | None, retry_parent: ChatTurn | None,
+        thread_id: str, turn_id: str, operation_id: str, base_reply: str,
+        route: dict[str, Any], rag: dict[str, Any], pedagogy_snapshot: dict[str, Any],
+        effective_instruction: str,
+    ) -> ChatTurn:
+        # ChatTurn construction normalizes evidence, claims and answer audit.
+        return _normalized_turn_truth(
+            turn=reserved, fallback_turn_id=turn_id, thread_id=thread_id,
+            user_message=command.user_input, assistant_message=base_reply,
+            status="streaming", role=route["role"], mode=route["mode"],
+            model=route["model_profile"], route_snapshot=route, rag_snapshot=rag,
+            pedagogy_snapshot=pedagogy_snapshot,
+            parent_turn_id=retry_parent.id if retry_parent else None,
+            operation_id=operation_id, conversation_instruction=effective_instruction,
+        )
+
     def _retrieve_preparation_rag(
         self, command: ChatCommand, retrieval_plan: RetrievalQueryPlan, *,
         enabled: bool, force: bool, should_cancel: Callable[[], bool],
@@ -966,25 +1026,9 @@ class ChatService:
                 route["review"] = review_binding.snapshot("answer")
                 route["task_contract"] = default_contract("explain_back").to_dict()
             cancel_check("pedagogy_evaluate")
-            learner_evaluation = self.dependencies.pedagogy_evaluation.evaluate_learner(
-                learner_input=command.user_input,
-                state=eval_state,
-                expected_concepts=expected_concepts,
-                evidence=evidence_ids,
-            )
-            learning_state = LearningState.from_dict(
-                {
-                    **learning_state.to_dict(),
-                    "payload": {
-                        **learning_state.payload,
-                        "pedagogy_evaluation": learner_evaluation.to_dict(),
-                    },
-                }
-            )
-            pedagogy_plan, next_learning_state = self.dependencies.pedagogy_engine.plan(
-                user_input=command.user_input,
-                mode=route["mode"],
-                state=learning_state,
+            learner_evaluation, learning_state, pedagogy_plan, next_learning_state = (
+                self._evaluate_preparation(command, route, learning_state, eval_state,
+                                           expected_concepts, evidence_ids)
             )
             # 164.34/Persistence Isolation: the durable overlay drives this turn's
             # effective state, but must not migrate into the legacy persistence plane.
@@ -1048,15 +1092,8 @@ class ChatService:
             answer_validation = inline_research_validation_plan(
                 web_tools, route, command.user_input, command.answer_validation
             )
-            from src.web.research.research_interaction import (
-                steering_answer_instruction,
-            )
-
-            effective_instruction = steering_answer_instruction(
-                web_tools.calls, command.conversation_instruction
-            )
-            effective_instruction = "\n\n".join(
-                part for part in (effective_instruction, skill_instruction) if part
+            effective_instruction = self._preparation_instruction(
+                command, web_tools, skill_instruction,
             )
             web_tool_error = str(rag["web_tools"].get("error") or "")
             rag["web_context"] = _web_context_provenance(
@@ -1111,34 +1148,14 @@ class ChatService:
                     existing.assistant_message if existing else "",
                     command.partial_reply,
                 )
-            pedagogy_snapshot = {
-                **pedagogy_plan.to_dict(),
-                "learning_state_before": learning_state.to_dict(),
-                "learning_state_after": next_learning_state.to_dict(),
-                "evidence_disclosure": disclosed.policy,
-                "evidence_units": list(disclosed.units),
-                **(
-                    {"durable_adjudication": durable_adjudication}
-                    if durable_adjudication
-                    else {}
-                ),
-            }
-            streaming_truth = _normalized_turn_truth(
-                turn=reserved_existing,
-                fallback_turn_id=turn_id,
-                thread_id=thread.id,
-                user_message=command.user_input,
-                assistant_message=base_reply,
-                status="streaming",
-                role=route["role"],
-                mode=route["mode"],
-                model=route["model_profile"],
-                route_snapshot=route,
-                rag_snapshot=rag,
-                pedagogy_snapshot=pedagogy_snapshot,
-                parent_turn_id=retry_parent.id if retry_parent else None,
-                operation_id=operation_id,
-                conversation_instruction=effective_instruction,
+            pedagogy_snapshot = self._preparation_pedagogy_snapshot(
+                pedagogy_plan, learning_state, next_learning_state, disclosed,
+            )
+            if durable_adjudication:
+                pedagogy_snapshot["durable_adjudication"] = durable_adjudication
+            streaming_truth = self._preparation_truth(
+                command, reserved_existing, retry_parent, thread.id, turn_id,
+                operation_id, base_reply, route, rag, pedagogy_snapshot, effective_instruction,
             )
             # --- 164-C1b-1 shadow read: DEAD END, telemetry only (docs 164.15) ---
             # Decision-input hashes are computed *before* the shadow call and passed
