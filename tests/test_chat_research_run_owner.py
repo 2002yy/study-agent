@@ -61,6 +61,9 @@ def test_chat_tool_trace_is_owned_by_thread_and_turn(tmp_path):
     }
     assert completed.research_context["tool_trace"]["calls"][0]["name"] == "web_search"
     assert completed.research_context["tool_trace"]["evidence_status"] == "read_backed"
+    assert completed.research_context["semantic_episode_barrier"] is False
+    assert "semantic_episode" not in completed.research_context
+    assert "semantic_events" not in completed.research_context
     assert completed.source_block == "bounded tool evidence"
 
 
