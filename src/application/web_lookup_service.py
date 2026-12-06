@@ -348,8 +348,6 @@ class WebLookupService:
         source_block: str,
         error: str = "",
         operation_id: str | None = None,
-        semantic_episode: dict[str, Any] | None = None,
-        semantic_events: list[dict[str, Any]] | None = None,
         final: bool = True,
         stop_reason: str = "",
         user_urls: Sequence[str] = (),
@@ -451,24 +449,8 @@ class WebLookupService:
             # Body-free progress state for a resume: task ledger and source /
             # read identities. The read bodies stay in `tool_trace.calls`.
             context["continuity"] = continuity
-        if semantic_episode is not None:
-            from dataclasses import replace
-            from src.web.semantic_recovery import ResearchEpisode
-
-            episode = ResearchEpisode.parse(semantic_episode, thread_id=run.owner_thread_id or "")
-            if episode.task_id != run.id:
-                parent = self.get(episode.source_run_id)
-                prior = parent.research_context.get("semantic_episode")
-                if parent.owner_thread_id != run.owner_thread_id or parent.version != episode.source_run_version:
-                    raise ValueError("Episode source owner/version mismatch")
-                if not isinstance(prior, dict) or prior.get("task_id") != episode.task_id or prior.get("original_sha256") != semantic_episode["original_sha256"]:
-                    raise ValueError("Episode original identity mismatch")
-            context["semantic_episode"] = replace(episode, source_run_id=run.id,
-                                                   source_run_version=run.version + 1).to_dict()
-        # Absence is a barrier: never revive an older episode behind a newer turn.
-        context["semantic_episode_barrier"] = semantic_events is not None
-        if semantic_events is not None:
-            context["semantic_events"] = semantic_events
+        # New tool traces no longer create semantic episodes; retain old payloads.
+        context["semantic_episode_barrier"] = False
         attempts = [
             *run.query_attempts,
             {
@@ -509,7 +491,7 @@ class WebLookupService:
             )
 
         if self.repository.cancel_requested(run_id, operation_id=operation_id):
-            if calls and semantic_episode is None:
+            if calls:
                 save_partial("user_cancelled")
             return self.repository.finish_cancel(
                 run_id, operation_id=operation_id
@@ -518,7 +500,7 @@ class WebLookupService:
             return save_partial(effective_stop)
         if error or (provider_errors and not display_calls):
             failure = error or "; ".join(provider_errors)
-            if calls and semantic_episode is None:
+            if calls:
                 save_partial(stop_reason or "chat_tool_loop_failed")
             return self.repository.fail(
                 run_id,
@@ -542,26 +524,6 @@ class WebLookupService:
             stop_reason=effective_stop,
             operation_id=operation_id,
         )
-
-    def active_semantic_episode(self, thread_id: str):
-        from src.web.semantic_recovery import ResearchEpisode
-
-        if not thread_id:
-            return None
-        for run in self.repository.list_by_owner_thread(thread_id, limit=20):
-            if run.research_context.get("run_kind") != "chat_tool_loop":
-                continue
-            raw = run.research_context.get("semantic_episode")
-            if raw is None:
-                return None
-            try:
-                episode = ResearchEpisode.parse(raw, thread_id=thread_id)
-                if episode.source_run_id != run.id or episode.source_run_version != run.version:
-                    return None
-                return episode
-            except ValueError:
-                return None
-        return None
 
     def begin_tool_trace(self, run_id: str) -> str:
         operation_id = new_id("web_tool")
