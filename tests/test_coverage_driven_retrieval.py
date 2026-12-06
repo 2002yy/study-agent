@@ -1,28 +1,23 @@
 from __future__ import annotations
 
-import json
-import time
 from typing import Any
 
 from src.web.research_recovery import recover_public_research, recovery_summary
-from src.web.semantic_recovery import ResearchEpisode, ResearchSemanticSession
 from src.web.tool_evidence import evidence_tool_calls
 
 ORIGINAL = "SQLite WAL concurrent writes and backup limits"
 PLAN = [
-    {"rq_id": "rq-writes", "query": "SQLite WAL concurrent write limits"},
-    {"rq_id": "rq-backup", "query": "SQLite WAL backup restore"},
+    {"rq_id": "rq-writes", "query": "SQLite WAL concurrent write limits",
+     "question": "concurrent write limits"},
+    {"rq_id": "rq-backup", "query": "SQLite WAL backup restore",
+     "question": "backup and restore procedure"},
 ]
-QUESTIONS = {
-    "rq-writes": "concurrent write limits",
-    "rq-backup": "backup and restore procedure",
-}
 WAL_BODY = (
-    "In WAL mode readers proceed while a write transaction is active. "
+    "SQLite WAL writes can proceed while readers hold snapshots. "
     "Use the backup API to restore a copy."
 )
 INDEX_BODY = "SQLite documentation index: lists every page on the site."
-WRITES_BODY = "Concurrent writers wait for the single write lock; limits apply per database."
+WRITES_BODY = "SQLite WAL concurrent writes are serialized by the single write lock; limits apply per database."
 
 
 def row(url: str, title: str = "") -> dict[str, str]:
@@ -53,43 +48,8 @@ class ScriptedGateway:
         return {"ok": True, "url": url, "content": body}
 
 
-def session_for(questions: dict[str, str]) -> ResearchSemanticSession:
-    """A real session whose model calls are deterministic fixtures."""
-
-    def completion(*, messages, timeout, task_name):
-        data = json.loads(messages[-1]["content"])
-        ids = [str(item["id"]) for item in data["items"]]
-        first = str(data["questions"][0]["id"])
-        return json.dumps(
-            {
-                "task_id": data["task_id"],
-                "decisions": [
-                    {"id": item, "related": True, "rq_ids": [first], "reason": "fixture"}
-                    for item in ids
-                ],
-            },
-            ensure_ascii=False,
-        )
-
-    session = ResearchSemanticSession(
-        completion, deadline=time.monotonic() + 30, should_cancel=lambda: False
-    )
-    session.episode = ResearchEpisode(
-        task_id="task-1",
-        thread_id="thread-1",
-        original_question=ORIGINAL,
-        questions=[{"id": key, "question": value} for key, value in questions.items()],
-    )
-    return session
-
-
-def run(gateway: ScriptedGateway, *, session: bool = True, plan=PLAN, questions=QUESTIONS):
-    return recover_public_research(
-        gateway,
-        ORIGINAL,
-        query_plan=plan,
-        semantic_session=session_for(questions) if session else None,
-    )
+def run(gateway: ScriptedGateway):
+    return recover_public_research(gateway, ORIGINAL, query_plan=PLAN)
 
 
 def test_a_covered_planned_question_does_not_get_its_own_search_again():
@@ -108,7 +68,7 @@ def test_a_covered_planned_question_does_not_get_its_own_search_again():
     calls = run(gateway)
     summary = recovery_summary(calls)
 
-    # The third planned question (backup) was already answered by the first
+    # The second planned question (backup) was already addressed by the first
     # page, so its slot went to the question that was still missing.
     assert gateway.queries[2] == "concurrent write limits"
     assert [step["reason"] for step in summary["gap_steps"]] == ["uncovered_facet"]
@@ -126,7 +86,7 @@ def test_an_uncovered_planned_question_gets_the_spare_search_slot():
         {
             "https://sqlite.org/wal.html": WRITES_BODY,
             "https://sqlite.org/docs.html": INDEX_BODY,
-            "https://sqlite.org/backup.html": "Backup and restore procedure for a live database.",
+            "https://sqlite.org/backup.html": "SQLite WAL backup and restore procedure and limits for a live database.",
         },
     )
 
@@ -140,8 +100,10 @@ def test_an_uncovered_planned_question_gets_the_spare_search_slot():
     # The gap search found the missing page, so the report now shows the once
     # uncovered question as covered by the body it found.
     assert summary["facet_coverage"]["missing_official_source"] is False
+    assert summary["facet_coverage"]["uncovered_facets"] == []
     assert "https://sqlite.org/backup.html" in gateway.reads
-    assert evidence_tool_calls(calls)
+    assert any(call["arguments"]["url"] == "https://sqlite.org/backup.html"
+               for call in evidence_tool_calls(calls))
 
 
 def test_coverage_satisfied_stops_before_the_remaining_searches(monkeypatch):
@@ -308,7 +270,7 @@ def test_an_irrelevant_homepage_does_not_count_as_facet_coverage():
         {
             "https://example.org/": "Welcome to our video app. Home blog pricing.",
             "https://sqlite.org/docs.html": INDEX_BODY,
-            "https://sqlite.org/backup.html": "Backup and restore procedure for a live database.",
+            "https://sqlite.org/backup.html": "SQLite WAL backup and restore procedure and limits for a live database.",
         },
     )
 
@@ -361,8 +323,6 @@ def test_an_identical_planned_query_is_not_searched_twice():
         gateway,
         ORIGINAL,
         query_plan=plan,
-        semantic_session=session_for({"rq-a": "concurrent write limits",
-                                      "rq-b": "concurrent write limits"}),
     )
     summary = recovery_summary(calls)
 
@@ -375,7 +335,8 @@ def test_a_failing_gap_search_keeps_the_earlier_evidence():
         {
             "SQLite WAL concurrent write limits": [row("https://sqlite.org/wal.html")],
             "site:sqlite.org Sqlite WAL concurrent": [row("https://sqlite.org/docs.html")],
-            "SQLite WAL backup restore": TimeoutError("provider_timeout"),
+            "SQLite WAL backup restore": [],
+            "backup and restore procedure": TimeoutError("provider_timeout"),
         },
         {
             "https://sqlite.org/wal.html": WRITES_BODY,
@@ -388,5 +349,6 @@ def test_a_failing_gap_search_keeps_the_earlier_evidence():
 
     assert summary["provider_failures"] >= 1
     assert summary["facet_coverage"]["uncovered_facets"] == ["rq-backup"]
+    assert gateway.queries[-1] == "backup and restore procedure"
     urls = [call["arguments"]["url"] for call in evidence_tool_calls(calls)]
     assert "https://sqlite.org/wal.html" in urls
