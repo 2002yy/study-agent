@@ -15,6 +15,9 @@ def test_retired_runtime_context_is_preserved_by_repository_reads(tmp_path, sche
     # Future/unknown historical fields must survive untouched as well.
     context = {
         "run_kind": "chat_tool_loop",
+        "semantic_episode": {"task_id": "historical-task", "future_field": [1, 2]},
+        "semantic_events": [{"stage": "historical", "outcome": "recorded"}],
+        "semantic_episode_barrier": True,
         "claim_engine_runtime": {
             "schema_version": schema,
             "model_calls": [{"purpose": "research_claim_planning", "attempt": 1}],

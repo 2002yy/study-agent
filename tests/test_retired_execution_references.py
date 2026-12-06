@@ -15,7 +15,7 @@ REMOVED_MODULES = {
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
-    "plan_backup_query", "semantic_completion",
+    "plan_backup_query", "semantic_completion", "active_semantic_episode",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
@@ -59,6 +59,17 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
             continue
         tree = ast.parse(text, filename=name)
         for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                call_name = (
+                    func.id if isinstance(func, ast.Name)
+                    else func.attr if isinstance(func, ast.Attribute)
+                    else ""
+                )
+                if call_name == "record_tool_trace":
+                    for keyword in node.keywords:
+                        if keyword.arg in {"semantic_episode", "semantic_events"}:
+                            issues.append((name, node.lineno, keyword.arg))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 forbidden = (
