@@ -236,6 +236,10 @@ Rules:
 - Prefer primary/official sources, then independent sources that corroborate each other.
 - Keep entity anchors (work, character, model, product, version) and task focus
   (build, comparison, auto-battle, release notes) in search queries.
+- Make each search query a standalone expression, not a grammar fragment
+  or a stack of generic source suffixes. Resolve references using the user's
+  authorized context; if the subject is unknown, state the missing anchor
+  instead of inventing one.
 - Scope to an official domain only for questions that publisher can answer;
   use community and independent sources for experience or comparisons when needed.
 - Continue until the question is answered or a concrete blocker is named. A plan,
