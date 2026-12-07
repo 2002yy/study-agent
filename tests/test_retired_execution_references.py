@@ -31,6 +31,10 @@ REMOVED_SYMBOLS = {
     "SelectionTraceCollector", "SelectionTraceEntry", "SELECTION_TRACE_VERSION",
     "TimingLedger", "RuntimePhaseTiming", "TimedGateway",
     "_record_checkpoint_timing", "_checkpoint_now_ms",
+    "ResearchModelGateway", "ResearchModelAttemptStart", "ResearchModelCallAudit",
+    "ResearchModelResult", "with_json_object_contract", "merge_research_extra_body",
+    "MAX_RESEARCH_MODEL_ATTEMPTS", "RESEARCH_MODEL_AUDIT_SCHEMA_VERSION",
+    "RESEARCH_MODEL_AUDIT_STATUSES",
     "record_selection_authority", "select_candidates_with_model",
     "selection_authority_mode", "parse_selection_response",
     "SELECTION_AUTHORITY_ENV", "SELECTION_AUTHORITY_SYSTEM_PROMPT",
@@ -111,6 +115,7 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                         "src.web.research.selection_authority",
                         "src.web.research.candidate_pool",
                         "src.web.research.selection_trace",
+                        "src.web.research.model_gateway",
                     }:
                         issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
@@ -119,9 +124,10 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                     "src.web.research.selection_authority",
                     "src.web.research.candidate_pool",
                     "src.web.research.selection_trace",
+                    "src.web.research.model_gateway",
                 } or (
                     module == "src.web.research"
-                    and any(alias.name in {"selection_authority", "candidate_pool", "selection_trace"}
+                    and any(alias.name in {"selection_authority", "candidate_pool", "selection_trace", "model_gateway"}
                             for alias in node.names)
                 ):
                     issues.append((name, node.lineno, "retired selection/pool module"))
