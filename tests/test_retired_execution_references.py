@@ -44,6 +44,12 @@ REMOVED_SYMBOLS = {
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
     "shadow_telemetry", "run_shadow_bounded", "submit_shadow_bounded",
 }
+REMOVED_MODULES.update({"domain_targeted", "entry_selection"})
+REMOVED_SYMBOLS.update({
+    "RESEARCH_DOMAIN_TARGETED", "DOMAIN_TARGETED_ENV", "domain_targeted_enabled",
+    "rank_domain_urls", "parse_domain_proposal", "domain_proposal_messages",
+    "prioritise_sitemap_children",
+})
 REMOVED_LOOKUP_HELPERS = {
     "_accepts_keyword", "_remaining_call_timeout", "_gateway_search",
     "_usable_read_count", "_next_unused_variant", "_ask_backup_query",
