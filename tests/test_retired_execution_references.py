@@ -13,7 +13,7 @@ REMOVED_MODULES = {
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
-    "research_read_candidate_factory",
+    "research_read_candidate_factory", "gap_planner",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
@@ -25,6 +25,10 @@ REMOVED_SYMBOLS = {
     "CandidatePoolBatchResult", "CandidatePoolCancelled", "CandidatePoolItem",
     "CandidatePoolProgress", "QuerySearchOutcome", "execute_candidate_pool_batch",
     "merge_candidate_pool",
+    "GapQueryBatch", "GapSearchIntent", "PlannedGapQuery",
+    "focus_claim_surface", "plan_gap_queries", "DEFAULT_QUERIES_PER_GAP",
+    "MIN_QUERIES_PER_GAP", "MAX_QUERIES_PER_GAP",
+    "SelectionTraceCollector", "SelectionTraceEntry", "SELECTION_TRACE_VERSION",
     "record_selection_authority", "select_candidates_with_model",
     "selection_authority_mode", "parse_selection_response",
     "SELECTION_AUTHORITY_ENV", "SELECTION_AUTHORITY_SYSTEM_PROMPT",
@@ -104,6 +108,7 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                     if alias.name in {
                         "src.web.research.selection_authority",
                         "src.web.research.candidate_pool",
+                        "src.web.research.selection_trace",
                     }:
                         issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
@@ -111,9 +116,10 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                 if module in {
                     "src.web.research.selection_authority",
                     "src.web.research.candidate_pool",
+                    "src.web.research.selection_trace",
                 } or (
                     module == "src.web.research"
-                    and any(alias.name in {"selection_authority", "candidate_pool"}
+                    and any(alias.name in {"selection_authority", "candidate_pool", "selection_trace"}
                             for alias in node.names)
                 ):
                     issues.append((name, node.lineno, "retired selection/pool module"))
