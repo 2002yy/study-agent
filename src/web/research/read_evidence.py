@@ -132,11 +132,7 @@ def read_attempts(records: Iterable[Mapping[str, Any]], url: str) -> int:
             continue
         if not _mapping(record.get("read")):
             continue
-        item = _mapping(record.get("item"))
-        assessment = _mapping(record.get("assessment"))
-        candidate = str(
-            assessment.get("url") or item.get("url") or item.get("link") or item.get("href") or ""
-        )
+        candidate = _record_url(record)
         if _normalize_url(candidate) == target:
             count += 1
     return count
@@ -242,11 +238,7 @@ def read_evidence_from_records(
         excerpt = read_excerpt(read)
         if not excerpt:
             continue
-        item = _mapping(record.get("item"))
-        assessment = _mapping(record.get("assessment"))
-        url = str(
-            assessment.get("url") or item.get("url") or item.get("link") or item.get("href") or ""
-        )
+        url = _record_url(record)
         if not url.strip():
             continue
         evidence.append(
@@ -379,8 +371,6 @@ def build_read_event(
     )
 
     read = _mapping(record.get("read"))
-    if not isinstance(read, Mapping):
-        return None
     status = str(read.get("status") or "")
     if status not in {"read", "failed"}:
         return None
@@ -458,8 +448,6 @@ def round_read_summary(
         if not isinstance(record, Mapping):
             continue
         read = _mapping(record.get("read"))
-        if not isinstance(read, Mapping):
-            continue
         status = str(read.get("status") or "")
         if status not in {"read", "failed"}:
             continue
