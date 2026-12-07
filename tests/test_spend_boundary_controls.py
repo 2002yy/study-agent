@@ -5,7 +5,7 @@
    research model gateway reserve the experiment budget);
 2. a busy SQLite database must reach the retry loop and succeed once the lock is
    released - not be reported as an unavailable ledger;
-3. a budget stop is its own outcome (``budget_exhausted``), not a model failure.
+3. a budget stop raises a spend-specific refusal before any provider send.
 """
 
 from __future__ import annotations
@@ -32,12 +32,8 @@ from src.llm_spend_guard import (
     spend_identity,
     spend_scope,
 )
-from src.web.research.model_gateway import (
-    RESEARCH_MODEL_AUDIT_SCHEMA_VERSION,
-    RESEARCH_MODEL_AUDIT_STATUSES,
-    ResearchModelCallAudit,
-    ResearchModelGateway,
-)
+from src import llm_client
+from src.llm_spend_guard import SpendConfigurationError, SpendLimitExceeded
 
 EXPERIMENT = "boundary-experiment"
 
@@ -88,31 +84,27 @@ class _RecordingClient:
         )
 
 
-def _call_gateway(gateway: ResearchModelGateway):
-    return gateway.complete_structured(
-        logical_call_id="lead-discovery:1",
-        purpose="lead_discovery",
-        messages=[{"role": "user", "content": "question"}],
-        audit_payload={"query": "question"},
-        response_schema_version="lead-discovery-v1",
-        parse=lambda raw: raw,
+def _call_live_chat(monkeypatch, client, *, model="deepseek-flash"):
+    monkeypatch.setattr(llm_client, "get_client", lambda **_kw: client)
+    monkeypatch.setattr(llm_client, "get_model_name", lambda *_a, **_kw: model)
+    return llm_client.chat(
+        [{"role": "user", "content": "question"}],
+        provider_profile="openai", max_tokens=64, timeout=5.0,
+        request_max_retries=0, response_format="json_object",
+        request_key="live:lead-discovery:1",
     )
 
 
 # -- 1. authorization --------------------------------------------------------
 def test_a_structured_call_without_declared_work_sends_nothing(monkeypatch, tmp_path):
-    """Blocker 1: a bare call id must not be able to spend the experiment budget."""
-
     _budget(monkeypatch, tmp_path)
     _provider_env(monkeypatch)
     client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash")
 
-    result = _call_gateway(gateway)
+    with pytest.raises(SpendConfigurationError):
+        _call_live_chat(monkeypatch, client)
 
-    assert result.status == "unavailable"
-    assert client.requests == [], "no request may be sent without authorized work"
-    # Nothing was reserved for the experiment either.
+    assert client.requests == []
     with pytest.raises(Exception):
         experiment_spend(EXPERIMENT)
 
@@ -121,166 +113,33 @@ def test_the_same_call_is_charged_once_the_work_is_declared(monkeypatch, tmp_pat
     _budget(monkeypatch, tmp_path)
     _provider_env(monkeypatch)
     client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash")
 
     with spend_scope(
-        run_id="web_lookup_run7",
-        operation_id="op7",
-        purpose="active_research",
-        experiment=EXPERIMENT,
+        run_id="web_lookup_run7", operation_id="op7",
+        purpose="active_research", experiment=EXPERIMENT,
     ):
-        result = _call_gateway(gateway)
+        result = _call_live_chat(monkeypatch, client)
 
-    assert result.status == "completed"
+    assert result == '{"ok": true}'
     assert len(client.requests) == 1
     spend = experiment_spend(EXPERIMENT)
     assert spend["calls"] == 1
     assert spend["reserved_micros"] > 0
 
 
-def test_a_budget_stop_is_reported_as_budget_exhausted(monkeypatch, tmp_path):
-    """P1: a spend stop is not a model/parse failure and must not be retried."""
-
+def test_a_budget_stop_is_not_a_model_failure_and_sends_nothing(monkeypatch, tmp_path):
     _budget(monkeypatch, tmp_path, cap="0.0000001")
     _provider_env(monkeypatch)
     client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash", max_attempts=3)
 
     with spend_scope(
-        run_id="web_lookup_run8",
-        operation_id="op8",
-        purpose="active_research",
-        experiment=EXPERIMENT,
+        run_id="web_lookup_run8", operation_id="op8",
+        purpose="active_research", experiment=EXPERIMENT,
     ):
-        result = _call_gateway(gateway)
+        with pytest.raises(SpendLimitExceeded):
+            _call_live_chat(monkeypatch, client)
 
-    assert result.status == "unavailable"
-    assert result.reason == "budget_exhausted"
-    assert result.reason != "model_call_attempts_exhausted"
     assert client.requests == []
-    # The stop is not retried as if it were a provider failure.
-    assert len(result.audits) == 1
-    assert result.audits[0].error_type == "SpendLimitExceeded"
-
-
-def test_a_budget_stop_audit_round_trips(monkeypatch, tmp_path):
-    """The audit a budget stop writes must survive to_dict -> from_dict.
-
-    ``complete_structured`` writes ``status="budget_exhausted"``, so the reader
-    must accept it: an audit that can be serialized but not restored would lose
-    exactly the record that explains why no request was sent.
-    """
-
-    _budget(monkeypatch, tmp_path, cap="0.0000001")
-    _provider_env(monkeypatch)
-    client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash", max_attempts=3)
-
-    seen: list[dict] = []
-    with spend_scope(
-        run_id="web_lookup_run9",
-        operation_id="op9",
-        purpose="active_research",
-        experiment=EXPERIMENT,
-    ):
-        result = gateway.complete_structured(
-            logical_call_id="lead-discovery:9",
-            purpose="lead_discovery",
-            messages=[{"role": "user", "content": "question"}],
-            audit_payload={"query": "question"},
-            response_schema_version="lead-discovery-v1",
-            parse=lambda raw: raw,
-            on_attempt_finished=lambda audit: seen.append(audit.to_dict()),
-        )
-
-    assert result.reason == "budget_exhausted"
-    assert len(seen) == 1
-    restored = ResearchModelCallAudit.from_dict(seen[0])
-    assert restored.status == "budget_exhausted"
-    assert restored.error_type == "SpendLimitExceeded"
-    assert restored.call_id == "lead-discovery:9:attempt:1"
-
-
-def test_a_restored_budget_stop_audit_matches_what_was_written(monkeypatch, tmp_path):
-    """The record survives a JSON round trip, as the runtime persists it."""
-
-    import json
-
-    _budget(monkeypatch, tmp_path, cap="0.0000001")
-    _provider_env(monkeypatch)
-    client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash", max_attempts=3)
-
-    written: list[ResearchModelCallAudit] = []
-    with spend_scope(
-        run_id="web_lookup_run10",
-        operation_id="op10",
-        purpose="active_research",
-        experiment=EXPERIMENT,
-    ):
-        gateway.complete_structured(
-            logical_call_id="lead-discovery:10",
-            purpose="lead_discovery",
-            messages=[{"role": "user", "content": "question"}],
-            audit_payload={"query": "question"},
-            response_schema_version="lead-discovery-v1",
-            parse=lambda raw: raw,
-            on_attempt_finished=written.append,
-        )
-
-    payload = json.dumps(written[0].to_dict(), ensure_ascii=False)
-    restored = ResearchModelCallAudit.from_dict(json.loads(payload))
-    assert restored == written[0]
-
-
-def test_an_unauthorized_stop_is_distinguishable_from_an_exhausted_budget(
-    monkeypatch, tmp_path
-):
-    """A refused experiment identity must not read as "the budget ran out"."""
-
-    _budget(monkeypatch, tmp_path)
-    _provider_env(monkeypatch)
-    client = _RecordingClient()
-    gateway = ResearchModelGateway(client=client, model_name="fake-flash", max_attempts=1)
-
-    # No scope at all: the work is not declared for the experiment.
-    result = _call_gateway(gateway)
-
-    assert result.reason == "budget_exhausted"
-    assert client.requests == []
-    assert len(result.audits) == 1
-    # The audit keeps the reason: a configuration refusal, not an empty budget.
-    assert result.audits[0].error_type == "SpendConfigurationError"
-    assert result.audits[0].status == "budget_exhausted"
-
-
-def test_an_unknown_audit_status_is_still_rejected():
-    """The set is wider, not open: anything else must still fail to restore."""
-
-    import json
-
-    _budget_payload = {
-        "schema_version": RESEARCH_MODEL_AUDIT_SCHEMA_VERSION,
-        "call_id": "call:1",
-        "logical_call_id": "call",
-        "purpose": "lead_discovery",
-        "provider_profile": "openai",
-        "model_profile": "flash",
-        "model_name": "m",
-        "attempt": 1,
-        "started_at": "2026-10-19T00:00:00+00:00",
-        "completed_at": "2026-10-19T00:00:01+00:00",
-        "elapsed_seconds": 1.0,
-        "status": "model_failed",
-        "response_schema_version": "lead-discovery-v1",
-        "input_sha256": "0" * 64,
-        "input_chars": 1,
-    }
-    assert RESEARCH_MODEL_AUDIT_STATUSES == frozenset(
-        {"completed", "attempt_failed", "budget_exhausted"}
-    )
-    with pytest.raises(ValueError):
-        ResearchModelCallAudit.from_dict(json.loads(json.dumps(_budget_payload)))
 
 
 # -- 2. a busy database ------------------------------------------------------
@@ -470,23 +329,19 @@ def test_the_allowed_flash_call_still_reserves(monkeypatch, tmp_path):
     assert experiment_spend(EXPERIMENT)["calls"] == 1
 
 
-def test_the_research_gateway_refuses_a_model_outside_the_run(monkeypatch, tmp_path):
+def test_live_chat_refuses_a_model_outside_the_run(monkeypatch, tmp_path):
     _budget(monkeypatch, tmp_path)
     _provider_env(monkeypatch)
     monkeypatch.setenv("LLM_EXPERIMENT_ALLOWED_MODELS", "deepseek-flash")
     client = _RecordingClient()
-    gateway = ResearchModelGateway(
-        client=client, model_name="deepseek-v4-pro", max_attempts=2
-    )
 
     with spend_scope(
         run_id="run-gw", operation_id="op", purpose="active", experiment=EXPERIMENT
     ):
-        result = _call_gateway(gateway)
+        with pytest.raises(SpendConfigurationError):
+            _call_live_chat(monkeypatch, client, model="deepseek-v4-pro")
 
     assert client.requests == []
-    assert result.status == "unavailable"
-    assert result.audits[0].error_type == "SpendConfigurationError"
 
 
 def test_vision_uses_the_live_flash_model(monkeypatch):
