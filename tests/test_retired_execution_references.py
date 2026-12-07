@@ -12,6 +12,7 @@ REMOVED_MODULES = {
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
+    "research_selection_observability",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
@@ -19,6 +20,11 @@ REMOVED_SYMBOLS = {
     "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",
     "ResearchStopGate", "ResearchStopDecision", "ResearchStopSignal",
     "ResearchStopDecisionKind", "ResearchStopReasonOrEmpty",
+    "ResearchSelectionTraceContext", "SelectionAuthorityDiagnostics",
+    "record_selection_authority", "select_candidates_with_model",
+    "selection_authority_mode", "parse_selection_response",
+    "SELECTION_AUTHORITY_ENV", "SELECTION_AUTHORITY_SYSTEM_PROMPT",
+    "SELECTION_SYSTEM_PROMPT", "RESEARCH_SELECTION_AUTHORITY",
     "_observe_turn_shadow", "BestEffortTelemetry", "LearnerStateParityCollector",
     "observe_shadow_for_turn", "publish_shadow_observation", "shadow_read_enabled",
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
@@ -89,8 +95,17 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                 for keyword in node.keywords:
                     if keyword.arg in retired_keywords:
                         issues.append((name, node.lineno, keyword.arg))
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "src.web.research.selection_authority":
+                        issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                if module == "src.web.research.selection_authority" or (
+                    module == "src.web.research"
+                    and any(alias.name == "selection_authority" for alias in node.names)
+                ):
+                    issues.append((name, node.lineno, "retired selection module"))
                 forbidden = (
                     REMOVED_LOOKUP_HELPERS if module.endswith("web_lookup_service")
                     else {"plan_queries"} if module.endswith("semantic_planner")
