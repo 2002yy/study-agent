@@ -1361,6 +1361,12 @@ class GeneralWebGateway:
             platform = platform_readers.read(value, timeout=remaining())
             if platform.get("ok"):
                 return platform
+        def browse_page() -> dict[str, Any]:
+            return _browse_read(
+                value, max_chars, remaining(),
+                include_discussion=include_discussion, max_comments=position,
+            )
+
         browse_allowed = mode != "http" and _browse_read_available()
         browse_tried = False
         if mode == "browse" and not browse_allowed:
@@ -1379,24 +1385,20 @@ class GeneralWebGateway:
         )
         if browse_first:
             browse_tried = True
-            browsed = _browse_read(
-                value, max_chars, remaining(),
-                include_discussion=include_discussion, max_comments=position,
-            )
+            browsed = browse_page()
             if browsed.get("ok") or mode == "browse":
                 return browsed
 
         # GitHub URLs are read by the GitHub reader. Probing the official-metadata
         # resolver first would spend part of the budget on a stage that cannot
         # serve them.
-        if self.github_reader.supports(value):
-            if remaining() <= 0.05:
-                return exhausted()
+        github_supported = self.github_reader.supports(value)
+        if remaining() <= 0.05:
+            return exhausted()
+        if github_supported:
             return self.github_reader.read(
                 value, max_chars=max_chars, timeout=remaining()
             )
-        if remaining() <= 0.05:
-            return exhausted()
         official = read_official_metadata(
             value, timeout=remaining(), max_chars=max_chars
         )
@@ -1419,41 +1421,29 @@ class GeneralWebGateway:
         )
         browse_enabled = browse_allowed and not browse_tried
         if not result.ok:
-            # Independent paid Fetch is a last-resort, explicitly enabled
-            # fallback; never override an explicit safety refusal from the
-            # regular reader by forwarding that URL to an outside vendor.
-            # Its DNS/redirect checks are stronger than Fetch's lexical URL
-            # preflight, so a denied internal hostname must remain denied.
-            refusal = str(result.reason or "").lower()
-            security_refused = (
-                refusal in {"unsafe_or_empty_url", "unsafe_redirect_target"}
-                or refusal.startswith("security_refused:")
-            )
             failure = {
                 "ok": False,
                 "url": result.requested_url,
                 "error": result.reason or "page_read_failed",
                 "error_code": _canonical_read_error_code(result.reason),
             }
-            # The paired browser already holds the user's session. It is free
-            # and it is the only path that renders a JS-only page, so it runs
-            # before the paid Fetch fallback and never against a refused URL.
-            if not security_refused and browse_enabled and remaining() >= 0.5:
-                browsed = _browse_read(
-                    value, max_chars, remaining(),
-                    include_discussion=include_discussion, max_comments=position,
-                )
+            # Neither fallback may override the HTTP reader's safety refusal.
+            refusal = str(result.reason or "").lower()
+            if (
+                refusal in {"unsafe_or_empty_url", "unsafe_redirect_target"}
+                or refusal.startswith("security_refused:")
+            ):
+                return failure
+            # Browser before explicitly enabled paid Fetch.
+            if browse_enabled and remaining() >= 0.5:
+                browsed = browse_page()
                 if browsed.get("ok"):
                     return classify_video_page(browsed, value)
                 # Keep the browser's own diagnosis: a login wall, a challenge
                 # and a dead connection are different facts for the model.
                 failure["browse_error"] = browsed.get("error")
                 failure["browse_error_code"] = browsed.get("error_code")
-            if (
-                not security_refused
-                and _env_flag("WEB_DEEPSEEK_FETCH_ENABLED")
-                and remaining() >= 0.5
-            ):
+            if _env_flag("WEB_DEEPSEEK_FETCH_ENABLED") and remaining() >= 0.5:
                 fetched, _error = fetch_deepseek(
                     value, max_chars=max_chars, timeout=remaining()
                 )
@@ -1507,10 +1497,7 @@ class GeneralWebGateway:
             and (strong_shell or short_read)
             and remaining() >= 0.5
         ):
-            browsed = _browse_read(
-                value, max_chars, remaining(),
-                include_discussion=include_discussion, max_comments=position,
-            )
+            browsed = browse_page()
             if (
                 browsed.get("ok")
                 and len(str(browsed["content"])) > len(str(response.get("content") or ""))

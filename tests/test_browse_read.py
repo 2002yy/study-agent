@@ -335,3 +335,26 @@ def test_a_short_but_real_page_does_not_launch_the_browser(monkeypatch):
         "https://example.com/short", timeout=5
     )
     assert result["method"] == "local_html"
+
+
+def test_failed_browser_first_attempt_is_not_repeated_after_http_failure(monkeypatch):
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
+    monkeypatch.setattr(tool_gateway, "fetch_article_read_result", _failing_read)
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_ENABLED", "0")
+    calls = []
+
+    def failed_browse(url, max_chars, timeout, **kwargs):
+        calls.append((url, max_chars, timeout, kwargs))
+        return {"ok": False, "url": url, "error": "browser failed"}
+
+    monkeypatch.setattr(tool_gateway, "_browse_read", failed_browse)
+    url = "https://example.com/story"
+    result = GeneralWebGateway(search_strategy="browser_first").read(
+        url, timeout=5, max_chars=1234, include_discussion=True, max_comments=7,
+    )
+    assert result["ok"] is False
+    assert len(calls) == 1
+    actual_url, chars, remaining, options = calls[0]
+    assert actual_url == url and chars == 1234
+    assert 0 < remaining <= 5
+    assert options == {"include_discussion": True, "max_comments": 7}
