@@ -13,6 +13,7 @@ REMOVED_MODULES = {
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
+    "research_read_candidate_factory",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
@@ -21,6 +22,9 @@ REMOVED_SYMBOLS = {
     "ResearchStopGate", "ResearchStopDecision", "ResearchStopSignal",
     "ResearchStopDecisionKind", "ResearchStopReasonOrEmpty",
     "ResearchSelectionTraceContext", "SelectionAuthorityDiagnostics",
+    "CandidatePoolBatchResult", "CandidatePoolCancelled", "CandidatePoolItem",
+    "CandidatePoolProgress", "QuerySearchOutcome", "execute_candidate_pool_batch",
+    "merge_candidate_pool",
     "record_selection_authority", "select_candidates_with_model",
     "selection_authority_mode", "parse_selection_response",
     "SELECTION_AUTHORITY_ENV", "SELECTION_AUTHORITY_SYSTEM_PROMPT",
@@ -97,15 +101,22 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                         issues.append((name, node.lineno, keyword.arg))
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "src.web.research.selection_authority":
+                    if alias.name in {
+                        "src.web.research.selection_authority",
+                        "src.web.research.candidate_pool",
+                    }:
                         issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "src.web.research.selection_authority" or (
+                if module in {
+                    "src.web.research.selection_authority",
+                    "src.web.research.candidate_pool",
+                } or (
                     module == "src.web.research"
-                    and any(alias.name == "selection_authority" for alias in node.names)
+                    and any(alias.name in {"selection_authority", "candidate_pool"}
+                            for alias in node.names)
                 ):
-                    issues.append((name, node.lineno, "retired selection module"))
+                    issues.append((name, node.lineno, "retired selection/pool module"))
                 forbidden = (
                     REMOVED_LOOKUP_HELPERS if module.endswith("web_lookup_service")
                     else {"plan_queries"} if module.endswith("semantic_planner")
