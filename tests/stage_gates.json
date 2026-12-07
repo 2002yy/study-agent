@@ -114,7 +114,7 @@
       "tests/test_pedagogy_engine.py",
       "tests/test_pedagogy_evaluation.py",
       "tests/test_router.py",
-      "tests/test_atomic_routing.py",
+      "tests/test_answer_claim_binder.py",
       "tests/test_system_learning_routing.py",
       "tests/test_chat_search_routing.py",
       "tests/test_architecture_flows.py",

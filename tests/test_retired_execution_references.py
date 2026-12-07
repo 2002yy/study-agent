@@ -46,6 +46,15 @@ REMOVED_SYMBOLS = {
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
     "shadow_telemetry", "run_shadow_bounded", "submit_shadow_bounded",
 }
+# These module names can also occur as historical payload keys. Check imports,
+# not raw tokens, for their names.
+RETIRED_RESEARCH_IMPORTS = {"computation_step", "atomic_routing", "incremental_budget"}
+REMOVED_SYMBOLS.update({
+    "ComputeRequestError", "parse_compute_request", "build_isolated_program",
+    "RESEARCH_ATOMIC_ROUTING", "ATOMIC_ROUTING_ENV", "atomic_routing_enabled",
+    "route_missing_atomic_claims", "WEB_RESEARCH_STEERING_BUDGET_POLICY",
+    "load_incremental_policy",
+})
 REMOVED_LOOKUP_HELPERS = {
     "_accepts_keyword", "_remaining_call_timeout", "_gateway_search",
     "_usable_read_count", "_next_unused_variant", "_ask_backup_query",
@@ -114,6 +123,8 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name in {
+                        f"src.web.research.{name}" for name in RETIRED_RESEARCH_IMPORTS
+                    } or alias.name in {
                         "src.web.research.selection_authority",
                         "src.web.research.candidate_pool",
                         "src.web.research.selection_trace",
@@ -122,6 +133,13 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                         issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                if module in {
+                    f"src.web.research.{name}" for name in RETIRED_RESEARCH_IMPORTS
+                } or (
+                    module == "src.web.research"
+                    and any(alias.name in RETIRED_RESEARCH_IMPORTS for alias in node.names)
+                ):
+                    issues.append((name, node.lineno, "retired research execution import"))
                 if module in {
                     "src.web.research.selection_authority",
                     "src.web.research.candidate_pool",
