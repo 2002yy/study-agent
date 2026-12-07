@@ -706,38 +706,6 @@ class PersistentWebToolAgent(WebToolAgent):
                 persistence_error = (
                     f"ResearchRun create failed: {type(exc).__name__}: {exc}"
                 )
-        query_context = normalize_web_query(user_input)
-        research_instruction = (
-            "This is an explicit bounded-research request. Search results are "
-            "candidates only. Use web_read on discovered pages before declaring "
-            "research complete; if reading fails, leave the result candidate-only "
-            "and do not infer facts from snippets."
-            if research_intent
-            else ""
-        )
-        system_prompt = (
-            f"{_TOOL_SYSTEM_PROMPT}\n"
-            f"{research_instruction}\n"
-            f"{platform_map_instruction()}\n"
-            "Use github_pr_review_context when the user asks for an integrated PR review, "
-            "review risk context, unresolved-review mapping, or CI-to-change evidence. "
-            "Prefer it over manually combining github_pr and github_change_impact. "
-            "It is an evidence pack, not an approval, rejection, correctness, or bug verdict.\n"
-            f"Current UTC date: {query_context.as_of_date}.\n"
-            f"Canonical user query: {query_context.canonical_query}.\n"
-            f"Candidate search variants: "
-            f"{json.dumps(query_context.query_variants, ensure_ascii=False)}."
-        )
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"Conversation context:\n{conversation_context[-3000:]}\n\n"
-                    f"User request:\n{user_input}"
-                ),
-            },
-        ]
         try:
             if (
                 not _requires_planned_tools(user_input)
@@ -764,6 +732,38 @@ class PersistentWebToolAgent(WebToolAgent):
                     answer_deadline=answer_deadline, recovery=True,
                 )
 
+            query_context = normalize_web_query(user_input)
+            research_instruction = (
+                "This is an explicit bounded-research request. Search results are "
+                "candidates only. Use web_read on discovered pages before declaring "
+                "research complete; if reading fails, leave the result candidate-only "
+                "and do not infer facts from snippets."
+                if research_intent
+                else ""
+            )
+            system_prompt = (
+                f"{_TOOL_SYSTEM_PROMPT}\n"
+                f"{research_instruction}\n"
+                f"{platform_map_instruction()}\n"
+                "Use github_pr_review_context when the user asks for an integrated PR review, "
+                "review risk context, unresolved-review mapping, or CI-to-change evidence. "
+                "Prefer it over manually combining github_pr and github_change_impact. "
+                "It is an evidence pack, not an approval, rejection, correctness, or bug verdict.\n"
+                f"Current UTC date: {query_context.as_of_date}.\n"
+                f"Canonical user query: {query_context.canonical_query}.\n"
+                f"Candidate search variants: "
+                f"{json.dumps(query_context.query_variants, ensure_ascii=False)}."
+            )
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Conversation context:\n{conversation_context[-3000:]}\n\n"
+                        f"User request:\n{user_input}"
+                    ),
+                },
+            ]
             total_budget = _web_tool_total_budget()
             deadline = time.monotonic() + total_budget
             executor = None
@@ -1179,15 +1179,13 @@ class PersistentWebToolAgent(WebToolAgent):
     ) -> bool:
         """True when a new/continued deep request belongs to the autonomous path.
 
-        A resume of a run created by the frozen RQCE pipeline stays on that
-        pipeline: its plan/notes/memo are in a different shape and must not be
-        replayed by the autonomous loop.
+        Old RQCE runs have incompatible plan/notes/memo and cannot resume.
+        The caller returns the explicit retirement error instead.
         """
 
         if self.run_loop is None or self.research_service is None:
             return False
-        # The autonomous loop persists its own tool trace; a service without
-        # that surface cannot run it and must fall back to the frozen path.
+        # The autonomous loop requires its own durable tool trace.
         if not hasattr(self.research_service, "begin_tool_trace"):
             return False
         if not autonomous_deep_enabled():
