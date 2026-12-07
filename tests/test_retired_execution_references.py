@@ -12,7 +12,7 @@ REMOVED_MODULES = {
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
-    "research_selection_observability",
+    "research_selection_observability", "active_research_evidence_projection",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
