@@ -13,7 +13,7 @@ REMOVED_MODULES = {
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
-    "research_read_candidate_factory", "gap_planner",
+    "research_read_candidate_factory", "gap_planner", "timing_ledger",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
@@ -29,6 +29,8 @@ REMOVED_SYMBOLS = {
     "focus_claim_surface", "plan_gap_queries", "DEFAULT_QUERIES_PER_GAP",
     "MIN_QUERIES_PER_GAP", "MAX_QUERIES_PER_GAP",
     "SelectionTraceCollector", "SelectionTraceEntry", "SELECTION_TRACE_VERSION",
+    "TimingLedger", "RuntimePhaseTiming", "TimedGateway",
+    "_record_checkpoint_timing", "_checkpoint_now_ms",
     "record_selection_authority", "select_candidates_with_model",
     "selection_authority_mode", "parse_selection_response",
     "SELECTION_AUTHORITY_ENV", "SELECTION_AUTHORITY_SYSTEM_PROMPT",
