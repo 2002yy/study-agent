@@ -37,6 +37,7 @@ REMOVED_SYMBOLS = {
     "TimingLedger", "RuntimePhaseTiming", "TimedGateway",
     "_record_checkpoint_timing", "_checkpoint_now_ms",
     "CoordinatorResult", "SKIP_DUPLICATE_EVENT",
+    "BackendHealthPolicy", "counts_towards_health", "health_key",
     "ResearchModelGateway", "ResearchModelAttemptStart", "ResearchModelCallAudit",
     "ResearchModelResult", "with_json_object_contract", "merge_research_extra_body",
     "MAX_RESEARCH_MODEL_ATTEMPTS", "RESEARCH_MODEL_AUDIT_SCHEMA_VERSION",

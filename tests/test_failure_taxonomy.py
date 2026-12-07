@@ -22,16 +22,13 @@ from src.web.research.failure_taxonomy import (
     SKIP_REASONS,
     SUCCESS_STATE,
     UNKNOWN_STATE,
-    BackendHealthPolicy,
     RetrievalOutcome,
     assert_no_authority_fields,
     assert_no_url_truth_from_skip,
     assert_retrieval_outcome,
     classify,
-    counts_towards_health,
     from_invocation_state,
     from_read_adequacy,
-    health_key,
     is_success,
     state_for_status,
     state_for_text,
@@ -321,37 +318,6 @@ def test_an_attempted_outcome_carries_no_skip_reason() -> None:
         )
 
 
-def test_content_judgements_never_count_towards_backend_health() -> None:
-    """A 404 says the page is gone, not that the backend is sick."""
-
-    for state in CONTENT_JUDGEMENT_STATES:
-        assert counts_towards_health(state) is False
-    for state in ("connect_failure", "dns_failure", "tls_failure", "timeout", "reset"):
-        assert counts_towards_health(state) is True
-
-
-def test_a_policy_skip_never_counts_towards_backend_health() -> None:
-    """Health counting follows ``attempted``, not the state name.
-
-    ``backend_failure`` is both a genuine backend-sick state and the state a
-    circuit-open skip carries. Only the attempted one may feed a breaker, or one
-    breaker would feed the next.
-    """
-
-    assert counts_towards_health("backend_failure") is True
-    assert counts_towards_health("backend_failure", attempted=False) is False
-    assert counts_towards_health("budget_exhausted", attempted=False) is False
-    for state in RETRIEVAL_STATES:
-        assert counts_towards_health(state, attempted=False) is False
-
-
-def test_health_key_separates_backends_for_the_same_host() -> None:
-    assert health_key("native_http", "Example.COM") == "native_http::example.com"
-    assert health_key("native_http", "example.com") != health_key(
-        "browser", "example.com"
-    )
-
-
 # ------------------------------------------------------------------ no authority
 
 
@@ -379,41 +345,8 @@ def test_outcome_dict_has_no_authority_keys() -> None:
     }
 
 
-# ------------------------------------------------------- backend health policy model
-
-
-def test_health_policy_thresholds_are_parameterised() -> None:
-    policy = BackendHealthPolicy()
-    payload = policy.to_dict()
-    assert payload["scope"] == "per_run"
-    assert payload["key"] == "backend+host"
-    assert all(
-        key in payload
-        for key in (
-            "failure_threshold",
-            "open_seconds",
-            "half_open_probes",
-            "cooldown_seconds",
-        )
-    )
-    assert set(BREAKER_STATES) == {"closed", "open", "half_open", "cooldown"}
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"failure_threshold": 0},
-        {"open_seconds": 0},
-        {"half_open_probes": 0},
-        {"cooldown_seconds": -1},
-    ],
-)
-def test_health_policy_rejects_degenerate_thresholds(kwargs: dict) -> None:
-    with pytest.raises(RetrievalContractError):
-        BackendHealthPolicy(**kwargs)
-
-
 def test_skip_reasons_are_a_closed_set() -> None:
+    assert set(BREAKER_STATES) == {"closed", "open", "half_open", "cooldown"}
     assert SKIP_REASONS == {
         SKIP_REASON_CIRCUIT_OPEN,
         SKIP_REASON_INSUFFICIENT_WINDOW,
