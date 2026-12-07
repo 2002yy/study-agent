@@ -14,6 +14,8 @@ from src.web.research.motion_events import (
 )
 from src.web.research.read_evidence import (
     build_read_event,
+    read_attempts,
+    read_evidence_from_records,
     read_id_for,
     round_read_summary,
 )
@@ -268,3 +270,17 @@ def test_a_binding_against_the_read_it_names_is_accepted():
     decision = evaluate(_replacement(binding), _reply(), read_evidence=(read,))
 
     assert decision.accepted is True, decision.refusal
+
+
+def test_read_projections_share_assessment_and_link_url_precedence():
+    record = _record("https://example.com/item")
+    record["item"] = {"link": "https://example.com/link"}
+    for assessment, expected in (
+        ({"url": "https://example.com/assessment"}, "https://example.com/assessment"),
+        ({}, "https://example.com/link"),
+    ):
+        record["assessment"] = assessment
+        assert read_attempts([record], expected) == 1
+        assert read_evidence_from_records([record])[0].url == expected
+        event = _event(record, [record])
+        assert event is not None and event.detail["url"] == expected
