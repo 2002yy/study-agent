@@ -142,10 +142,7 @@ def resume_kwargs(
         for parameter in parameters.values()
     ):
         return {"resume_trace": value}
-    if "resume_requested" in parameters or any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
-    ):
+    if "resume_requested" in parameters:
         return {"resume_requested": True}
     return {}
 

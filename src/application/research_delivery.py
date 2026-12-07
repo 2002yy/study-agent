@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 PARTIAL_HEADING = "【部分结论尚未核实】"
 DRAFT_HEADING = "【未完整核实的研究草稿】"
@@ -87,7 +87,7 @@ def withhold_blocks(text: str, needles: Iterable[str]) -> tuple[str, int]:
     """
 
     normalized = [
-        _normalize_for_match(item) for item in needles if _normalize_for_match(item)
+        value for item in needles if (value := _normalize_for_match(item))
     ]
     if not normalized:
         return str(text or "").strip(), 0
@@ -103,21 +103,27 @@ def withhold_blocks(text: str, needles: Iterable[str]) -> tuple[str, int]:
     return "\n\n".join(part for part in kept if part.strip()).strip(), removed
 
 
-def _source_lines(
+def _unique_sources(
     sources: Sequence[Mapping[str, str]], *, already_in: str = ""
-) -> str:
-    lines: list[str] = []
+) -> Iterator[dict[str, str]]:
     seen: set[str] = set()
     for source in sources:
         url = str(source.get("url") or "").strip()
-        title = str(source.get("title") or "").strip() or url
         if not url or url in seen or (already_in and url in already_in):
             continue
         seen.add(url)
-        lines.append(f"- [{title}]({url})")
-        if len(lines) >= 8:
+        yield {"title": str(source.get("title") or ""), "url": url}
+        if len(seen) >= 8:
             break
-    return "\n".join(lines)
+
+
+def _source_lines(
+    sources: Sequence[Mapping[str, str]], *, already_in: str = ""
+) -> str:
+    return "\n".join(
+        f"- [{source['title'].strip() or source['url']}]({source['url']})"
+        for source in _unique_sources(sources, already_in=already_in)
+    )
 
 
 def compose_degraded_delivery(
@@ -134,18 +140,7 @@ def compose_degraded_delivery(
     reason_class, reason_sentence = reason_copy(reason_code)
     body = _strip_known_heading(candidate)
     source_block = _source_lines(sources, already_in=body)
-    delivered: list[dict[str, str]] = []
-    seen_sources: set[str] = set()
-    for item in sources:
-        url = str(item.get("url") or "").strip()
-        if not url or url in seen_sources:
-            continue
-        seen_sources.add(url)
-        delivered.append(
-            {"title": str(item.get("title") or ""), "url": url}
-        )
-        if len(delivered) >= 8:
-            break
+    delivered = list(_unique_sources(sources))
 
     if body.strip():
         label = heading or (PARTIAL_HEADING if verified_subset else DRAFT_HEADING)
