@@ -14,6 +14,8 @@ REMOVED_MODULES = {
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
     "research_read_candidate_factory", "gap_planner", "timing_ledger",
+    "claim_evidence_assessment", "claim_conflict_assessment",
+    "coverage_stop_assessment",
 }
 REMOVED_SYMBOLS = {
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
@@ -31,6 +33,10 @@ REMOVED_SYMBOLS = {
     "SelectionTraceCollector", "SelectionTraceEntry", "SELECTION_TRACE_VERSION",
     "TimingLedger", "RuntimePhaseTiming", "TimedGateway",
     "_record_checkpoint_timing", "_checkpoint_now_ms",
+    "ClaimEvidenceAssessment", "assess_claim_evidence", "SemanticAdequacy",
+    "ConflictAssessment", "assess_claim_conflict", "EvidenceStanding",
+    "ClaimCoverageGap", "CoverageStopAssessment", "assess_coverage_stop",
+    "CoverageStopStatus",
     "ResearchModelGateway", "ResearchModelAttemptStart", "ResearchModelCallAudit",
     "ResearchModelResult", "with_json_object_contract", "merge_research_extra_body",
     "MAX_RESEARCH_MODEL_ATTEMPTS", "RESEARCH_MODEL_AUDIT_SCHEMA_VERSION",

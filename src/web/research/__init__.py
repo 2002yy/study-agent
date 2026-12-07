@@ -55,26 +55,6 @@ from src.web.research.evidence_units import (
     parse_required_units,
     unit_satisfies_modality,
 )
-from src.web.research.claim_evidence_assessment import (
-    ClaimEvidenceAssessment,
-    SemanticAdequacy,
-    assess_claim_evidence,
-)
-from src.web.research.claim_conflict_assessment import (
-    ConflictAssessment,
-    ConflictStatus,
-    EvidenceStanding,
-    PreferredSide,
-    assess_claim_conflict,
-    authority_rank,
-)
-from src.web.research.coverage_stop_assessment import (
-    ClaimCoverageGap,
-    CoverageStopAssessment,
-    CoverageStopStatus,
-    Recommendation,
-    assess_coverage_stop,
-)
 from src.web.research.multimodal_reader import (
     ESCALATION_LADDER,
     TRIGGERS,
@@ -170,20 +150,6 @@ __all__ = [
     "parse_evidence_units",
     "parse_required_units",
     "unit_satisfies_modality",
-    "ClaimEvidenceAssessment",
-    "SemanticAdequacy",
-    "assess_claim_evidence",
-    "ConflictAssessment",
-    "ConflictStatus",
-    "EvidenceStanding",
-    "PreferredSide",
-    "assess_claim_conflict",
-    "authority_rank",
-    "ClaimCoverageGap",
-    "CoverageStopAssessment",
-    "CoverageStopStatus",
-    "Recommendation",
-    "assess_coverage_stop",
     "ESCALATION_LADDER",
     "TRIGGERS",
     "EscalationPlan",
