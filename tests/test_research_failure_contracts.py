@@ -18,9 +18,8 @@ from src.web.research.failure_contracts import (
     require_research_failure_code,
 )
 
-# Current active-runtime emitters (frozen 5A: registered verbatim, never
-# renamed).  ResearchStopGate produces the first five; the executor produces
-# the remaining three through its unavailable terminal path.
+# Historical active-runtime reasons remain valid durable values even after
+# the executor retires. Preserve their spelling and catalog membership.
 ACTIVE_RUNTIME_STOP_REASONS = {
     "evidence_gate_pass",
     "evidence_budget_exhausted",

@@ -16,7 +16,6 @@ import re
 import pytest
 
 from src.api.models.news import WebLookupRunResponse
-from src.application.research_stop_gate import ResearchStopGate, ResearchStopSignal
 from src.domain.runtime_entities import WebLookupRun
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
@@ -32,7 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Current stop writers remain subject to the closed catalog audit.
 STOP_AST_WRITER_PATHS = (
-    "src/application/research_stop_gate.py",
     "src/application/web_lookup_service.py",
     "src/tools/persistent_web_agent.py",
 )
@@ -164,14 +162,7 @@ def _ast_stop_writer_literals(path: str) -> set[str]:
                     "_record_trace",
                     "record_tool_trace",
                 }
-                is_stop_gate_reason = keyword.arg == "reason" and func in {
-                    "ResearchStopDecision",
-                    "_terminal_unavailable",
-                }
-                is_unavailable_signal = (
-                    keyword.arg == "unavailable_reason" and func == "ResearchStopSignal"
-                )
-                if is_repository_stop or is_stop_gate_reason or is_unavailable_signal:
+                if is_repository_stop:
                     result |= _expr_literals(keyword.value, names, function_returns)
     return result
 
@@ -215,21 +206,6 @@ def test_writer_side_stop_guard_is_closed_but_reader_contract_is_not() -> None:
 
     future = "future_provider_specific_stop"
     assert _api_response(future).stop_reason == future
-
-
-def test_stop_gate_rejects_an_unregistered_new_writer_reason() -> None:
-    with pytest.raises(ValueError, match="unknown research stop reason"):
-        ResearchStopGate.evaluate(
-            ResearchStopSignal(
-                gate_pass=False,
-                hard_budget_exhausted=False,
-                has_actionable_gaps=True,
-                all_actionable_saturated=False,
-                wave_limit_reached=False,
-                has_evidence=False,
-                unavailable_reason="provider_timeout",
-            )
-        )
 
 
 def test_repository_rejects_unregistered_new_writer_reason(tmp_path: Path) -> None:
@@ -291,10 +267,20 @@ def test_retired_failure_catalog_is_readable_without_a_production_writer() -> No
 def test_stop_writers_and_catalog_are_closed_in_both_directions() -> None:
     writers = _actual_stop_writer_literals()
     assert sorted(writers - RESEARCH_STOP_REASONS) == []
-    # Every writable reason has a live writer, and a retired engine's reason is
-    # readable but unwritable.
+    # Every non-historical catalog reason has a live writer. Historical
+    # values remain readable, but current execution must not emit them.
     assert sorted((RESEARCH_STOP_REASONS - writers) - LEGACY_RESEARCH_STOP_REASONS) == []
     assert sorted(writers & LEGACY_RESEARCH_STOP_REASONS) == []
+
+
+def test_retired_evidence_stop_reasons_remain_historical_not_current_writers() -> None:
+    retired = {
+        "evidence_gate_pass", "evidence_budget_exhausted", "evidence_gap_open",
+        "evidence_saturated", "wave_limit_exhausted",
+    }
+    assert retired <= LEGACY_RESEARCH_STOP_REASONS
+    assert retired <= RESEARCH_STOP_REASONS
+    assert not retired & _actual_stop_writer_literals()
 
 
 def test_api_preserves_every_canonical_stop_reason_verbatim() -> None:

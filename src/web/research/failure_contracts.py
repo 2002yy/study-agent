@@ -52,11 +52,9 @@ RESEARCH_FAILURE_CODES: Final[frozenset[str]] = frozenset(
     }
 )
 
-# Stop reasons registered verbatim from current production emitters (frozen
-# 5A: Batch A never renames an existing value).  The active runtime reasons
-# are produced by ResearchStopGate and the executor unavailable paths; the
-# legacy service/repository/migration literals are kept so the catalog covers
-# every durable stop_reason the product can already write today.
+# Persisted stop reasons are a compatibility contract: keep historical
+# executor and migration values even after their writers are retired.
+# New writes still pass through the repository's validation boundary.
 ResearchStopReason = Literal[
     "evidence_gate_pass",
     "evidence_budget_exhausted",
@@ -110,11 +108,16 @@ RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
 )
 
 # Values that only the retired executors (the RQCE/G18 Deep pipeline and the
-# active-research runtime) wrote. A durable old run keeps what it was stored
-# with, so readers still accept these, but no writer may emit them again.
+# active-research runtime) wrote. Keep their persisted vocabulary and the
+# v1 validation API stable; no live execution path should emit them again.
 LEGACY_RESEARCH_STOP_REASONS: Final[frozenset[str]] = frozenset(
     {
         "deadline",
+        "evidence_gate_pass",
+        "evidence_budget_exhausted",
+        "evidence_gap_open",
+        "evidence_saturated",
+        "wave_limit_exhausted",
         "active_runtime_unavailable",
         "claim_plan_unavailable",
         "claim_planning_blocked_by_policy",
