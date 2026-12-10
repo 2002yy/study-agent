@@ -426,7 +426,7 @@ def test_outcome_accepts_a_well_formed_policy_skip() -> None:
 
 
 def test_policy_projection_rejects_authority() -> None:
-    payload = RetrievalOutcome(state="reset", backend="native_http").to_policy_dict()
+    payload = RetrievalOutcome(state="reset", attempted=True, backend="native_http").to_policy_dict()
     assert_no_authority_fields(payload)
     with pytest.raises(RetrievalContractError):
         assert_no_authority_fields({**payload, "confidence": 0.9})
