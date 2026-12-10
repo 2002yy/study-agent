@@ -22,11 +22,15 @@ from src.web.research.read_adequacy import (
 from src.web.research.read_escalation import (
     BROWSER_TIER_ENV,
     ESCALATION_ENV,
+    HTTP_MIN_HARD_SECONDS_ENV,
+    HTTP_RUN_ENVELOPE_ENV,
     TIER_BROWSER,
     TIER_HTTP,
     browser_tier_allowed,
     charge_run_envelope,
     escalation_mode,
+    http_min_hard_seconds,
+    http_run_envelope_seconds,
     reset_run_envelope,
     run_envelope_remaining_ms,
     run_envelope_spent_ms,
@@ -43,6 +47,29 @@ def _fresh_envelope():
     reset_run_envelope(TIER_HTTP)
     yield
     reset_run_envelope(TIER_HTTP)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 3.0), ("", 3.0), ("bad", 3.0), ("2.5", 2.5),
+     ("-1", 0.0), ("121", 120.0), ("inf", 120.0), ("nan", 0.0)],
+)
+def test_budget_config_parsing_is_shared_but_settings_are_independent(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float,
+) -> None:
+    for env, getter, other_env, other_getter in (
+        (HTTP_MIN_HARD_SECONDS_ENV, http_min_hard_seconds,
+         HTTP_RUN_ENVELOPE_ENV, http_run_envelope_seconds),
+        (HTTP_RUN_ENVELOPE_ENV, http_run_envelope_seconds,
+         HTTP_MIN_HARD_SECONDS_ENV, http_min_hard_seconds),
+    ):
+        monkeypatch.setenv(other_env, "7")
+        if raw is None:
+            monkeypatch.delenv(env, raising=False)
+        else:
+            monkeypatch.setenv(env, raw)
+        assert getter() == expected
+        assert other_getter() == 7.0
 
 
 def test_envelope_reset_preserves_the_other_tier() -> None:
