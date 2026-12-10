@@ -35,11 +35,7 @@ from src.web.research.failure_taxonomy import (
 )
 from src.web.research.retrieval_backends import (
     FORBIDDEN_AUTHORITY_FIELDS,
-    RAW_READ_ARTIFACT_FIELDS,
-    RawReadArtifact,
     RetrievalContractError,
-    validate_backend_payload,
-    validate_read_artifact,
 )
 
 
@@ -392,97 +388,45 @@ def test_a_2xx_does_not_outrank_a_content_shape() -> None:
         )
 
 
-# --------------------------------------------------- artifact compatibility (§71B)
-
-
-def test_raw_read_artifact_defaults_are_backwards_compatible() -> None:
-    artifact = RawReadArtifact(url="https://example.test/a", content="hello")
-    assert artifact.retrieval_state == ""
-    assert artifact.retrieval_policy == {}
-    # Unclassified is never success.
-    assert is_success(artifact.retrieval_state) is False
-    # An ordinary artifact counts as attempted.
-    assert artifact.attempted is True
-    validate_read_artifact(artifact)
-
-
-def test_artifact_declares_the_new_optional_fields() -> None:
-    assert "retrieval_state" in RAW_READ_ARTIFACT_FIELDS
-    assert "retrieval_policy" in RAW_READ_ARTIFACT_FIELDS
-    validate_backend_payload(
-        {"url": "https://example.test/a", "retrieval_state": "reset"},
-        allowed_fields=RAW_READ_ARTIFACT_FIELDS,
-    )
-
-
-def test_artifact_rejects_an_unknown_canonical_state() -> None:
+def test_outcome_rejects_an_unknown_canonical_state() -> None:
     with pytest.raises(RetrievalContractError):
-        validate_read_artifact(
-            RawReadArtifact(url="https://example.test/a", retrieval_state="kinda_failed")
-        )
+        assert_retrieval_outcome(RetrievalOutcome(state="kinda_failed", attempted=True))
 
 
 @pytest.mark.parametrize("state", sorted(CONTENT_JUDGEMENT_STATES))
-def test_artifact_rejects_a_skip_that_judges_the_url(state: str) -> None:
+def test_outcome_validation_rejects_a_skip_that_judges_the_url(state: str) -> None:
     with pytest.raises(RetrievalContractError):
-        validate_read_artifact(
-            RawReadArtifact(
-                url="https://example.test/a",
-                retrieval_state=state,
-                retrieval_policy={
-                    "attempted": False,
-                    "skip_reason": SKIP_REASON_CIRCUIT_OPEN,
-                    "breaker_state": "open",
-                    "backend": "native_http",
-                },
+        assert_retrieval_outcome(
+            RetrievalOutcome(
+                state=state,
+                attempted=False,
+                skip_reason=SKIP_REASON_CIRCUIT_OPEN,
+                breaker_state="open",
+                backend="native_http",
             )
         )
 
 
-def test_artifact_accepts_a_well_formed_policy_skip() -> None:
-    artifact = RawReadArtifact(
-        url="https://example.test/a",
+def test_outcome_accepts_a_well_formed_policy_skip() -> None:
+    outcome = RetrievalOutcome(
+        state=UNKNOWN_STATE,
+        attempted=False,
+        skip_reason=SKIP_REASON_CIRCUIT_OPEN,
+        breaker_state="open",
         backend="native_http",
-        retrieval_state=UNKNOWN_STATE,
-        retrieval_policy={
-            "attempted": False,
-            "skip_reason": SKIP_REASON_CIRCUIT_OPEN,
-            "breaker_state": "open",
-            "backend": "native_http",
-        },
     )
-    validate_read_artifact(artifact)
-    assert artifact.attempted is False
-    assert artifact.usable is False
+    assert_retrieval_outcome(outcome)
+    assert outcome.is_policy_skip is True
+    assert outcome.to_policy_dict() == {
+        "attempted": False,
+        "skip_reason": SKIP_REASON_CIRCUIT_OPEN,
+        "breaker_state": "open",
+        "backend": "native_http",
+    }
 
 
-def test_artifact_rejects_authority_in_the_policy_half() -> None:
+def test_policy_projection_rejects_authority() -> None:
+    payload = RetrievalOutcome(state="reset", attempted=True, backend="native_http").to_policy_dict()
+    assert_no_authority_fields(payload)
     with pytest.raises(RetrievalContractError):
-        validate_read_artifact(
-            RawReadArtifact(
-                url="https://example.test/a",
-                retrieval_state="reset",
-                retrieval_policy={
-                    "attempted": True,
-                    "skip_reason": "",
-                    "breaker_state": "",
-                    "backend": "native_http",
-                    "confidence": 0.9,
-                },
-            )
-        )
-
-
-def test_backend_payload_still_rejects_undeclared_fields() -> None:
-    """The §71B rule is unchanged by A0."""
-
-    with pytest.raises(RetrievalContractError):
-        validate_backend_payload(
-            {"url": "https://example.test/a", "brand_new_thing": 1},
-            allowed_fields=RAW_READ_ARTIFACT_FIELDS,
-        )
-    with pytest.raises(RetrievalContractError):
-        validate_backend_payload(
-            {"url": "https://example.test/a", "evidence": "trust me"},
-            allowed_fields=RAW_READ_ARTIFACT_FIELDS,
-        )
+        assert_no_authority_fields({**payload, "confidence": 0.9})

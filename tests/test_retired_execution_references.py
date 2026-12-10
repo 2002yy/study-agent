@@ -38,6 +38,9 @@ REMOVED_MODULES = {
     "answer_coordinator",
 }
 REMOVED_SYMBOLS = {
+    "RawReadArtifact", "RAW_READ_ARTIFACT_FIELDS",
+    "validate_read_artifact", "validate_backend_payload",
+    "test_retrieval_backends",
     "WigoloHttpExecutionPlan", "wigolo_http_execution_plan",
     "reset_run_envelope", "charge_run_envelope",
     "run_envelope_remaining_ms", "run_envelope_spent_ms",
