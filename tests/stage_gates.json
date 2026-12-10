@@ -233,8 +233,8 @@
     "a2d_chain": [
       "tests/test_read_deadline.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_read_escalation_budget.py",
-      "tests/test_wigolo_reader_policy.py",
+      "tests/test_read_budget.py",
+      "tests/test_read_adequacy.py",
       "tests/test_autonomous_research.py"
     ],
     "a3_browser": [
@@ -869,8 +869,8 @@
       "tests/test_historical_research_context.py",
       "tests/test_research_recovery.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_read_escalation_budget.py",
-      "tests/test_wigolo_reader_policy.py",
+      "tests/test_read_budget.py",
+      "tests/test_read_adequacy.py",
       "tests/test_browse_read.py",
       "tests/test_research_gateway_trace.py",
       "tests/test_reader_backends.py"

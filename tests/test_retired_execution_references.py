@@ -38,6 +38,14 @@ REMOVED_MODULES = {
     "answer_coordinator",
 }
 REMOVED_SYMBOLS = {
+    "WigoloHttpExecutionPlan", "wigolo_http_execution_plan",
+    "reset_run_envelope", "charge_run_envelope",
+    "run_envelope_remaining_ms", "run_envelope_spent_ms",
+    "RESEARCH_WIGOLO_ESCALATION", "WIGOLO_BROWSER_ESCALATION",
+    "RESEARCH_WIGOLO_HTTP_MIN_HARD_SECONDS_LEFT",
+    "RESEARCH_WIGOLO_HTTP_RUN_ENVELOPE_SECONDS",
+    "ChainAttemptRequest", "ChainStepResult",
+    "test_read_escalation_budget", "test_wigolo_reader_policy",
     "CRAWL4AI_SPECIALIST_ENABLED",
     "ConflictClaim",
     "Crawl4AIBridge",
@@ -102,7 +110,10 @@ REMOVED_SYMBOLS.update({
 })
 # These module names can also occur as historical payload keys. Check imports,
 # not raw tokens, for their names.
-RETIRED_RESEARCH_IMPORTS = {"computation_step", "atomic_routing", "incremental_budget"}
+RETIRED_RESEARCH_IMPORTS = {
+    "computation_step", "atomic_routing", "incremental_budget",
+    "read_escalation", "chain_executor",
+}
 REMOVED_SYMBOLS.update({
     "ComputeRequestError", "parse_compute_request", "build_isolated_program",
     "RESEARCH_ATOMIC_ROUTING", "ATOMIC_ROUTING_ENV", "atomic_routing_enabled",
