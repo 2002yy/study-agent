@@ -1,7 +1,7 @@
 """Single-attempt request/result contracts for standalone reader adapters.
 
 The old multi-backend orchestration and routing policy are retired.
-The browser and HTTP executors still exchange the original immutable types.
+The standalone browser executor still exchanges the original immutable types.
 """
 
 from __future__ import annotations

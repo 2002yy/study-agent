@@ -125,7 +125,6 @@ def validate_read_artifact(artifact: RawReadArtifact) -> None:
         RETRIEVAL_STATES,
         RetrievalOutcome,
         assert_no_authority_fields,
-        assert_no_url_truth_from_skip,
         assert_retrieval_outcome,
     )
 
@@ -142,12 +141,6 @@ def validate_read_artifact(artifact: RawReadArtifact) -> None:
                 skip_reason=str(policy.get("skip_reason") or ""),
                 breaker_state=str(policy.get("breaker_state") or ""),
                 backend=str(policy.get("backend") or artifact.backend),
-            )
-        )
-        assert_no_url_truth_from_skip(
-            RetrievalOutcome(
-                state=state or "backend_failure",
-                attempted=bool(policy.get("attempted")),
             )
         )
 
