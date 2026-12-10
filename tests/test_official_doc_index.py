@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from src.web.research.official_doc_index import (
     discover_official_index,
     has_facet_document,
@@ -152,3 +154,24 @@ def test_index_html_fetched_once_and_reused_across_two_uncovered_questions():
     assert any(call.get("name") == "web_search" and call.get("result", {}).get("status") == "unavailable"
                and "searxng_connection_refused" in str(call.get("result", {}).get("reason")) for call in calls)
     assert recovery_summary(calls)["provider_failures"] >= 1
+
+
+@pytest.mark.parametrize("failure", ["cancelled", "deadline"])
+def test_index_fallback_preserves_run_abort_without_cache_or_trace(failure):
+    from src.web.research_recovery import (
+        RecoveryCancelled, RecoveryDeadline, _recover_official_index_candidates,
+    )
+
+    error = RecoveryCancelled if failure == "cancelled" else RecoveryDeadline
+    calls, cache = [], {}
+
+    def abort(_fn):
+        raise error("stop")
+
+    with pytest.raises(error):
+        _recover_official_index_candidates(
+            [], search_query="SQLite online backup API",
+            calls=calls, official_index_cache=cache, invoke=abort,
+        )
+    assert calls == []
+    assert cache == {}
