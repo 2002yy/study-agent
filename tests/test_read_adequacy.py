@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from src.web.research.read_adequacy import (
     SHORT_CHAR_THRESHOLD,
     classify_reader_result,
+    classify_read_outcome,
     is_adequate,
 )
 
@@ -32,3 +35,22 @@ def test_adequacy_classification() -> None:
     assert blocked.shape == "anti_bot_or_error" and blocked.adequate is False
     assert classify_reader_result(_reader_failed()).shape == "read_failed"
     assert is_adequate(None) is False
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (None, "failed"),
+        ({"ok": False, "content": "partial text"}, "failed"),
+        ({"ok": True, "content": "  "}, "empty"),
+        ({"ok": True, "content": "short but valid"}, "usable"),
+        ({"ok": True, "content": "Please enable JavaScript to continue"}, "unusable"),
+        ({"ok": True, "content": "Checking your browser before access"}, "unusable"),
+        ({"ok": True, "content": "valid text", "answer_eligible": False}, "unusable"),
+        ({"ok": True, "content": "valid text", "read_usable": False}, "unusable"),
+        ({"ok": True, "readme": "short repository description"}, "usable"),
+        ({"ok": True, "kind": "video_transcript", "content": "discussion of CAPTCHA"}, "usable"),
+    ],
+)
+def test_read_outcome_evidence_boundary(payload, expected) -> None:
+    assert classify_read_outcome(payload) == expected

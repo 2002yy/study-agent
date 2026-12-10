@@ -209,7 +209,7 @@
       "tests/test_answer_claim_partial_commit.py"
     ],
     "a0_taxonomy": [
-      "tests/test_failure_taxonomy.py"
+      "tests/test_read_adequacy.py"
     ],
     "a1_breaker": [
       "tests/test_read_deadline.py",
@@ -861,7 +861,6 @@
       "tests/test_multimodal_qualification.py"
     ],
     "p2-a-retrieval-stack": [
-      "tests/test_failure_taxonomy.py",
       "tests/test_read_deadline.py",
       "tests/test_autonomous_research.py",
       "tests/test_persistent_web_agent.py",
