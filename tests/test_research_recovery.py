@@ -739,3 +739,106 @@ def test_bounded_call_cleans_up_and_preserves_worker_result(monkeypatch, worker_
         "submit", ("result", 0.05), "cancel",
         ("shutdown", {"wait": False, "cancel_futures": True}),
     ]
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_recovery_search_explicit_site_never_falls_back(available):
+    from src.web.research_recovery import _Phase, _dispatch_recovery_search
+
+    calls = []
+
+    class Gateway:
+        def search_exact(self, *args, **kwargs):
+            pytest.fail("explicit site must not widen to broad search")
+
+    gateway = Gateway()
+    expected = {"status": "ok", "results": [{"url": "https://example.org"}]}
+    if available:
+        def search_site(query, *, site_key, max_results):
+            calls.append((query, site_key, max_results))
+            return expected
+        gateway.search_site = search_site
+
+    result = _dispatch_recovery_search(
+        _Phase("semantic_query", "topic", 1, site_key="miyoushe"),
+        gateway=gateway, invoke=lambda fn, **kwargs: fn(),
+    )
+    if available:
+        assert result is expected
+        assert calls == [("topic", "miyoushe", 5)]
+    else:
+        assert result == {"status": "unavailable", "reason": "site_search_unavailable", "results": []}
+        assert calls == []
+
+
+@pytest.mark.parametrize("community_status", ["ok", "login_required", "timeout"])
+def test_recovery_community_search_keeps_fallback_provenance(community_status):
+    from src.web.research_recovery import _Phase, _dispatch_recovery_search
+
+    calls, caps = [], []
+    community_rows = [{"url": "https://community.example.org/topic"}]
+    broad_rows = [{"url": "https://example.org/result"}]
+
+    class Gateway:
+        def search_community_site(self, query, *, host, max_results):
+            calls.append(("community", query, host, max_results))
+            if community_status == "timeout":
+                raise TimeoutError("timed out")
+            return {
+                "status": "ok" if community_status == "ok" else "unavailable",
+                "reason": community_status,
+                "results": community_rows if community_status == "ok" else [],
+                "providers_attempted": ["community_browser"],
+                "provider_outcomes": [{"provider": "community_browser", "status": community_status}],
+            }
+
+        def search_exact(self, query, *, max_results):
+            calls.append(("broad", query, max_results))
+            return {"status": "ok", "results": broad_rows,
+                    "providers_attempted": ["broad"],
+                    "provider_outcomes": [{"provider": "broad", "status": "ok"}]}
+
+    def invoke(fn, *, cap_seconds=None):
+        caps.append(cap_seconds)
+        return fn()
+
+    result = _dispatch_recovery_search(
+        _Phase("semantic_query", "topic", 1, gap_reason="missing_community_source",
+               gap_host="community.example.org"),
+        gateway=Gateway(), invoke=invoke,
+    )
+    assert calls[0] == ("community", "topic", "community.example.org", 5)
+    if community_status == "ok":
+        assert calls == [calls[0]]
+        assert caps == [12.0]
+        assert result["results"] == community_rows
+    else:
+        assert calls[1:] == [("broad", "topic", 5)]
+        assert caps == [12.0, None]
+        assert result["results"] == broad_rows
+        assert result["community_browser"]["reason"] == community_status
+        assert result["providers_attempted"] == ["community_browser", "broad"]
+        assert [row["provider"] for row in result["provider_outcomes"]] == [
+            "community_browser", "broad",
+        ]
+
+
+@pytest.mark.parametrize("exception_name", ["RecoveryCancelled", "RecoveryDeadline"])
+def test_recovery_community_search_does_not_fallback_after_run_stops(exception_name):
+    import src.web.research_recovery as recovery
+
+    error = getattr(recovery, exception_name)
+
+    class Gateway:
+        def search_community_site(self, *args, **kwargs):
+            raise error("stop")
+
+        def search_exact(self, *args, **kwargs):
+            pytest.fail("cancelled or expired run must not fallback")
+
+    with pytest.raises(error):
+        recovery._dispatch_recovery_search(
+            recovery._Phase("semantic_query", "topic", 1,
+                            gap_reason="missing_community_source", gap_host="example.org"),
+            gateway=Gateway(), invoke=lambda fn, **kwargs: fn(),
+        )

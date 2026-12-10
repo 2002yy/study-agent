@@ -581,6 +581,74 @@ class _BoundedRecoveryCalls:
             pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _dispatch_recovery_search(
+    step: _Phase,
+    *,
+    gateway: Any,
+    invoke: Callable[..., Any],
+) -> dict[str, Any]:
+    """One search slot: use a real community page, then a fast fallback.
+
+    The browser search does not create evidence; the caller still runs the
+    regular candidate assessment and ``web_read``. The old gateway protocol
+    stays valid for fixtures and deployments without a community adapter.
+    """
+
+    if step.site_key:
+        search_site = getattr(gateway, "search_site", None)
+        if not callable(search_site):
+            return {"status": "unavailable", "reason": "site_search_unavailable", "results": []}
+        return invoke(lambda: search_site(step.query, site_key=step.site_key, max_results=5))
+    browser = getattr(gateway, "search_community_site", None)
+    if (
+        step.gap_reason != "missing_community_source"
+        or not step.gap_host
+        or not callable(browser)
+    ):
+        return invoke(lambda: gateway.search_exact(step.query, max_results=5))
+    try:
+        community = invoke(
+            lambda: browser(step.query, host=step.gap_host, max_results=5),
+            cap_seconds=12.0,
+        )
+        if not isinstance(community, dict):
+            raise ValueError("invalid_community_search_result")
+    except (RecoveryCancelled, RecoveryDeadline):
+        raise
+    except Exception as exc:
+        failure = "timeout" if isinstance(exc, TimeoutError) else "provider_error"
+        community = {
+            "status": "unavailable", "reason": failure,
+            "results": [], "providers_attempted": ["community_browser"],
+            "provider_outcomes": [{"provider": "community_browser", "status": "failed",
+                                   "reason": failure, "result_count": 0}],
+        }
+    if community.get("status") == "ok" and community.get("results"):
+        return community
+    # A login wall, zero results, or a provider error on the *one* selected
+    # community site must not suppress the old broad-discovery fallback.
+    fallback = invoke(lambda: gateway.search_exact(step.query, max_results=5))
+    if not isinstance(fallback, dict):
+        raise ValueError("invalid_search_result")
+    return {
+        **fallback,
+        "community_browser": {
+            "status": community.get("status"),
+            "reason": community.get("reason"),
+            "host": step.gap_host,
+        },
+        "site_outcomes": community.get("site_outcomes", []),
+        "providers_attempted": [
+            *community.get("providers_attempted", []),
+            *fallback.get("providers_attempted", []),
+        ],
+        "provider_outcomes": [
+            *community.get("provider_outcomes", []),
+            *fallback.get("provider_outcomes", []),
+        ],
+    }
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -628,68 +696,6 @@ def recover_public_research(
     )
     active = bounded_calls.active
     invoke = bounded_calls.invoke
-
-    def search_gap(step: _Phase) -> dict[str, Any]:
-        """One search slot: use a real community page, then a fast fallback.
-
-        The browser search does not create evidence; the caller still runs the
-        regular candidate assessment and ``web_read``. The old gateway protocol
-        stays valid for fixtures and deployments without a community adapter.
-        """
-
-        if step.site_key:
-            search_site = getattr(gateway, "search_site", None)
-            if not callable(search_site):
-                return {"status": "unavailable", "reason": "site_search_unavailable", "results": []}
-            return invoke(lambda: search_site(step.query, site_key=step.site_key, max_results=5))
-        browser = getattr(gateway, "search_community_site", None)
-        if (
-            step.gap_reason != "missing_community_source"
-            or not step.gap_host
-            or not callable(browser)
-        ):
-            return invoke(lambda: gateway.search_exact(step.query, max_results=5))
-        try:
-            community = invoke(
-                lambda: browser(step.query, host=step.gap_host, max_results=5),
-                cap_seconds=12.0,
-            )
-            if not isinstance(community, dict):
-                raise ValueError("invalid_community_search_result")
-        except (RecoveryCancelled, RecoveryDeadline):
-            raise
-        except Exception as exc:
-            failure = "timeout" if isinstance(exc, TimeoutError) else "provider_error"
-            community = {
-                "status": "unavailable", "reason": failure,
-                "results": [], "providers_attempted": ["community_browser"],
-                "provider_outcomes": [{"provider": "community_browser", "status": "failed",
-                                       "reason": failure, "result_count": 0}],
-            }
-        if community.get("status") == "ok" and community.get("results"):
-            return community
-        # A login wall, zero results, or a provider error on the *one* selected
-        # community site must not suppress the old broad-discovery fallback.
-        fallback = invoke(lambda: gateway.search_exact(step.query, max_results=5))
-        if not isinstance(fallback, dict):
-            raise ValueError("invalid_search_result")
-        return {
-            **fallback,
-            "community_browser": {
-                "status": community.get("status"),
-                "reason": community.get("reason"),
-                "host": step.gap_host,
-            },
-            "site_outcomes": community.get("site_outcomes", []),
-            "providers_attempted": [
-                *community.get("providers_attempted", []),
-                *fallback.get("providers_attempted", []),
-            ],
-            "provider_outcomes": [
-                *community.get("provider_outcomes", []),
-                *fallback.get("provider_outcomes", []),
-            ],
-        }
 
     plan = None if scoped else official_plan(query)
     if plan and getattr(gateway, "supports_official_metadata", False) is True:
@@ -895,7 +901,7 @@ def recover_public_research(
                         ],
                     }
                 else:
-                    result = search_gap(step)
+                    result = _dispatch_recovery_search(step, gateway=gateway, invoke=invoke)
                 if not isinstance(result, dict):
                     raise ValueError("invalid_search_result")
             except (RecoveryCancelled, RecoveryDeadline):
