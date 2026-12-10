@@ -432,33 +432,28 @@ def _recover_official_index_candidates(
     return candidates
 
 
-def recover_public_research(
-    gateway: Any,
-    query: str,
-    *,
-    should_cancel: Callable[[], bool] = lambda: False,
-    budget: RecoveryBudget | None = None,
-    monotonic: Callable[[], float] = time.monotonic,
-    started_at: float | None = None,
-    answer_deadline: float | None = None,
-    query_plan: list[dict[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    budget = budget or recovery_budget(query, query_plan)
-    multi_facet = planned_questions(query_plan) >= 2
-    started = monotonic() if started_at is None else started_at
-    deadline = min(started + budget.hard_seconds, answer_deadline or float("inf")) - budget.finalization_reserve
-    calls: list[dict[str, Any]] = []
-    dispositions: dict[str, dict[str, str]] = {}
+@dataclass(frozen=True)
+class _InitialSearchPlan:
+    user_urls: tuple[str, ...]
+    rewritten: str
+    domains: tuple[str, ...]
+    doc_domains: tuple[str, ...]
+    markers: list[re.Pattern[str]]
+    literal_topic: str
+    phases: list[_Phase]
+    scoped: bool
+    allowed_sites: tuple[str, ...]
+    query_plan: list[dict[str, str]] | None
 
-    def disposition(url: str, state: str, reason: str = "") -> None:
-        if url and dispositions.get(url, {}).get("state") != "dispatched":
-            dispositions[url] = {"candidate_id": url, "state": state, "reason": reason}
-    scheduler = CandidateScheduler()
-    body_digests: set[str] = set()
-    official_index_cache: dict[str, dict[str, object]] = {}
-    covered: set[int] = set()
-    searches = reads = used_chars = recovery_reads = authority_queries = rewrites = 0
-    provider_failures = 0
+
+def _build_initial_search_plan(
+    query: str,
+    query_plan: list[dict[str, str]] | None,
+    budget: RecoveryBudget,
+    *,
+    multi_facet: bool,
+) -> _InitialSearchPlan:
+    """Construct search advice and source bounds without performing any reads."""
     user_urls = _user_supplied_urls(query)
     search_topic = normalize_web_query(_strip_user_urls(query)).canonical_query
     rewritten, domains = _rewrite(search_topic)
@@ -530,6 +525,60 @@ def recover_public_research(
                       _Phase("semantic_query", row["query"], 1,
                              facet_id=str(row.get("rq_id") or ""))
                       for row in planned[1:] if row["query"] != official_query]
+    return _InitialSearchPlan(
+        user_urls=user_urls,
+        rewritten=rewritten,
+        domains=domains,
+        doc_domains=doc_domains,
+        markers=markers,
+        literal_topic=literal_topic,
+        phases=phases,
+        scoped=scoped,
+        allowed_sites=allowed_sites,
+        query_plan=query_plan,
+    )
+
+
+def recover_public_research(
+    gateway: Any,
+    query: str,
+    *,
+    should_cancel: Callable[[], bool] = lambda: False,
+    budget: RecoveryBudget | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    started_at: float | None = None,
+    answer_deadline: float | None = None,
+    query_plan: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    budget = budget or recovery_budget(query, query_plan)
+    multi_facet = planned_questions(query_plan) >= 2
+    started = monotonic() if started_at is None else started_at
+    deadline = min(started + budget.hard_seconds, answer_deadline or float("inf")) - budget.finalization_reserve
+    calls: list[dict[str, Any]] = []
+    dispositions: dict[str, dict[str, str]] = {}
+
+    def disposition(url: str, state: str, reason: str = "") -> None:
+        if url and dispositions.get(url, {}).get("state") != "dispatched":
+            dispositions[url] = {"candidate_id": url, "state": state, "reason": reason}
+    scheduler = CandidateScheduler()
+    body_digests: set[str] = set()
+    official_index_cache: dict[str, dict[str, object]] = {}
+    covered: set[int] = set()
+    searches = reads = used_chars = recovery_reads = authority_queries = rewrites = 0
+    provider_failures = 0
+    initial_plan = _build_initial_search_plan(
+        query, query_plan, budget, multi_facet=multi_facet,
+    )
+    user_urls = initial_plan.user_urls
+    rewritten = initial_plan.rewritten
+    domains = initial_plan.domains
+    doc_domains = initial_plan.doc_domains
+    markers = initial_plan.markers
+    literal_topic = initial_plan.literal_topic
+    phases = initial_plan.phases
+    scoped = initial_plan.scoped
+    allowed_sites = initial_plan.allowed_sites
+    query_plan = initial_plan.query_plan
 
     def active() -> None:
         if should_cancel():
