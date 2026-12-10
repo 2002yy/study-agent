@@ -233,7 +233,7 @@
     "a2d_chain": [
       "tests/test_read_deadline.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_wigolo_http_executor.py",
+      "tests/test_read_escalation_budget.py",
       "tests/test_wigolo_reader_policy.py",
       "tests/test_autonomous_research.py"
     ],
@@ -870,7 +870,7 @@
       "tests/test_historical_research_context.py",
       "tests/test_research_recovery.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_wigolo_http_executor.py",
+      "tests/test_read_escalation_budget.py",
       "tests/test_wigolo_reader_policy.py",
       "tests/test_browser_honesty.py",
       "tests/test_crawl4ai_worker_protocol.py",

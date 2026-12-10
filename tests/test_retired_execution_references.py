@@ -18,9 +18,10 @@ REMOVED_MODULES = {
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
     "research_read_candidate_factory", "gap_planner", "timing_ledger",
-    "answer_coordinator",
+    "answer_coordinator", "wigolo_http_executor", "test_wigolo_http_executor",
 }
 REMOVED_SYMBOLS = {
+    "WigoloHttpBackendExecutor",
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
     "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",
