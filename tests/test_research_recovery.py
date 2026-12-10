@@ -674,3 +674,68 @@ def test_initial_unscoped_plan_preserves_caller_rows_and_authority_order():
     ]
     assert [phase.cap for phase in result.phases] == [1, 1, 1]
     assert [phase.facet_id for phase in result.phases] == ["one", "", "two"]
+
+
+@pytest.mark.parametrize("cancelled,now,expected", [
+    (True, 10.0, "RecoveryCancelled"),
+    (False, 10.0, "RecoveryDeadline"),
+])
+def test_bounded_call_refuses_before_worker_submission(monkeypatch, cancelled, now, expected):
+    import src.web.research_recovery as recovery
+
+    def unexpected_pool(**kwargs):
+        pytest.fail("inactive run must not create a worker")
+
+    monkeypatch.setattr(recovery, "ThreadPoolExecutor", unexpected_pool)
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: cancelled,
+        monotonic=lambda: now, deadline=10.0,
+    )
+    with pytest.raises(getattr(recovery, expected)):
+        boundary.invoke(lambda: None)
+
+
+@pytest.mark.parametrize("worker_error", [False, True])
+def test_bounded_call_cleans_up_and_preserves_worker_result(monkeypatch, worker_error):
+    import src.web.research_recovery as recovery
+
+    events = []
+
+    class Future:
+        def result(self, *, timeout):
+            events.append(("result", timeout))
+            if worker_error:
+                raise TimeoutError("worker timeout")
+            return "body"
+
+        def done(self):
+            return True
+
+        def cancel(self):
+            events.append("cancel")
+
+    class Pool:
+        def __init__(self, **kwargs):
+            assert kwargs["max_workers"] == 1
+
+        def submit(self, fn):
+            events.append("submit")
+            return Future()
+
+        def shutdown(self, **kwargs):
+            events.append(("shutdown", kwargs))
+
+    monkeypatch.setattr(recovery, "ThreadPoolExecutor", Pool)
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: False,
+        monotonic=lambda: 0.0, deadline=1.0,
+    )
+    if worker_error:
+        with pytest.raises(TimeoutError, match="worker timeout"):
+            boundary.invoke(lambda: None, cap_seconds=0.05)
+    else:
+        assert boundary.invoke(lambda: None, cap_seconds=0.05) == "body"
+    assert events == [
+        "submit", ("result", 0.05), "cancel",
+        ("shutdown", {"wait": False, "cancel_futures": True}),
+    ]
