@@ -1,0 +1,153 @@
+name: R61A read-only inventory
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r61a-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Audit fixed snapshots
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ast
+          import collections
+          import hashlib
+          import json
+          import subprocess
+          
+          BASELINE = "22d2c1b36b201c78329942c88d85b7007fe5d714"
+          CURRENT = "4598dddc084688d6fb56e22266ff3332da1ee0d8"
+          
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          
+          def category(path):
+              if path.endswith(".py"):
+                  for prefix in ("src/", "tests/", "tools/"):
+                      if path.startswith(prefix):
+                          return prefix[:-1] + "_python"
+              if path.startswith("frontend/src/") and path.endswith((".ts", ".tsx", ".js", ".jsx", ".css")):
+                  return "frontend_source"
+              return None
+          
+          def inventory(ref):
+              totals = collections.defaultdict(lambda: {"files": 0, "bytes": 0, "lines": 0, "nonblank": 0})
+              sources = {}
+              for path in git("ls-tree", "-r", "--name-only", "-z", ref).decode().split(chr(0)):
+                  group = category(path)
+                  if group is None:
+                      continue
+                  raw = git("show", ref + ":" + path)
+                  source = raw.decode("utf-8-sig")
+                  lines = source.splitlines()
+                  row = totals[group]
+                  row["files"] += 1
+                  row["bytes"] += len(raw)
+                  row["lines"] += len(lines)
+                  row["nonblank"] += sum(bool(line.strip()) for line in lines)
+                  sources[path] = source
+              return dict(totals), sources
+          
+          def module_name(path):
+              return path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+          
+          def audit(sources):
+              modules = {module_name(p): p for p in sources if p.endswith(".py")}
+              imports = collections.defaultdict(set)
+              duplicates = collections.defaultdict(list)
+              dynamic = []
+              functions = []
+              parse_errors = []
+              for owner, path in sorted(modules.items()):
+                  try:
+                      tree = ast.parse(sources[path], filename=path)
+                  except SyntaxError as exc:
+                      parse_errors.append([path, exc.lineno, exc.msg])
+                      continue
+                  package = owner if path.endswith("/__init__.py") else owner.rpartition(".")[0]
+                  for node in ast.walk(tree):
+                      targets = []
+                      if isinstance(node, ast.Import):
+                          targets = [alias.name for alias in node.names]
+                      elif isinstance(node, ast.ImportFrom):
+                          prefix = node.module or ""
+                          if node.level:
+                              parts = package.split(".")
+                              keep = len(parts) - node.level + 1
+                              prefix = ".".join(parts[:keep] + ([prefix] if prefix else [])) if keep > 0 else prefix
+                          targets = [prefix] + [prefix + "." + alias.name for alias in node.names]
+                      for target in targets:
+                          while target:
+                              if target in modules:
+                                  if target != owner:
+                                      imports[target].add(owner)
+                                  break
+                              target = target.rpartition(".")[0]
+                      if isinstance(node, ast.Call):
+                          name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                          if name in {"import_module", "__import__"}:
+                              dynamic.append([path, node.lineno, ast.unparse(node)[:180]])
+                      if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                          continue
+                      count = (node.end_lineno or node.lineno) - node.lineno + 1
+                      functions.append([path, node.name, node.lineno, count])
+                      body = node.body
+                      if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                          body = body[1:]
+                      if count < 8 or sum(sum(1 for _ in ast.walk(stmt)) for stmt in body) < 25:
+                          continue
+                      key = hashlib.sha256(ast.dump(ast.Module(body=body, type_ignores=[]), include_attributes=False).encode()).hexdigest()
+                      duplicates[key].append([path, node.name, node.lineno, count])
+              groups = [rows for rows in duplicates.values() if len({r[0] for r in rows}) > 1]
+              groups.sort(key=lambda rows: -sum(r[3] for r in rows))
+              candidates = []
+              for mod, path in sorted(modules.items()):
+                  if not mod.startswith("src.") or path.endswith("/__init__.py"):
+                      continue
+                  refs = sorted(imports[mod])
+                  prod = [r for r in refs if r.startswith(("src.", "tools."))]
+                  if not prod:
+                      candidates.append({"module": mod, "path": path, "lines": len(sources[path].splitlines()), "static_importers": refs})
+              candidates.sort(key=lambda row: -row["lines"])
+              functions.sort(key=lambda row: -row[3])
+              return {"parsed_modules": len(modules) - len(parse_errors), "parse_errors": parse_errors,
+                      "direct_importers": {m: sorted(imports[m]) for m in modules},
+                      "no_static_production_importers": candidates, "dynamic_import_calls": dynamic,
+                      "exact_ast_body_duplicate_groups": groups, "longest_functions": functions[:100]}
+          
+          before, _ = inventory(BASELINE)
+          after, sources = inventory(CURRENT)
+          report = {"baseline_sha": BASELINE, "current_sha": CURRENT, "baseline": before, "current": after,
+                    "delta": {k: {m: after[k][m] - before[k][m] for m in after[k]} for k in after if k in before},
+                    "audit": audit(sources),
+                    "limits": ["Static imports are not runtime reachability. Public entrypoints, dynamic imports, string references, reexports and config must be checked before removal.",
+                               "Duplicate AST bodies are leads, not deletion instructions. Tests and similar code can intentionally differ in contracts.",
+                               "Physical lines include comments and blanks; nonblank includes comments. Pending PRs excluded. Baseline is post-#745, not project inception."]}
+          with open("r61a-inventory.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+          print("COUNTS", json.dumps({k: report[k] for k in ("baseline", "current", "delta")}))
+          print("PARSED", report["audit"]["parsed_modules"], "PARSE_ERRORS", report["audit"]["parse_errors"])
+          print("NO_STATIC_PROD_IMPORTERS", json.dumps(report["audit"]["no_static_production_importers"][:30], ensure_ascii=False))
+          print("DUPLICATE_BODY_GROUPS", len(report["audit"]["exact_ast_body_duplicate_groups"]))
+          print("TOP_DUPLICATE_BODIES", json.dumps(report["audit"]["exact_ast_body_duplicate_groups"][:30], ensure_ascii=False))
+          print("LONGEST_FUNCTIONS", json.dumps(report["audit"]["longest_functions"][:30], ensure_ascii=False))
+          if report["audit"]["parse_errors"]:
+              raise SystemExit("Incomplete AST audit")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r61a-inventory
+          path: r61a-inventory.json
+          retention-days: 14
