@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
@@ -684,6 +684,95 @@ class _RecoveryCounters:
         }
 
 
+@dataclass
+class _RecoveryJournal:
+    """Run-local trace and dispositions; checkpoint payloads own their rows."""
+
+    query: str
+    budget: RecoveryBudget
+    started: float
+    monotonic: Callable[[], float]
+    counters: _RecoveryCounters
+    scheduler: CandidateScheduler
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    dispositions: dict[str, dict[str, str]] = field(default_factory=dict)
+    gap_steps: list[dict[str, str]] = field(default_factory=list)
+
+    def disposition(self, url: str, state: str, reason: str = "") -> None:
+        if url and self.dispositions.get(url, {}).get("state") != "dispatched":
+            self.dispositions[url] = {"candidate_id": url, "state": state, "reason": reason}
+
+    def record_gap(self, gap: GapStep, cap: int) -> _Phase:
+        self.gap_steps.append(gap.to_dict())
+        return _Phase("gap_fill", gap.query, cap, facet_id=gap.facet_id,
+                      gap_reason=gap.reason, gap_host=gap.host)
+
+    def checkpoint(
+        self, state: str, reason: str, *,
+        covered: int, required: int, coverage: Any, coverage_stop: bool = False,
+    ) -> None:
+        if state != "needs_more_research":
+            for row in self.dispositions.values():
+                if row["state"] in {"eligible", "discovered"}:
+                    row.update(state="run_blocked", reason=reason)
+        self.calls.append(
+            {
+                "name": "research_recovery",
+                "arguments": {"query": self.query},
+                "result": {
+                    "query": self.query,
+                    "status": state,
+                    "reason": reason,
+                    "mode": self.budget.mode,
+                    **self.counters.activity_fields(),
+                    "target_coverage": {
+                        "covered": covered,
+                        "required": required,
+                    },
+                    "question_coverage": "not_semantically_evaluated",
+                    "facet_coverage": (
+                        coverage.to_dict() if coverage is not None else None
+                    ),
+                    "gap_steps": [dict(row) for row in self.gap_steps],
+                    "coverage_stop": coverage_stop,
+                    "duplicate_queries_skipped": self.counters.duplicate_queries_skipped,
+                    "candidate_scheduler": self.scheduler.snapshot(),
+                    "candidate_dispositions": [dict(row) for row in self.dispositions.values()],
+                    "provider_failures": self.counters.provider_failures,
+                    "stop_reason": {
+                        "evidence_saturation": "EVIDENCE_SATURATED",
+                        "provider_exhausted": "PROVIDER_EXHAUSTED",
+                        "deadline_exhausted": "DEADLINE_EXHAUSTED",
+                        "candidate_exhausted": "CANDIDATE_EXHAUSTED",
+                        "budget_exhausted": "BUDGET_EXHAUSTED",
+                        "hard_tool_failure": "BLOCKED_EXTERNAL",
+                        "cancelled": "CANCELLED",
+                        "read_backed": "READ_BACKED_PROGRESS",
+                    }.get(state, "NEEDS_MORE_RESEARCH"),
+                    "limits": {
+                        "reads": self.budget.max_reads,
+                        "queries": self.budget.max_queries,
+                        "chars": self.budget.max_total_chars,
+                        "source_chars": self.budget.max_source_chars,
+                        "hard_seconds": self.budget.hard_seconds,
+                        "finalization_reserve": self.budget.finalization_reserve,
+                    },
+                    "elapsed_seconds": round(self.monotonic() - self.started, 3),
+                },
+            }
+        )
+
+    def reject(self, url: str, reason: str) -> None:
+        self.disposition(url, "filtered", reason)
+        self.calls.append(
+            {
+                "name": "research_candidate",
+                "arguments": {"url": url},
+                "result": {"status": "rejected", "reason": reason},
+            }
+        )
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -699,17 +788,16 @@ def recover_public_research(
     multi_facet = planned_questions(query_plan) >= 2
     started = monotonic() if started_at is None else started_at
     deadline = min(started + budget.hard_seconds, answer_deadline or float("inf")) - budget.finalization_reserve
-    calls: list[dict[str, Any]] = []
-    dispositions: dict[str, dict[str, str]] = {}
-
-    def disposition(url: str, state: str, reason: str = "") -> None:
-        if url and dispositions.get(url, {}).get("state") != "dispatched":
-            dispositions[url] = {"candidate_id": url, "state": state, "reason": reason}
     scheduler = CandidateScheduler()
     body_digests: set[str] = set()
     official_index_cache: dict[str, dict[str, object]] = {}
     covered: set[int] = set()
     counters = _RecoveryCounters()
+    journal = _RecoveryJournal(query, budget, started, monotonic, counters, scheduler)
+    calls = journal.calls
+    disposition = journal.disposition
+    reject = journal.reject
+    record_gap = journal.record_gap
     initial_plan = _build_initial_search_plan(
         query, query_plan, budget, multi_facet=multi_facet,
     )
@@ -756,14 +844,8 @@ def recover_public_research(
     searched_queries: set[str] = set()
     searched_sites: set[tuple[str, str]] = set()
     blocked_sites: set[str] = set()
-    gap_steps: list[dict[str, str]] = []
     coverage: Any = None
     gap_used = False
-
-    def record_gap(gap: GapStep, cap: int) -> _Phase:
-        gap_steps.append(gap.to_dict())
-        return _Phase("gap_fill", gap.query, cap, facet_id=gap.facet_id,
-                      gap_reason=gap.reason, gap_host=gap.host)
 
     def refresh_coverage() -> Any:
         nonlocal coverage
@@ -779,65 +861,9 @@ def recover_public_research(
         return coverage
 
     def checkpoint(state: str, reason: str, *, coverage_stop: bool = False) -> None:
-        if state != "needs_more_research":
-            for row in dispositions.values():
-                if row["state"] in {"eligible", "discovered"}:
-                    row.update(state="run_blocked", reason=reason)
-        calls.append(
-            {
-                "name": "research_recovery",
-                "arguments": {"query": query},
-                "result": {
-                    "query": query,
-                    "status": state,
-                    "reason": reason,
-                    "mode": budget.mode,
-                    **counters.activity_fields(),
-                    "target_coverage": {
-                        "covered": len(covered),
-                        "required": len(markers),
-                    },
-                    "question_coverage": "not_semantically_evaluated",
-                    "facet_coverage": (
-                        coverage.to_dict() if coverage is not None else None
-                    ),
-                    "gap_steps": list(gap_steps),
-                    "coverage_stop": coverage_stop,
-                    "duplicate_queries_skipped": counters.duplicate_queries_skipped,
-                    "candidate_scheduler": scheduler.snapshot(),
-                    "candidate_dispositions": list(dispositions.values()),
-                    "provider_failures": counters.provider_failures,
-                    "stop_reason": {
-                        "evidence_saturation": "EVIDENCE_SATURATED",
-                        "provider_exhausted": "PROVIDER_EXHAUSTED",
-                        "deadline_exhausted": "DEADLINE_EXHAUSTED",
-                        "candidate_exhausted": "CANDIDATE_EXHAUSTED",
-                        "budget_exhausted": "BUDGET_EXHAUSTED",
-                        "hard_tool_failure": "BLOCKED_EXTERNAL",
-                        "cancelled": "CANCELLED",
-                        "read_backed": "READ_BACKED_PROGRESS",
-                    }.get(state, "NEEDS_MORE_RESEARCH"),
-                    "limits": {
-                        "reads": budget.max_reads,
-                        "queries": budget.max_queries,
-                        "chars": budget.max_total_chars,
-                        "source_chars": budget.max_source_chars,
-                        "hard_seconds": budget.hard_seconds,
-                        "finalization_reserve": budget.finalization_reserve,
-                    },
-                    "elapsed_seconds": round(monotonic() - started, 3),
-                },
-            }
-        )
-
-    def reject(url: str, reason: str) -> None:
-        disposition(url, "filtered", reason)
-        calls.append(
-            {
-                "name": "research_candidate",
-                "arguments": {"url": url},
-                "result": {"status": "rejected", "reason": reason},
-            }
+        journal.checkpoint(
+            state, reason, covered=len(covered), required=len(markers),
+            coverage=coverage, coverage_stop=coverage_stop,
         )
 
     last_novel = 0

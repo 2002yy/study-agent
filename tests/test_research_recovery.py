@@ -885,3 +885,53 @@ def test_recovery_counter_projection_is_detached_and_run_local():
     assert first.activity_fields()["searches"] == 2
     assert all(value == 0 for value in second.activity_fields().values())
     assert second.provider_failures == second.duplicate_queries_skipped == 0
+
+
+def test_recovery_journal_terminal_checkpoint_does_not_rewrite_history():
+    from src.web.recovery_candidates import CandidateScheduler
+    from src.web.research_recovery import _RecoveryCounters, _RecoveryJournal
+
+    counters = _RecoveryCounters()
+    journal = _RecoveryJournal(
+        "topic", STANDARD_BUDGET, 0.0, lambda: 2.0, counters, CandidateScheduler(),
+    )
+    eligible = "https://example.org/eligible"
+    dispatched = "https://example.org/dispatched"
+    journal.disposition(eligible, "eligible")
+    journal.disposition(dispatched, "dispatched")
+    journal.reject(dispatched, "already_attempted_url")
+    journal.checkpoint("needs_more_research", "initial", covered=0, required=1, coverage=None)
+    earlier = journal.calls[-1]["result"]
+    counters.reads += 1
+    journal.checkpoint("budget_exhausted", "read_cap", covered=0, required=1, coverage=None)
+    terminal = journal.calls[-1]["result"]
+    assert earlier["candidate_dispositions"] == [
+        {"candidate_id": eligible, "state": "eligible", "reason": ""},
+        {"candidate_id": dispatched, "state": "dispatched", "reason": ""},
+    ]
+    assert terminal["candidate_dispositions"] == [
+        {"candidate_id": eligible, "state": "run_blocked", "reason": "read_cap"},
+        {"candidate_id": dispatched, "state": "dispatched", "reason": ""},
+    ]
+    assert earlier["reads"] == 0 and terminal["reads"] == 1
+    assert terminal["stop_reason"] == "BUDGET_EXHAUSTED"
+    assert terminal["elapsed_seconds"] == 2.0
+    assert journal.calls[0]["name"] == "research_candidate"
+
+
+def test_recovery_journal_gap_rows_and_runs_are_independent():
+    from src.web.recovery_candidates import CandidateScheduler
+    from src.web.research_recovery import _RecoveryCounters, _RecoveryJournal
+
+    def make():
+        return _RecoveryJournal(
+            "topic", STANDARD_BUDGET, 0.0, lambda: 0.0,
+            _RecoveryCounters(), CandidateScheduler(),
+        )
+
+    first, second = make(), make()
+    first.gap_steps.append({"query": "old"})
+    first.checkpoint("needs_more_research", "initial", covered=0, required=0, coverage=None)
+    first.gap_steps[0]["query"] = "new"
+    assert first.calls[-1]["result"]["gap_steps"] == [{"query": "old"}]
+    assert second.calls == [] and second.dispositions == {} and second.gap_steps == []
