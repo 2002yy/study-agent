@@ -8,10 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REMOVED_MODULES = {
     "learner_state_parity_observer", "learner_state_shadow_seam",
+    "grounded_excerpts", "feed_parser",
     "shadow_isolation", "shadow_telemetry_sink", "learner_state_parity",
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
     "llm_proposal", "LLM_PROPOSAL_ENV", "RESEARCH_LLM_PROPOSAL",
     "LLM_PROPOSAL_SYSTEM_PROMPT", "llm_proposal_enabled", "parse_proposal_response",
+    "RESEARCH_ANSWER_GROUNDED_INPUT", "GROUNDED_INPUT_ENV",
+    "grounded_excerpt", "grounded_input_enabled", "ANSWER_SHAPE_CONTRACT",
     "parse_followup_proposal", "build_proposal_payload", "proposal_messages",
     "tier1_miss_reason",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
