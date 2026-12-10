@@ -842,3 +842,46 @@ def test_recovery_community_search_does_not_fallback_after_run_stops(exception_n
                             gap_reason="missing_community_source", gap_host="example.org"),
             gateway=Gateway(), invoke=lambda fn, **kwargs: fn(),
         )
+
+
+@pytest.mark.parametrize("phase,expected", [
+    ("user_supplied", (0, 0, 0)),
+    ("official_resolver", (1, 0, 0)),
+    ("initial", (1, 0, 0)),
+    ("semantic_query", (1, 0, 0)),
+    ("authoritative_domain", (1, 1, 0)),
+    ("query_rewrite", (1, 0, 1)),
+    ("page_type_refinement", (1, 1, 1)),
+    ("gap_fill", (1, 0, 1)),
+])
+def test_recovery_phase_accounting_preserves_logical_search_units(phase, expected):
+    from src.web.research_recovery import _RecoveryCounters
+
+    counters = _RecoveryCounters()
+    counters.record_search_phase(phase)
+    assert (counters.searches, counters.authority_queries, counters.rewrites) == expected
+    assert counters.reads == counters.used_chars == counters.recovery_reads == 0
+    assert counters.provider_failures == counters.duplicate_queries_skipped == 0
+
+
+def test_recovery_counter_projection_is_detached_and_run_local():
+    from src.web.research_recovery import _RecoveryCounters
+
+    first, second = _RecoveryCounters(), _RecoveryCounters()
+    first.record_search_phase("page_type_refinement")
+    first.reads = 2
+    first.used_chars = 4000
+    first.recovery_reads = 1
+    snapshot = first.activity_fields()
+    assert snapshot == {
+        "searches": 1, "reads": 2, "used_chars": 4000, "recovery_reads": 1,
+        "query_rewrites": 1, "authority_queries": 1,
+    }
+    first.record_search_phase("gap_fill")
+    first.reads += 1
+    first.provider_failures += 1
+    first.duplicate_queries_skipped += 1
+    assert snapshot["searches"] == 1 and snapshot["reads"] == 2
+    assert first.activity_fields()["searches"] == 2
+    assert all(value == 0 for value in second.activity_fields().values())
+    assert second.provider_failures == second.duplicate_queries_skipped == 0
