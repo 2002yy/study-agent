@@ -649,6 +649,41 @@ def _dispatch_recovery_search(
     }
 
 
+@dataclass
+class _RecoveryCounters:
+    """Caller-owned counters for one recovery run, never shared with workers."""
+
+    searches: int = 0
+    reads: int = 0
+    used_chars: int = 0
+    recovery_reads: int = 0
+    authority_queries: int = 0
+    rewrites: int = 0
+    provider_failures: int = 0
+    duplicate_queries_skipped: int = 0
+
+    def record_search_phase(self, phase: str) -> None:
+        # Count logical phases, not physical provider calls. Typed URLs are
+        # reads; official resolver phases still consume the existing slot.
+        if phase != "user_supplied":
+            self.searches += 1
+        if phase in {"authoritative_domain", "page_type_refinement"}:
+            self.authority_queries += 1
+        if phase in {"query_rewrite", "page_type_refinement", "gap_fill"}:
+            self.rewrites += 1
+
+    def activity_fields(self) -> dict[str, int]:
+        """Project scalar counters into a detached checkpoint payload."""
+        return {
+            "searches": self.searches,
+            "reads": self.reads,
+            "used_chars": self.used_chars,
+            "recovery_reads": self.recovery_reads,
+            "query_rewrites": self.rewrites,
+            "authority_queries": self.authority_queries,
+        }
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -674,8 +709,7 @@ def recover_public_research(
     body_digests: set[str] = set()
     official_index_cache: dict[str, dict[str, object]] = {}
     covered: set[int] = set()
-    searches = reads = used_chars = recovery_reads = authority_queries = rewrites = 0
-    provider_failures = 0
+    counters = _RecoveryCounters()
     initial_plan = _build_initial_search_plan(
         query, query_plan, budget, multi_facet=multi_facet,
     )
@@ -725,7 +759,6 @@ def recover_public_research(
     gap_steps: list[dict[str, str]] = []
     coverage: Any = None
     gap_used = False
-    duplicate_queries_skipped = 0
 
     def record_gap(gap: GapStep, cap: int) -> _Phase:
         gap_steps.append(gap.to_dict())
@@ -759,12 +792,7 @@ def recover_public_research(
                     "status": state,
                     "reason": reason,
                     "mode": budget.mode,
-                    "searches": searches,
-                    "reads": reads,
-                    "used_chars": used_chars,
-                    "recovery_reads": recovery_reads,
-                    "query_rewrites": rewrites,
-                    "authority_queries": authority_queries,
+                    **counters.activity_fields(),
                     "target_coverage": {
                         "covered": len(covered),
                         "required": len(markers),
@@ -775,10 +803,10 @@ def recover_public_research(
                     ),
                     "gap_steps": list(gap_steps),
                     "coverage_stop": coverage_stop,
-                    "duplicate_queries_skipped": duplicate_queries_skipped,
+                    "duplicate_queries_skipped": counters.duplicate_queries_skipped,
                     "candidate_scheduler": scheduler.snapshot(),
                     "candidate_dispositions": list(dispositions.values()),
-                    "provider_failures": provider_failures,
+                    "provider_failures": counters.provider_failures,
                     "stop_reason": {
                         "evidence_saturation": "EVIDENCE_SATURATED",
                         "provider_exhausted": "PROVIDER_EXHAUSTED",
@@ -862,7 +890,7 @@ def recover_public_research(
                 # retargeted slot that lands on an already-searched phrase adds
                 # nothing and costs a provider round trip. The official resolver
                 # does not search the question, so its phase never claims it.
-                duplicate_queries_skipped += 1
+                counters.duplicate_queries_skipped += 1
                 phase_index += 1
                 continue
             # Phase caps reserve future opportunities; at the final phase there
@@ -870,9 +898,9 @@ def recover_public_research(
             # candidates rather than strand a discovered release behind a
             # regional docs redirect. The run's read/char/deadline caps remain.
             if phase_index == len(bounded_phases) - 1:
-                phase_cap = budget.max_reads - reads
+                phase_cap = budget.max_reads - counters.reads
             active()
-            if reads >= budget.max_reads or budget.max_total_chars - used_chars < 500:
+            if counters.reads >= budget.max_reads or budget.max_total_chars - counters.used_chars < 500:
                 checkpoint("budget_exhausted", "read_or_text_limit")
                 return calls
             checkpoint("needs_more_research", phase)
@@ -880,12 +908,7 @@ def recover_public_research(
                 searched_sites.add(site_query)
             elif phase not in {"official_resolver", "user_supplied"}:
                 searched_queries.add(normalized_query)
-            if phase != "user_supplied":
-                searches += 1
-            if phase in {"authoritative_domain", "page_type_refinement"}:
-                authority_queries += 1
-            if phase in {"query_rewrite", "page_type_refinement", "gap_fill"}:
-                rewrites += 1
+            counters.record_search_phase(phase)
             try:
                 if phase == "official_resolver" and plan:
                     result = {"status": "ok", "reason": "known_official_addresses_not_search_results",
@@ -937,7 +960,7 @@ def recover_public_research(
                 blocked_sites.add(step.site_key)
             last_search_ok = result.get("status") in {"ok", "empty"}
             if not last_search_ok:
-                provider_failures += 1
+                counters.provider_failures += 1
             if result.get("reason") == "no_search_provider_enabled":
                 checkpoint("hard_tool_failure", "no_search_provider_enabled")
                 return calls
@@ -1000,21 +1023,21 @@ def recover_public_research(
                 if rejection := scheduler.rejection(url):
                     reject(url, rejection)
                     continue
-                if phase_reads >= phase_cap or reads >= budget.max_reads:
+                if phase_reads >= phase_cap or counters.reads >= budget.max_reads:
                     for pending in selected[candidate_index:]:
                         disposition(str(pending["assessment"].get("url") or ""), "run_blocked", "read_cap")
                     break
                 limit = min(
-                    budget.max_source_chars, budget.max_total_chars - used_chars
+                    budget.max_source_chars, budget.max_total_chars - counters.used_chars
                 )
                 if limit < 500:
                     checkpoint("budget_exhausted", "text_limit")
                     return calls
-                if reads >= budget.base_reads:
-                    recovery_reads += 1
+                if counters.reads >= budget.base_reads:
+                    counters.recovery_reads += 1
                 scheduler.begin(url)
                 disposition(url, "dispatched")
-                reads += 1
+                counters.reads += 1
                 phase_reads += 1
                 last_novel += 1
                 read_started_at = datetime.now(timezone.utc).isoformat()
@@ -1049,7 +1072,7 @@ def recover_public_research(
                 if body.get("ok") is True and not platform_read_allowed(body, url, allowed_sites):
                     body = {"ok": False, "url": url, "error_code": "outside_platform_scope"}
                 if scheduler.finish(url, body):
-                    provider_failures += 1
+                    counters.provider_failures += 1
                 content = body.get("content") or body.get("readme") or ""
                 content = content if isinstance(content, str) else ""
                 field = "content" if body.get("content") else "readme"
@@ -1057,7 +1080,7 @@ def recover_public_research(
                 if len(content) > limit:
                     body["truncated"] = True
                 content = content[:limit]
-                used_chars += len(content)
+                counters.used_chars += len(content)
                 digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
                 # Preserve reader-owned integrity proof. Rehashing an official
                 # result here would erase an invalid/truncated source digest.
@@ -1156,7 +1179,7 @@ def recover_public_research(
                 and coverage is not None
                 and len(facets) >= 2
                 and len(bounded_phases) < budget.max_queries
-                and searches < budget.max_queries
+                and counters.searches < budget.max_queries
                 and phase_index + 1 == len(bounded_phases)
             ):
                 gap = next_gap_step(
@@ -1177,9 +1200,9 @@ def recover_public_research(
         checkpoint("cancelled", "user_cancelled")
         return calls
     evidence = evidence_tool_calls(calls)
-    if not evidence and provider_failures:
+    if not evidence and counters.provider_failures:
         checkpoint("provider_exhausted", "external_paths_failed")
-    elif not last_novel and last_search_ok and authority_queries:
+    elif not last_novel and last_search_ok and counters.authority_queries:
         checkpoint(
             "evidence_saturation" if evidence else "candidate_exhausted",
             "bounded_evidence_repeated" if evidence else "no_novel_usable_candidates",
