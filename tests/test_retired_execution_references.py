@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REMOVED_MODULES = {
+    "failure_taxonomy", "retrieval_backends", "test_failure_taxonomy",
     "ANSWER_SHAPE_CONTRACT",
     "GROUNDED_INPUT_ENV",
     "RESEARCH_ANSWER_GROUNDED_INPUT",
@@ -38,6 +39,8 @@ REMOVED_MODULES = {
     "answer_coordinator",
 }
 REMOVED_SYMBOLS = {
+    "RetrievalOutcome", "RetrievalContractError", "FORBIDDEN_AUTHORITY_FIELDS",
+    "assert_retrieval_outcome", "assert_no_url_truth_from_skip",
     "RawReadArtifact", "RAW_READ_ARTIFACT_FIELDS",
     "validate_read_artifact", "validate_backend_payload",
     "test_retrieval_backends",
