@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.news.article_fetcher import _fetch_binary_payload
+from src.web.read_budget import looks_like_media_url as looks_like_audio_url
 from src.web.safe_http import SafeFetchRefusal
 from src.web.tool_evidence import _public_url
 from src.web.video_read import (
@@ -35,24 +36,11 @@ from src.web.video_read import (
     _trim,
 )
 
-_AUDIO_SUFFIXES = (
-    ".mp3", ".m4a", ".m4b", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus",
-)
 _MAX_SECONDS = 600
 #: The shared transport refuses payloads over 4 MB after decompression, so a
 #: 128 kbps MP3 is readable for roughly four minutes. Larger files fail loudly.
 _MAX_BYTES = 4 * 1024 * 1024
 _DEFAULT_SECONDS = 240
-
-
-def looks_like_audio_url(url: str) -> bool:
-    """True only for a URL whose path ends in a known audio suffix."""
-
-    try:
-        path = urlparse(str(url or "")).path.lower()
-    except ValueError:
-        return False
-    return path.endswith(_AUDIO_SUFFIXES)
 
 
 def _failure(url: str, code: str, message: str) -> dict[str, Any]:
