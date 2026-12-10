@@ -422,12 +422,13 @@ def test_artifact_rejects_an_unknown_canonical_state() -> None:
         )
 
 
-def test_artifact_rejects_a_skip_that_judges_the_url() -> None:
+@pytest.mark.parametrize("state", sorted(CONTENT_JUDGEMENT_STATES))
+def test_artifact_rejects_a_skip_that_judges_the_url(state: str) -> None:
     with pytest.raises(RetrievalContractError):
         validate_read_artifact(
             RawReadArtifact(
                 url="https://example.test/a",
-                retrieval_state="not_found",
+                retrieval_state=state,
                 retrieval_policy={
                     "attempted": False,
                     "skip_reason": SKIP_REASON_CIRCUIT_OPEN,
