@@ -539,6 +539,48 @@ def _build_initial_search_plan(
     )
 
 
+@dataclass(frozen=True)
+class _BoundedRecoveryCalls:
+    """Per-run call boundary; no ownership of trace, evidence or spend counters."""
+
+    gateway: Any
+    should_cancel: Callable[[], bool]
+    monotonic: Callable[[], float]
+    deadline: float
+
+    def active(self) -> None:
+        if self.should_cancel():
+            raise RecoveryCancelled("Research cancelled by user")
+        if self.monotonic() >= self.deadline:
+            raise RecoveryDeadline("finalization_reserve_preserved")
+
+    def invoke(self, fn: Callable[[], Any], *, cap_seconds: float | None = None) -> Any:
+        self.active()
+        call_deadline = min(
+            self.deadline, self.monotonic() + (
+                cap_seconds if cap_seconds is not None else _provider_call_seconds(self.gateway)
+            )
+        )
+        # Only the caller owns trace/persistence. A late network worker cannot
+        # publish, and a new request never waits behind an old blocked worker.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-recovery")
+        future = pool.submit(fn)
+        try:
+            while True:
+                self.active()
+                remaining = call_deadline - self.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("provider_call_timeout")
+                try:
+                    return future.result(timeout=min(0.1, remaining))
+                except FutureTimeout:
+                    if future.done():
+                        raise
+        finally:
+            future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -580,37 +622,12 @@ def recover_public_research(
     allowed_sites = initial_plan.allowed_sites
     query_plan = initial_plan.query_plan
 
-    def active() -> None:
-        if should_cancel():
-            raise RecoveryCancelled("Research cancelled by user")
-        if monotonic() >= deadline:
-            raise RecoveryDeadline("finalization_reserve_preserved")
-
-    def invoke(fn: Callable[[], Any], *, cap_seconds: float | None = None) -> Any:
-        active()
-        call_deadline = min(
-            deadline, monotonic() + (
-                cap_seconds if cap_seconds is not None else _provider_call_seconds(gateway)
-            )
-        )
-        # Only the caller owns trace/persistence. A late network worker cannot
-        # publish, and a new request never waits behind an old blocked worker.
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-recovery")
-        future = pool.submit(fn)
-        try:
-            while True:
-                active()
-                remaining = call_deadline - monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("provider_call_timeout")
-                try:
-                    return future.result(timeout=min(0.1, remaining))
-                except FutureTimeout:
-                    if future.done():
-                        raise
-        finally:
-            future.cancel()
-            pool.shutdown(wait=False, cancel_futures=True)
+    bounded_calls = _BoundedRecoveryCalls(
+        gateway=gateway, should_cancel=should_cancel,
+        monotonic=monotonic, deadline=deadline,
+    )
+    active = bounded_calls.active
+    invoke = bounded_calls.invoke
 
     def search_gap(step: _Phase) -> dict[str, Any]:
         """One search slot: use a real community page, then a fast fallback.
