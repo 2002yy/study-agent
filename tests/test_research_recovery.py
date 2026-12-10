@@ -619,3 +619,58 @@ def test_a_typed_media_or_pdf_url_escalates_the_research_window():
     assert recovery_budget("读 https://x.example/a.mp3") == STANDARD_BUDGET
     assert recovery_budget("读 https://x.example/a.pdf") == STANDARD_BUDGET
     assert recovery_budget("读 https://x.example/a.html") == LOOKUP_BUDGET
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("lookup", ["initial", "authoritative_domain"]),
+    ("standard", ["initial", "query_rewrite", "authoritative_domain", "page_type_refinement"]),
+])
+def test_initial_plan_preserves_default_phase_order(mode, expected):
+    from src.web.research_recovery import (
+        LOOKUP_BUDGET, STANDARD_BUDGET, _build_initial_search_plan,
+    )
+
+    budget = LOOKUP_BUDGET if mode == "lookup" else STANDARD_BUDGET
+    result = _build_initial_search_plan("SQLite backup", None, budget, multi_facet=False)
+    assert [phase.kind for phase in result.phases] == expected
+    assert [phase.cap for phase in result.phases] == [2] + [1] * (len(expected) - 1)
+    assert not result.scoped and not result.allowed_sites
+
+
+@pytest.mark.parametrize("second_site,allowed", [
+    ("bilibili", ("miyoushe", "bilibili")),
+    ("miyoushe", ("miyoushe",)),
+    ("", ()),
+])
+def test_initial_plan_preserves_explicit_source_scope(second_site, allowed):
+    from src.web.research_recovery import _build_initial_search_plan
+
+    rows = [
+        {"rq_id": "one", "query": "original first query", "site_key": "miyoushe"},
+        {"rq_id": "two", "query": "original second query", "site_key": second_site},
+    ]
+    result = _build_initial_search_plan("topic", rows, STANDARD_BUDGET, multi_facet=True)
+    assert result.scoped and result.allowed_sites == allowed
+    assert [(p.kind, p.query, p.cap, p.facet_id, p.site_key) for p in result.phases] == [
+        ("semantic_query", row["query"], 1, row["rq_id"], row["site_key"])
+        for row in rows
+    ]
+    assert result.query_plan == rows
+
+
+def test_initial_unscoped_plan_preserves_caller_rows_and_authority_order():
+    from src.web.research_recovery import _build_initial_search_plan
+
+    rows = [
+        {"rq_id": "one", "query": "SQLite WAL"},
+        {"rq_id": "two", "query": "SQLite backup"},
+    ]
+    original = [dict(row) for row in rows]
+    result = _build_initial_search_plan("SQLite WAL backup", rows, STANDARD_BUDGET, multi_facet=True)
+    assert rows == original
+    assert result.query_plan is not rows
+    assert [phase.kind for phase in result.phases] == [
+        "semantic_query", "authoritative_domain", "semantic_query",
+    ]
+    assert [phase.cap for phase in result.phases] == [1, 1, 1]
+    assert [phase.facet_id for phase in result.phases] == ["one", "", "two"]
