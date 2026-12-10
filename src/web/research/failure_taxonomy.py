@@ -175,7 +175,7 @@ class RetrievalOutcome:
         }
 
     def to_policy_dict(self) -> dict[str, Any]:
-        """The policy half only - what ``RawReadArtifact`` carries."""
+        """Project only the retrieval policy fields."""
 
         return {
             "attempted": self.attempted,
