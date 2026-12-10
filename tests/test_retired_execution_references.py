@@ -20,6 +20,7 @@ REMOVED_MODULES = {
     "research_read_candidate_factory", "gap_planner", "timing_ledger",
     "answer_coordinator", "crawl4ai_specialist",
     "crawl4ai_browser_executor", "crawl4ai_worker", "test_crawl4ai_worker_protocol",
+    "browser_honesty", "test_browser_honesty",
 }
 REMOVED_SYMBOLS = {
     "CRAWL4AI_SPECIALIST_ENABLED", "invoke_crawl4ai_specialist",
@@ -27,6 +28,8 @@ REMOVED_SYMBOLS = {
     "shutdown_crawl4ai_specialist",
     "Crawl4AIBridge", "Crawl4AIBrowserBackendExecutor", "_bounded_pdf_fetch",
     "PdfDownloadDeadline",
+    "HONESTY_DETAIL", "HONESTY_DOWNGRADES", "HONESTY_PREFIX_CHARS",
+    "honesty_outcome", "rendered_content_judgement",
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
     "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",

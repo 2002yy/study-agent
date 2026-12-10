@@ -238,7 +238,6 @@
       "tests/test_autonomous_research.py"
     ],
     "a3_browser": [
-      "tests/test_browser_honesty.py",
       "tests/test_browse_read.py"
     ],
     "release_benchmark_plan": [
@@ -872,7 +871,6 @@
       "tests/test_autonomous_execution_contract.py",
       "tests/test_wigolo_http_executor.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_browser_honesty.py",
       "tests/test_browse_read.py",
       "tests/test_research_gateway_trace.py",
       "tests/test_reader_backends.py"
