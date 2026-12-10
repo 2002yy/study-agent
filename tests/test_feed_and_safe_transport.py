@@ -1,17 +1,8 @@
-"""Shared RSS/Atom parsing and HTTP transport regressions retained from B-Search."""
+"""HTTP transport regressions retained from B-Search."""
 
 from __future__ import annotations
 
 import pytest
-
-from src.web.feed_parser import parse_feed
-
-
-def test_parse_feed_rss_and_atom():
-    rss = "<rss><channel><item><title>A</title><link>https://ex.org/a</link></item></channel></rss>"
-    atom = '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>B</title><link href="https://ex.org/b"/></entry></feed>'
-    assert parse_feed(rss) == [{"title": "A", "url": "https://ex.org/a"}]
-    assert parse_feed(atom) == [{"title": "B", "url": "https://ex.org/b"}]
 
 
 def test_safe_fetch_rejects_private_dns_without_requesting(monkeypatch):

@@ -114,7 +114,7 @@
       "tests/test_pedagogy_engine.py",
       "tests/test_pedagogy_evaluation.py",
       "tests/test_router.py",
-      "tests/test_atomic_routing.py",
+      "tests/test_answer_claim_binder.py",
       "tests/test_system_learning_routing.py",
       "tests/test_chat_search_routing.py",
       "tests/test_architecture_flows.py",
@@ -233,13 +233,12 @@
     "a2d_chain": [
       "tests/test_read_deadline.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_wigolo_http_executor.py",
+      "tests/test_read_escalation_budget.py",
       "tests/test_wigolo_reader_policy.py",
       "tests/test_autonomous_research.py"
     ],
     "a3_browser": [
-      "tests/test_browser_honesty.py",
-      "tests/test_crawl4ai_worker_protocol.py"
+      "tests/test_browse_read.py"
     ],
     "release_benchmark_plan": [
       "tests/test_release_benchmark_plan.py",
@@ -870,10 +869,9 @@
       "tests/test_historical_research_context.py",
       "tests/test_research_recovery.py",
       "tests/test_autonomous_execution_contract.py",
-      "tests/test_wigolo_http_executor.py",
+      "tests/test_read_escalation_budget.py",
       "tests/test_wigolo_reader_policy.py",
-      "tests/test_browser_honesty.py",
-      "tests/test_crawl4ai_worker_protocol.py",
+      "tests/test_browse_read.py",
       "tests/test_research_gateway_trace.py",
       "tests/test_reader_backends.py"
     ],

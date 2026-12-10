@@ -38,6 +38,7 @@ import hashlib
 from typing import Any, Iterable, Mapping, Sequence
 
 from src.web.research.answer_layers import claims_need_evidence
+from src.web.research.steering_replies import state_key
 
 KEEP = "keep"
 STALE = "stale"
@@ -138,20 +139,6 @@ class RevisionDecision:
         }
 
 
-def _state_key(reply: Mapping[str, Any]) -> tuple[int, int]:
-    state = reply.get("content_state")
-    if not isinstance(state, Mapping):
-        return (0, 0)
-
-    def _int(value: Any) -> int:
-        try:
-            return int(value or 0)
-        except (TypeError, ValueError):
-            return 0
-
-    return (_int(state.get("round")), _int(state.get("notes")))
-
-
 def _version(reply: Mapping[str, Any]) -> int:
     try:
         return int(reply.get("content_version") or 0)
@@ -181,7 +168,7 @@ def evaluate(
         return RevisionDecision(proposal, False, refusal="terminal_lifecycle")
     if _version(reply) != int(proposal.target_content_version):
         return RevisionDecision(proposal, False, refusal="stale_target_version")
-    if (int(proposal.research_round), int(proposal.research_notes)) < _state_key(reply):
+    if (int(proposal.research_round), int(proposal.research_notes)) < state_key(reply):
         return RevisionDecision(proposal, False, refusal="older_research_state")
     if proposal.action == KEEP:
         return RevisionDecision(proposal, True, applied=KEEP)
@@ -216,8 +203,6 @@ def evaluate(
                 return RevisionDecision(proposal, False, refusal=refusal)
     if proposal.strict and not proposal.source_bindings:
         return RevisionDecision(proposal, False, refusal="strict_requires_evidence")
-    if refunds and proposal.source_refs and not proposal.source_bindings:
-        return RevisionDecision(proposal, False, refusal="unverified_binding")
     return RevisionDecision(proposal, True, applied=REPLACE)
 
 

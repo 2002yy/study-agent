@@ -72,53 +72,49 @@ def _text(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def acknowledgement_reply(
-    *, run_id: str, steering_id: str, turn_id: str, now: str
+def _initial_reply(
+    *, reply_id: str, scope: str, steering_id: str, turn_id: str, now: str,
+    version: int, text: str, acknowledged_at: str,
 ) -> dict[str, Any]:
-    """The only content that may exist before any model has seen the supplement."""
     return {
         "schema": STEERING_REPLY_SCHEMA,
-        "reply_id": reply_id_for_steering(run_id, steering_id),
-        "scope": "steering",
+        "reply_id": reply_id,
+        "scope": scope,
         "steering_id": steering_id,
         "turn_id": turn_id,
         "lifecycle": LIFECYCLE_OPEN,
         "stage": STAGE_ACKNOWLEDGEMENT,
-        "content_version": 1,
+        "content_version": version,
         "content_state": {"round": 0, "notes": 0, "revision": ""},
         "stale": False,
         "analysis_state": "pending",
         "focus": "",
         "reason": "",
         "questions": [],
-        "text": ACKNOWLEDGEMENT_TEXT,
+        "text": text,
         "citations": [],
         "updated_at": now,
-        "timing": {"acknowledged_at": now},
+        "timing": {"acknowledged_at": acknowledged_at},
     }
+
+
+def acknowledgement_reply(
+    *, run_id: str, steering_id: str, turn_id: str, now: str
+) -> dict[str, Any]:
+    """The only content that may exist before any model has seen the supplement."""
+    return _initial_reply(
+        reply_id=reply_id_for_steering(run_id, steering_id), scope="steering",
+        steering_id=steering_id, turn_id=turn_id, now=now,
+        version=1, text=ACKNOWLEDGEMENT_TEXT, acknowledged_at=now,
+    )
 
 
 def research_reply(*, run_id: str, turn_id: str, now: str) -> dict[str, Any]:
-    return {
-        "schema": STEERING_REPLY_SCHEMA,
-        "reply_id": research_reply_id(run_id),
-        "scope": "research",
-        "steering_id": "",
-        "turn_id": turn_id,
-        "lifecycle": LIFECYCLE_OPEN,
-        "stage": STAGE_ACKNOWLEDGEMENT,
-        "content_version": 0,
-        "content_state": {"round": 0, "notes": 0, "revision": ""},
-        "stale": False,
-        "analysis_state": "pending",
-        "focus": "",
-        "reason": "",
-        "questions": [],
-        "text": "",
-        "citations": [],
-        "updated_at": now,
-        "timing": {"acknowledged_at": ""},
-    }
+    return _initial_reply(
+        reply_id=research_reply_id(run_id), scope="research",
+        steering_id="", turn_id=turn_id, now=now,
+        version=0, text="", acknowledged_at="",
+    )
 
 
 def content_fingerprint(reply: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -246,11 +242,7 @@ def bump_version(reply: Mapping[str, Any]) -> int:
 
 
 def next_content_version(reply: Mapping[str, Any] | None) -> int:
-    try:
-        current = int((reply or {}).get("content_version") or 0)
-    except (TypeError, ValueError):
-        current = 0
-    return current + 1
+    return bump_version(reply or {})
 
 
 def _replace(replies: Sequence[Any], updated: Mapping[str, Any]) -> list[dict[str, Any]]:

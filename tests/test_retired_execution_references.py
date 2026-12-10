@@ -7,6 +7,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REMOVED_MODULES = {
+    "ANSWER_SHAPE_CONTRACT",
+    "GROUNDED_INPUT_ENV",
+    "RESEARCH_ANSWER_GROUNDED_INPUT",
+    "browser_honesty",
+    "conflict_producer",
+    "crawl4ai_browser_executor",
+    "crawl4ai_specialist",
+    "crawl4ai_worker",
+    "feed_parser",
+    "grounded_excerpt",
+    "grounded_excerpts",
+    "grounded_input_enabled",
+    "test_browser_honesty",
+    "test_crawl4ai_worker_protocol",
+    "test_wigolo_http_executor",
+    "wigolo_backend",
+    "wigolo_http_executor",
     "learner_state_parity_observer", "learner_state_shadow_seam",
     "shadow_isolation", "shadow_telemetry_sink", "learner_state_parity",
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
@@ -21,6 +38,28 @@ REMOVED_MODULES = {
     "answer_coordinator",
 }
 REMOVED_SYMBOLS = {
+    "CRAWL4AI_SPECIALIST_ENABLED",
+    "ConflictClaim",
+    "Crawl4AIBridge",
+    "Crawl4AIBrowserBackendExecutor",
+    "HONESTY_DETAIL",
+    "HONESTY_DOWNGRADES",
+    "HONESTY_PREFIX_CHARS",
+    "PdfDownloadDeadline",
+    "WIGOLO_DEFAULT_BASE_URL",
+    "WIGOLO_FETCH_MAX_CHARS",
+    "WIGOLO_FETCH_PATH",
+    "WIGOLO_HEALTH_PATH",
+    "WigoloHttpBackendExecutor",
+    "WigoloShadowReadBackend",
+    "_bounded_pdf_fetch",
+    "build_conflict_event",
+    "crawl4ai_specialist_status",
+    "honesty_outcome",
+    "invoke_crawl4ai_specialist",
+    "rendered_content_judgement",
+    "reset_crawl4ai_specialist",
+    "shutdown_crawl4ai_specialist",
     "PlanningRound", "SemanticQueryPlanner", "bounded_session_factory",
     "plan_backup_query", "semantic_completion", "active_semantic_episode",
     "_recover_public_research", "ResearchSemanticSession", "ResearchEpisode",
@@ -60,6 +99,15 @@ REMOVED_SYMBOLS.update({
     "RESEARCH_DOMAIN_TARGETED", "DOMAIN_TARGETED_ENV", "domain_targeted_enabled",
     "rank_domain_urls", "parse_domain_proposal", "domain_proposal_messages",
     "prioritise_sitemap_children",
+})
+# These module names can also occur as historical payload keys. Check imports,
+# not raw tokens, for their names.
+RETIRED_RESEARCH_IMPORTS = {"computation_step", "atomic_routing", "incremental_budget"}
+REMOVED_SYMBOLS.update({
+    "ComputeRequestError", "parse_compute_request", "build_isolated_program",
+    "RESEARCH_ATOMIC_ROUTING", "ATOMIC_ROUTING_ENV", "atomic_routing_enabled",
+    "route_missing_atomic_claims", "WEB_RESEARCH_STEERING_BUDGET_POLICY",
+    "load_incremental_policy",
 })
 REMOVED_LOOKUP_HELPERS = {
     "_accepts_keyword", "_remaining_call_timeout", "_gateway_search",
@@ -129,6 +177,8 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name in {
+                        f"src.web.research.{name}" for name in RETIRED_RESEARCH_IMPORTS
+                    } or alias.name in {
                         "src.web.research.selection_authority",
                         "src.web.research.candidate_pool",
                         "src.web.research.selection_trace",
@@ -137,6 +187,13 @@ def test_retired_execution_has_no_remaining_tracked_code_references():
                         issues.append((name, node.lineno, alias.name))
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                if module in {
+                    f"src.web.research.{name}" for name in RETIRED_RESEARCH_IMPORTS
+                } or (
+                    module == "src.web.research"
+                    and any(alias.name in RETIRED_RESEARCH_IMPORTS for alias in node.names)
+                ):
+                    issues.append((name, node.lineno, "retired research execution import"))
                 if module in {
                     "src.web.research.selection_authority",
                     "src.web.research.candidate_pool",

@@ -93,26 +93,23 @@ def charge_run_envelope(latency_ms: float, tier: str = TIER_HTTP) -> None:
     _RUN_ENVELOPE.set(ledger)
 
 
+def _configured_budget_seconds(env_name: str, default: float) -> float:
+    raw = os.getenv(env_name)
+    try:
+        value = float(raw) if raw is not None and raw != "" else default
+    except (TypeError, ValueError):
+        value = default
+    return max(0.0, min(value, 120.0))
+
+
 def http_min_hard_seconds() -> float:
     """Frozen default 3.0; the env override exists for experiments only."""
-
-    raw = os.getenv(HTTP_MIN_HARD_SECONDS_ENV)
-    try:
-        value = float(raw) if raw is not None and raw != "" else HTTP_MIN_HARD_SECONDS_DEFAULT
-    except (TypeError, ValueError):
-        value = HTTP_MIN_HARD_SECONDS_DEFAULT
-    return max(0.0, min(value, 120.0))
+    return _configured_budget_seconds(HTTP_MIN_HARD_SECONDS_ENV, HTTP_MIN_HARD_SECONDS_DEFAULT)
 
 
 def http_run_envelope_seconds() -> float:
     """Frozen default 3.0; the env override exists for experiments only."""
-
-    raw = os.getenv(HTTP_RUN_ENVELOPE_ENV)
-    try:
-        value = float(raw) if raw is not None and raw != "" else HTTP_RUN_ENVELOPE_DEFAULT
-    except (TypeError, ValueError):
-        value = HTTP_RUN_ENVELOPE_DEFAULT
-    return max(0.0, min(value, 120.0))
+    return _configured_budget_seconds(HTTP_RUN_ENVELOPE_ENV, HTTP_RUN_ENVELOPE_DEFAULT)
 
 
 def escalation_mode() -> str:
