@@ -10,6 +10,10 @@ REMOVED_MODULES = {
     "learner_state_parity_observer", "learner_state_shadow_seam",
     "shadow_isolation", "shadow_telemetry_sink", "learner_state_parity",
     "rq1c_qualification_guardrails", "run_rq1c_bounded_qualification",
+    "llm_proposal", "LLM_PROPOSAL_ENV", "RESEARCH_LLM_PROPOSAL",
+    "LLM_PROPOSAL_SYSTEM_PROMPT", "llm_proposal_enabled", "parse_proposal_response",
+    "parse_followup_proposal", "build_proposal_payload", "proposal_messages",
+    "tier1_miss_reason",
     "run_rq1c_protocol_probes", "run_rq1c_bounded_qualification_core",
     "run_rq1c_protocol_probes_core", "semantic_recovery", "research_stop_gate",
     "research_selection_observability", "active_research_evidence_projection",
@@ -33,9 +37,14 @@ REMOVED_SYMBOLS = {
     "TimingLedger", "RuntimePhaseTiming", "TimedGateway",
     "_record_checkpoint_timing", "_checkpoint_now_ms",
     "CoordinatorResult", "SKIP_DUPLICATE_EVENT",
+    "BackendHealthPolicy", "counts_towards_health", "health_key",
     "ResearchModelGateway", "ResearchModelAttemptStart", "ResearchModelCallAudit",
     "ResearchModelResult", "with_json_object_contract", "merge_research_extra_body",
     "MAX_RESEARCH_MODEL_ATTEMPTS", "RESEARCH_MODEL_AUDIT_SCHEMA_VERSION",
+    "DiscoveryBackend", "DiscoveryCandidate", "DiscoveryRequest",
+    "assert_retrieval_invocations_terminal", "create_retrieval_invocation",
+    "finalize_retrieval_invocation", "retrieval_attempt_row", "retrieval_invocation_id",
+    "DISCOVERY_CANDIDATE_FIELDS", "RUNNING_RETRIEVAL_STATE", "TERMINAL_RETRIEVAL_STATES",
     "RESEARCH_MODEL_AUDIT_STATUSES",
     "record_selection_authority", "select_candidates_with_model",
     "selection_authority_mode", "parse_selection_response",
@@ -46,6 +55,12 @@ REMOVED_SYMBOLS = {
     "LEARNER_STATE_SHADOW_READ", "BSEARCH_STANDARD_SHADOW_LOG",
     "shadow_telemetry", "run_shadow_bounded", "submit_shadow_bounded",
 }
+REMOVED_MODULES.update({"domain_targeted", "entry_selection"})
+REMOVED_SYMBOLS.update({
+    "RESEARCH_DOMAIN_TARGETED", "DOMAIN_TARGETED_ENV", "domain_targeted_enabled",
+    "rank_domain_urls", "parse_domain_proposal", "domain_proposal_messages",
+    "prioritise_sitemap_children",
+})
 # These module names can also occur as historical payload keys. Check imports,
 # not raw tokens, for their names.
 RETIRED_RESEARCH_IMPORTS = {"computation_step", "atomic_routing", "incremental_budget"}

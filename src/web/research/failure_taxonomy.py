@@ -546,86 +546,11 @@ def assert_no_authority_fields(payload: Mapping[str, Any]) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# Backend health state model (contract only; A1 owns behaviour)
-# ---------------------------------------------------------------------------
-
-
-def health_key(backend: str, host: str) -> str:
-    """Health is tracked per ``(backend, host)``, never per host alone.
-
-    An unhealthy native HTTP path says nothing about the browser backend for the
-    same host, so the two must not share a breaker.
-    """
-
-    return f"{str(backend or '').strip().lower()}::{str(host or '').strip().lower()}"
-
-
-@dataclass(frozen=True)
-class BackendHealthPolicy:
-    """Parameterised thresholds for the A1 breaker. No magic numbers.
-
-    A1's first version is **per-run in-memory** state keyed by
-    :func:`health_key`; cross-run health caching is explicitly out of scope.
-    """
-
-    failure_threshold: int = 3
-    open_seconds: float = 30.0
-    half_open_probes: int = 1
-    cooldown_seconds: float = 5.0
-
-    def __post_init__(self) -> None:
-        if int(self.failure_threshold) < 1:
-            raise RetrievalContractError("failure_threshold must be >= 1")
-        if float(self.open_seconds) <= 0:
-            raise RetrievalContractError("open_seconds must be > 0")
-        if int(self.half_open_probes) < 1:
-            raise RetrievalContractError("half_open_probes must be >= 1")
-        if float(self.cooldown_seconds) < 0:
-            raise RetrievalContractError("cooldown_seconds must be >= 0")
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "failure_threshold": int(self.failure_threshold),
-            "open_seconds": float(self.open_seconds),
-            "half_open_probes": int(self.half_open_probes),
-            "cooldown_seconds": float(self.cooldown_seconds),
-            "scope": "per_run",
-            "key": "backend+host",
-        }
-
-
-def counts_towards_health(state: str, *, attempted: bool = True) -> bool:
-    """Which canonical outcomes count as a *backend health* failure.
-
-    Three exclusions, all deliberate:
-
-    * a **content judgement** (``not_found``, ``http_denied``,
-      ``invalid_content``) is an observation about the resource, not evidence
-      that the backend is sick;
-    * a **policy skip** never counts, whatever its state name - the attempt did
-      not run, and letting a skip count would let one breaker feed another;
-    * ``budget_exhausted`` describes the research window, not the backend.
-    """
-
-    if not attempted:
-        return False
-    return str(state or "") in {
-        "connect_failure",
-        "dns_failure",
-        "tls_failure",
-        "timeout",
-        "reset",
-        "backend_failure",
-    }
-
-
 __all__ = [
     "ADEQUACY_SHAPE_STATES",
     "BREAKER_STATE_NONE",
     "BREAKER_STATES",
     "BUDGET_MARKERS",
-    "BackendHealthPolicy",
     "CONTENT_JUDGEMENT_STATES",
     "FAILURE_STATES",
     "INVOCATION_STATE_STATES",
@@ -644,10 +569,8 @@ __all__ = [
     "assert_no_url_truth_from_skip",
     "assert_retrieval_outcome",
     "classify",
-    "counts_towards_health",
     "from_invocation_state",
     "from_read_adequacy",
-    "health_key",
     "is_success",
     "state_for_budget_text",
     "state_for_status",

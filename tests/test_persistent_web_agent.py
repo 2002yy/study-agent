@@ -226,7 +226,13 @@ def test_six_consecutive_timeouts_each_settle_without_shared_pool_starvation(
     assert traces[-1].run_id == "web_lookup_timeout_6"
 
 
-def test_ordinary_research_bypasses_slow_model_tool_planner():
+def test_ordinary_research_bypasses_slow_model_tool_planner(monkeypatch):
+    def unused_prompt():
+        raise AssertionError("recovery must not build a model tool prompt")
+
+    monkeypatch.setattr(
+        "src.tools.persistent_web_agent.platform_map_instruction", unused_prompt,
+    )
     agent = PersistentWebToolAgent(
         gateway=FakeGateway(),  # type: ignore[arg-type]
         run_loop=lambda *_args, **_kwargs: (_ for _ in ()).throw(
