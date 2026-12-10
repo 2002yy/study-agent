@@ -44,7 +44,7 @@ jobs:
           def inventory(ref):
               totals = collections.defaultdict(lambda: {"files": 0, "bytes": 0, "lines": 0, "nonblank": 0})
               sources = {}
-              for path in git("ls-tree", "-r", "--name-only", "-z", ref).decode().split("\\0"):
+              for path in git("ls-tree", "-r", "--name-only", "-z", ref).decode().split(chr(0)):
                   group = category(path)
                   if group is None:
                       continue
