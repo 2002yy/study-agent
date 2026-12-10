@@ -1,4 +1,4 @@
-"""Safety contract for the browser judgement used by the live Crawl4AI reader."""
+"""Provider-neutral browser judgement and failure taxonomy safety contract."""
 
 import pytest
 
