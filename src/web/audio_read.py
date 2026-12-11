@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.news.article_fetcher import _fetch_binary_payload
+from src.web.media_cache import atomic_write_json, media_section, new_media_work
 from src.web.read_budget import looks_like_media_url as looks_like_audio_url
 from src.web.safe_http import SafeFetchRefusal
 from src.web.tool_evidence import _public_url
@@ -163,13 +164,25 @@ def read_audio(
     digest = hashlib.sha1(f"{target}|{start}|{seconds}".encode()).hexdigest()[:16]
     root = _cache_root()
     cache = root / f"audio-{digest}.json"
+    deadline = time.monotonic() + float(timeout)
     cached = _read_cache(cache, max_chars)
     if cached is not None:
         return cached
+    with media_section(cache, deadline) as admitted:
+        if not admitted:
+            return _failure(target, "audio_no_budget", "no time left waiting for media")
+        cached = _read_cache(cache, max_chars)
+        if cached is not None:
+            return cached
+        return _read_audio_section(target, cache, start, seconds, max_chars, deadline)
 
-    deadline = time.monotonic() + float(timeout)
-    work = root / f"audio-{digest}.work"
-    work.mkdir(parents=True, exist_ok=True)
+
+def _read_audio_section(
+    target: str, cache: Path, start: int, seconds: int, max_chars: int, deadline: float,
+) -> dict[str, Any]:
+    if deadline - time.monotonic() < _MIN_BUDGET:
+        return _failure(target, "audio_no_budget", "no time left for an audio read")
+    work = new_media_work(cache)
     try:
         data, final_url, content_type, reason = _fetch_audio(
             target, deadline - time.monotonic(), _MAX_BYTES,
@@ -258,14 +271,10 @@ def read_audio(
             **rendered,
         }
         try:
-            cache.write_text(
-                json.dumps(
-                    {"transcript": rows, "scope": result["scope"],
-                     "kind": "audio", "method": "audio_asr", "url": target},
-                    ensure_ascii=False,
-                ) + "\n",
-                encoding="utf-8",
-            )
+            atomic_write_json(cache, {
+                "transcript": rows, "scope": result["scope"],
+                "kind": "audio", "method": "audio_asr", "url": target,
+            })
         except OSError:
             pass
         return result
