@@ -308,3 +308,49 @@ def test_planner_keeps_the_default_transport_for_other_providers(monkeypatch):
     )
 
     assert "extra_body" not in completions.requests[0]
+
+
+@pytest.mark.parametrize("mode", ["normal", "partial_cancel", "raise_cancel"])
+def test_round_tail_checkpoints_once_even_when_checkpoint_fails(monkeypatch, mode):
+    cancelled = False
+    seen = []
+    stop = {}
+    completions = FakeCompletions([_message([_tool_call("c1"), _tool_call("c2")])])
+
+    def execute(_name, _args):
+        nonlocal cancelled
+        cancelled = mode != "normal"
+        return {"ok": True}
+
+    def state_provider(rows, next_round):
+        seen.append(("state", len(rows), next_round))
+        return "next round state"
+
+    def checkpoint(rows):
+        seen.append(("checkpoint", len(rows)))
+        raise ValueError("checkpoint unavailable")
+
+    def run():
+        return _run(
+            monkeypatch, completions, execute,
+            should_cancel=lambda: cancelled,
+            return_partial_on_cancel=mode == "partial_cancel",
+            max_model_calls=1,
+            state_provider=state_provider,
+            on_round=checkpoint,
+            stop_state=stop,
+        )
+
+    if mode == "raise_cancel":
+        with pytest.raises(RuntimeError, match="tool_loop_cancelled"):
+            run()
+    else:
+        evidence = run()
+        assert len(evidence) == (2 if mode == "normal" else 1)
+    assert seen == (
+        [("state", 2, 2), ("checkpoint", 2)]
+        if mode == "normal" else [("checkpoint", 1)]
+    )
+    assert stop["checkpoint_error"] == "ValueError: checkpoint unavailable"
+    assert stop["reason"] == ("model_call_budget" if mode == "normal" else "cancelled")
+    assert stop["model_calls"] == len(completions.requests) == 1

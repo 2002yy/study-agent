@@ -1134,19 +1134,7 @@ def run_tool_loop(
                 "tool_calls": assistant_calls,
             },
         )
-        if cancelled_mid_round:
-            if on_round is not None:
-                try:
-                    on_round(list(evidence))
-                except Exception as exc:
-                    if stop_state is not None:
-                        stop_state["checkpoint_error"] = (
-                            f"{type(exc).__name__}: {exc}"
-                        )
-            if return_partial_on_cancel:
-                return evidence
-            raise RuntimeError("tool_loop_cancelled")
-        if state_provider is not None and _round + 1 < max(1, max_rounds):
+        if not cancelled_mid_round and state_provider is not None and _round + 1 < max(1, max_rounds):
             block = state_provider(list(evidence), _round + 2)
             if block:
                 state_indexes.append(len(transcript))
@@ -1159,5 +1147,9 @@ def run_tool_loop(
                     stop_state["checkpoint_error"] = (
                         f"{type(exc).__name__}: {exc}"
                     )
+        if cancelled_mid_round:
+            if return_partial_on_cancel:
+                return evidence
+            raise RuntimeError("tool_loop_cancelled")
     mark_stop("max_rounds")
     return evidence
