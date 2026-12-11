@@ -42,6 +42,9 @@ def test_vtt_inline_markup_is_stripped():
 
 
 def test_a_cached_transcript_is_reused(monkeypatch, tmp_path):
+    # Cache/subtitle-only paths must not even attempt compute admission.
+    monkeypatch.setattr(video_read, "_media_compute_budget", lambda *_:
+        (_ for _ in ()).throw(AssertionError("unexpected compute admission")))
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
     cached = {
         "ok": True, "kind": "video", "url": URL, "video_id": "BV1Va4y167wd",
@@ -84,6 +87,9 @@ def test_the_cache_keeps_full_text_and_caps_only_the_output(monkeypatch, tmp_pat
 
 
 def test_subtitles_are_clipped_to_a_zero_start_window(monkeypatch, tmp_path):
+    # Cache/subtitle-only paths must not even attempt compute admission.
+    monkeypatch.setattr(video_read, "_media_compute_budget", lambda *_:
+        (_ for _ in ()).throw(AssertionError("unexpected compute admission")))
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
 
     def fake_run(args, timeout):
