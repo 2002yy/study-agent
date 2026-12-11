@@ -867,6 +867,73 @@ def _assess_recovery_body(
     return matches, duplicate
 
 
+@dataclass(frozen=True)
+class _RecoveryReadResult:
+    body: dict[str, Any]
+    content: str
+    digest: str
+    matches: set[int]
+    duplicate: bool
+
+
+@dataclass(frozen=True)
+class _AdmittedRecoveryReader:
+    """Execute a dispatched candidate without owning phase admission or evidence."""
+
+    boundary: _BoundedRecoveryCalls
+    journal: _RecoveryJournal
+    initial_plan: _InitialSearchPlan
+    official_plan: OfficialPlan | None
+
+    def read(
+        self, url: str, *, limit: int, phase: str, body_digests: set[str],
+    ) -> _RecoveryReadResult:
+        read_started_at = datetime.now(timezone.utc).isoformat()
+        read_seconds = read_budget_seconds(
+            url,
+            remaining=self.boundary.deadline - self.boundary.monotonic(),
+            page_seconds=8.0,
+        )
+        try:
+            body = self.boundary.invoke(
+                lambda: self.boundary.gateway.read(
+                    url,
+                    max_chars=limit,
+                    timeout=read_seconds,
+                ),
+                cap_seconds=read_seconds,
+            )
+            if not isinstance(body, dict):
+                raise ValueError("invalid_read_result")
+        except (RecoveryCancelled, RecoveryDeadline):
+            self.journal.calls.append({"name": "web_read", "arguments": {"url": url, "max_chars": limit},
+                          "result": {"ok": False, "url": url, "error_code": "read_interrupted",
+                                     "read_started_at": read_started_at,
+                                     "read_completed_at": datetime.now(timezone.utc).isoformat()}})
+            raise
+        except Exception as exc:
+            body = {
+                "ok": False,
+                "url": url,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        if body.get("ok") is True and not platform_read_allowed(body, url, self.initial_plan.allowed_sites):
+            body = {"ok": False, "url": url, "error_code": "outside_platform_scope"}
+        if self.journal.scheduler.finish(url, body):
+            self.journal.counters.provider_failures += 1
+        body, content, digest = _normalize_recovery_body(
+            body, limit=limit, counters=self.journal.counters,
+            read_started_at=read_started_at,
+        )
+        matches, duplicate = _assess_recovery_body(
+            body, content=content, digest=digest, url=url,
+            phase=phase, query=self.journal.query, plan=self.official_plan,
+            markers=self.initial_plan.markers,
+            literal_topic=self.initial_plan.literal_topic, body_digests=body_digests,
+        )
+        return _RecoveryReadResult(body, content, digest, matches, duplicate)
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -900,7 +967,6 @@ def recover_public_research(
     domains = initial_plan.domains
     doc_domains = initial_plan.doc_domains
     markers = initial_plan.markers
-    literal_topic = initial_plan.literal_topic
     phases = initial_plan.phases
     scoped = initial_plan.scoped
     allowed_sites = initial_plan.allowed_sites
@@ -916,6 +982,7 @@ def recover_public_research(
     plan = None if scoped else official_plan(query)
     if plan and getattr(gateway, "supports_official_metadata", False) is True:
         phases.insert(0, _Phase("official_resolver", query, 2))
+    reader = _AdmittedRecoveryReader(bounded_calls, journal, initial_plan, plan)
 
     # Coverage of the *planned questions* and of the *kind* of source the
     # question asks for. Both signals are lexical and advisory: they can stop a
@@ -1160,48 +1227,14 @@ def recover_public_research(
                 counters.reads += 1
                 phase_reads += 1
                 last_novel += 1
-                read_started_at = datetime.now(timezone.utc).isoformat()
-                read_seconds = read_budget_seconds(
-                    url,
-                    remaining=deadline - monotonic(),
-                    page_seconds=8.0,
+                result_read = reader.read(
+                    url, limit=limit, phase=phase, body_digests=body_digests,
                 )
-                try:
-                    body = invoke(
-                        lambda: gateway.read(
-                            url,
-                            max_chars=limit,
-                            timeout=read_seconds,
-                        ),
-                        cap_seconds=read_seconds,
-                    )
-                    if not isinstance(body, dict):
-                        raise ValueError("invalid_read_result")
-                except (RecoveryCancelled, RecoveryDeadline):
-                    calls.append({"name": "web_read", "arguments": {"url": url, "max_chars": limit},
-                                  "result": {"ok": False, "url": url, "error_code": "read_interrupted",
-                                             "read_started_at": read_started_at,
-                                             "read_completed_at": datetime.now(timezone.utc).isoformat()}})
-                    raise
-                except Exception as exc:
-                    body = {
-                        "ok": False,
-                        "url": url,
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
-                if body.get("ok") is True and not platform_read_allowed(body, url, allowed_sites):
-                    body = {"ok": False, "url": url, "error_code": "outside_platform_scope"}
-                if scheduler.finish(url, body):
-                    counters.provider_failures += 1
-                body, content, digest = _normalize_recovery_body(
-                    body, limit=limit, counters=counters,
-                    read_started_at=read_started_at,
-                )
-                matches, duplicate = _assess_recovery_body(
-                    body, content=content, digest=digest, url=url,
-                    phase=phase, query=query, plan=plan, markers=markers,
-                    literal_topic=literal_topic, body_digests=body_digests,
-                )
+                body = result_read.body
+                content = result_read.content
+                digest = result_read.digest
+                matches = result_read.matches
+                duplicate = result_read.duplicate
                 if duplicate:
                     last_novel -= 1
                 body_digests.add(digest)
