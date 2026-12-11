@@ -777,6 +777,51 @@ def _prepare_tool_calls(raw_calls: list[Any]) -> list[dict[str, Any]]:
     return prepared
 
 
+def _append_tool_results(
+    prepared: list[dict[str, Any]],
+    message: Any,
+    *,
+    evidence: list[dict[str, Any]],
+    transcript: list[dict[str, Any]],
+) -> None:
+    """Publish resolved entries in call order; leave undispatched entries out."""
+    assistant_calls: list[dict[str, Any]] = []
+    for entry in prepared:
+        result = entry["result"]
+        if result is None:
+            # A batch cancelled before dispatch has no result to report.
+            continue
+        name = entry["name"]
+        arguments = entry["arguments"]
+        call_id = entry["call_id"]
+        evidence.append({"name": name, "arguments": arguments, "result": result})
+        assistant_calls.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": entry["raw_arguments"],
+                },
+            }
+        )
+        transcript.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps(result, ensure_ascii=False),
+            }
+        )
+    transcript.insert(
+        len(transcript) - len(assistant_calls),
+        {
+            "role": "assistant",
+            "content": getattr(message, "content", None) or "",
+            "tool_calls": assistant_calls,
+        },
+    )
+
+
 def run_tool_loop(
     messages: list[dict],
     *,
@@ -1105,41 +1150,7 @@ def run_tool_loop(
         if stop_state is not None:
             stop_state["model_calls"] = model_calls
 
-        assistant_calls: list[dict[str, Any]] = []
-        for entry in prepared:
-            result = entry["result"]
-            if result is None:
-                # A batch cancelled before dispatch has no result to report.
-                continue
-            name = entry["name"]
-            arguments = entry["arguments"]
-            call_id = entry["call_id"]
-            evidence.append({"name": name, "arguments": arguments, "result": result})
-            assistant_calls.append(
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": entry["raw_arguments"],
-                    },
-                }
-            )
-            transcript.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": json.dumps(result, ensure_ascii=False),
-                }
-            )
-        transcript.insert(
-            len(transcript) - len(assistant_calls),
-            {
-                "role": "assistant",
-                "content": getattr(message, "content", None) or "",
-                "tool_calls": assistant_calls,
-            },
-        )
+        _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
         if not cancelled_mid_round and state_provider is not None and _round + 1 < max(1, max_rounds):
             block = state_provider(list(evidence), _round + 2)
             if block:
