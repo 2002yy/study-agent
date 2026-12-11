@@ -133,18 +133,21 @@ def test_detailed_search_prefers_canonical_variant_and_stops_after_results(monke
 
 def test_provider_fallbacks_share_one_bounded_search_budget(monkeypatch):
     gateway = GeneralWebGateway(search_strategy="fallback")
-    clock = iter((0.0, 0.0, 7.9, 8.0))
+    clock = [0.0]
     captured: dict[str, float] = {}
 
     monkeypatch.setenv("WEB_ENABLE_SEARXNG", "true")
     monkeypatch.setenv("WEB_SEARCH_PROVIDER_TIMEOUT_SECONDS", "6")
     monkeypatch.setenv("WEB_SEARCH_TOTAL_TIMEOUT_SECONDS", "8")
-    monkeypatch.setattr("src.web.tool_gateway.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("src.web.tool_gateway.time.monotonic", lambda: clock[0])
     monkeypatch.setattr("src.web.tool_gateway.searxng_enabled", lambda: True)
-    monkeypatch.setattr(
-        "src.web.tool_gateway.search_searxng",
-        lambda _query, *, timeout, **_kwargs: captured.update(timeout=timeout) or [],
-    )
+    def slow_provider(_query, *, timeout, **_kwargs):
+        captured["timeout"] = timeout
+        # Model elapsed provider work, not the number of clock observations.
+        clock[0] = 7.9
+        return []
+
+    monkeypatch.setattr("src.web.tool_gateway.search_searxng", slow_provider)
     monkeypatch.setattr(
         "src.web.tool_gateway.get_last_searxng_error", lambda: "provider_timeout"
     )

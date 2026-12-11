@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 import os
 import re
 import subprocess
+from threading import Lock
 import time
 from typing import Any
 from urllib.error import HTTPError
@@ -31,11 +32,21 @@ from src.news.search_sources.searxng_source import (
 from src.web.deepseek_web_tools import fetch_deepseek, search_deepseek
 from src.web.github_reader import GitHubSourceReader
 from src.web.github_snapshot import GitHubRepositorySnapshotter
+from src.web.http_admission import HttpAdmission, _limit
 from src.web.query_normalizer import normalize_web_query
 from src.web.read_budget import read_budget_seconds
 from src.web.research.read_adequacy import classify_video_page
 from src.web.search_router import DUAL, route_search
 from src.web.site_pool import SiteProfile, enabled_platforms, platform_index_domain, platform_search_query, take_outcomes
+
+
+# Independent of pinned HTTP capacity; this limits provider calls, not sockets.
+_SEARCH_ADMISSION = HttpAdmission(
+    _limit("WEB_SEARCH_GLOBAL_MAX_CALLS", 4, 16),
+    _limit("WEB_SEARCH_GLOBAL_MAX_PER_PROVIDER", 2, 8),
+)
+# Optional browser enrichment must not grow an unbounded backlog of lane threads.
+_BROWSER_LANE_SLOT = Lock()
 
 
 def _env_float(
@@ -73,6 +84,8 @@ def _search_failure_kind(error: str) -> str:
         return "http_status"
     if "search_budget_exhausted" in value:
         return "search_budget_exhausted"
+    if "provider_busy" in value:
+        return "provider_busy"
     return "provider_error"
 
 
@@ -589,13 +602,29 @@ class GeneralWebGateway:
             scope, _, phrase = focused.partition(" ")
             return self.search_site(phrase, site_key=scope.removeprefix("platform:"),
                                     max_results=limit, deadline=deadline)
-        lane = self._start_browser_lane(focused, limit) if deadline is None and not index_only else None
-        outcome = (
-            self._search_single(focused, limit) if deadline is None and not index_only
-            else self._search_single(focused, limit, deadline=deadline, index_only=index_only)
+        lane_skip: dict[str, Any] = {}
+        lane = (
+            self._start_browser_lane(focused, limit, skip=lane_skip)
+            if deadline is None and not index_only else None
         )
+        try:
+            outcome = (
+                self._search_single(focused, limit) if deadline is None and not index_only
+                else self._search_single(focused, limit, deadline=deadline, index_only=index_only)
+            )
+        except BaseException:
+            if lane is not None:
+                lane.executor.shutdown(wait=False, cancel_futures=True)
+            raise
         if lane is not None:
             outcome = self._merge_browser_lane(outcome, lane, limit)
+        elif lane_skip:
+            outcome["dual_channel"] = lane_skip
+            outcome["provider_outcomes"] = [
+                *outcome.get("provider_outcomes", []),
+                {"provider": f"browser_{lane_skip['engine']}", "status": "skipped",
+                 "reason": lane_skip["reason"], "result_count": 0},
+            ]
         results = list(outcome["results"])
         filtered_count = outcome.get("domain_filtered_count", 0)
         provider_errors = list(outcome["provider_errors"])
@@ -606,9 +635,19 @@ class GeneralWebGateway:
             reason = "results_found"
         elif not providers_enabled:
             status = "unavailable"
-            reason = "no_search_provider_enabled"
-        elif provider_errors and len(provider_errors) >= len(
-            outcome["providers_attempted"]
+            if any("provider_busy" in error for error in provider_errors):
+                reason = "providers_busy"
+            elif any("search_budget_exhausted" in error for error in provider_errors):
+                reason = "search_budget_exhausted"
+            else:
+                reason = "no_search_provider_enabled"
+        elif outcomes and any(row.get("status") == "empty" for row in outcomes):
+            # Skipped/disabled providers are not failed attempts; an actual empty
+            # response remains distinguishable from a transport failure.
+            status = "empty"
+            reason = "providers_returned_no_results"
+        elif provider_errors and (
+            bool(outcomes) or len(provider_errors) >= len(outcome["providers_attempted"])
         ):
             status = "unavailable"
             reason = "providers_failed"
@@ -734,7 +773,9 @@ class GeneralWebGateway:
             "site_route": {"target": site.key},
         }
 
-    def _start_browser_lane(self, query: str, limit: int) -> _BrowserLane | None:
+    def _start_browser_lane(
+        self, query: str, limit: int, *, skip: dict[str, Any] | None = None,
+    ) -> _BrowserLane | None:
         """Start the browser channel alongside the fast one, when shape says so."""
 
         if self.search_strategy in {"browse_sites", "browser_first", "deepseek_first"}:
@@ -751,8 +792,31 @@ class GeneralWebGateway:
         engine = (os.getenv("WEB_DUAL_CHANNEL_ENGINE") or "bing").strip().lower()
         started = time.monotonic()
         deadline = started + total
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser-lane")
-        future = executor.submit(_browser_search, query, limit, total, engine)
+        if not _BROWSER_LANE_SLOT.acquire(blocking=False):
+            if skip is not None:
+                skip.update(route=DUAL, engine=engine, status="skipped",
+                            reason="browser_lane_busy", browser_rows=0)
+            return None
+        executor = None
+        try:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser-lane")
+
+            def run_lane() -> tuple[list[dict[str, str]], str]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return [], "browse:timeout"
+                return _browser_search(query, limit, remaining, engine)
+
+            future = executor.submit(run_lane)
+        except BaseException:
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
+            _BROWSER_LANE_SLOT.release()
+            raise
+        # Capture the acquired slot rather than looking up a mutable global later.
+        # Caller timeout does not imply that the actual browser work stopped.
+        slot = _BROWSER_LANE_SLOT
+        future.add_done_callback(lambda _: slot.release())
         return _BrowserLane(
             executor=executor,
             future=future,
@@ -770,6 +834,24 @@ class GeneralWebGateway:
         Every row still needs an ordinary ``web_read`` to support an answer.
         """
 
+        fast_urls = {
+            str(row.get("url") or "") for row in outcome.get("results", [])
+            if row.get("url")
+        }
+        if len(fast_urls) >= limit and not lane.future.done():
+            # Fast rows have absolute priority in this merge. Waiting cannot
+            # change the delivered rows once their unique URLs fill the limit.
+            cancelled = lane.future.cancel()
+            lane.executor.shutdown(wait=False, cancel_futures=True)
+            outcome["dual_channel"] = {
+                "route": DUAL, "engine": lane.engine, "status": "skipped",
+                "reason": "fast_results_full", "browser_rows": 0,
+                "cancelled_before_start": cancelled,
+                "elapsed_ms": int((time.monotonic() - lane.started) * 1000),
+                "deadline_ms": int((lane.deadline - lane.started) * 1000),
+            }
+            return outcome
+
         merge_seconds = max(0.0, lane.deadline - time.monotonic())
         rows: list[dict[str, str]] = []
         error = ""
@@ -782,7 +864,7 @@ class GeneralWebGateway:
         except Exception as exc:  # noqa: BLE001 - a lane failure is diagnostic
             error = type(exc).__name__
         finally:
-            lane.executor.shutdown(wait=False)
+            lane.executor.shutdown(wait=False, cancel_futures=True)
         elapsed_ms = int((time.monotonic() - lane.started) * 1000)
         source_label = f"browser_{lane.engine}"
         clean = [
@@ -810,7 +892,7 @@ class GeneralWebGateway:
         outcomes = list(outcome.get("provider_outcomes") or [])
         outcomes.append(
             {
-                "provider": "browser_bing",
+                "provider": source_label,
                 "status": (
                     "ok" if clean
                     else "empty" if kind == "no_results"
@@ -823,13 +905,13 @@ class GeneralWebGateway:
         )
         outcome["provider_outcomes"] = outcomes
         attempted = list(outcome.get("providers_attempted") or [])
-        if "browser_bing" not in attempted:
-            attempted.append("browser_bing")
+        if source_label not in attempted:
+            attempted.append(source_label)
         outcome["providers_attempted"] = attempted
         if error:
             outcome["provider_errors"] = [
                 *(outcome.get("provider_errors") or []),
-                f"browser_bing:{error}",
+                f"{source_label}:{error}",
             ]
         outcome["dual_channel"] = {
             "route": DUAL,
@@ -870,6 +952,8 @@ class GeneralWebGateway:
         provider_outcomes: list[dict[str, Any]] = []
         results: list[dict[str, str]] = []
         saw_available_provider = False
+        unavailable_reason = ""
+        dual_channel_traces: list[dict[str, Any]] = []
         variant_traces: list[dict[str, Any]] = []
         adopted_query: str | None = None
         adopted_trace: dict[str, Any] = {}
@@ -891,8 +975,12 @@ class GeneralWebGateway:
             trace = merge_trace(exact)
             if trace:
                 variant_traces.append({"query": variant, **trace})
+            if exact.get("dual_channel"):
+                dual_channel_traces.append({"query": variant, **exact["dual_channel"]})
             if exact["status"] != "unavailable":
                 saw_available_provider = True
+            else:
+                unavailable_reason = str(exact.get("reason") or "")
             for error in exact.get("provider_errors", []):
                 if error and error not in provider_errors:
                     provider_errors.append(str(error))
@@ -915,7 +1003,10 @@ class GeneralWebGateway:
         elif not saw_available_provider:
             status = "unavailable"
             reason = (
-                "providers_failed" if provider_errors else "no_search_provider_enabled"
+                unavailable_reason
+                if unavailable_reason in {"providers_busy", "search_budget_exhausted"}
+                else "search_budget_exhausted" if "search_budget_exhausted" in provider_errors
+                else "providers_failed" if provider_errors else "no_search_provider_enabled"
             )
         else:
             status = "empty"
@@ -930,6 +1021,16 @@ class GeneralWebGateway:
             "provider_outcomes": provider_outcomes,
             "searched_at": current.isoformat(),
         }
+        if dual_channel_traces:
+            payload["dual_channel_traces"] = dual_channel_traces
+            if adopted_query is not None:
+                adopted_dual = next(
+                    (row for row in dual_channel_traces if row["query"] == adopted_query), None
+                )
+                if adopted_dual is not None:
+                    payload["dual_channel"] = {
+                        key: value for key, value in adopted_dual.items() if key != "query"
+                    }
         if variant_traces:
             payload["merge_traces"] = variant_traces
             payload["adopted_query"] = adopted_query
@@ -1057,9 +1158,25 @@ class GeneralWebGateway:
             if not timeout:
                 record_skip(name, "search_budget_exhausted")
                 continue
-            attempted.append(name)
+            if name in {"browse", "browse_sites"}:
+                # Browser commands have their own shared admission at execution.
+                attempted.append(name)
+                rows, error = fetch(query, limit, timeout)
+            else:
+                provider_deadline = time.monotonic() + timeout
+                # A busy provider should not consume the whole fallback budget.
+                with _SEARCH_ADMISSION.acquire(
+                    name, min(provider_deadline, time.monotonic() + 0.25)
+                ) as admitted:
+                    remaining = provider_deadline - time.monotonic()
+                    if admitted <= 0 or remaining < 0.25:
+                        reason = "provider_busy" if remaining >= 0.25 else "search_budget_exhausted"
+                        errors.append(f"{name}:{reason}")
+                        record_skip(name, reason)
+                        continue
+                    attempted.append(name)
+                    rows, error = fetch(query, limit, remaining)
             fallback_used = fallback_used or index > 0
-            rows, error = fetch(query, limit, timeout)
             counts[name] = len(rows)
             kind = _search_failure_kind(error) if error else "no_results"
             if error in {"browse:human_action_required", "browse:login_required"}:
