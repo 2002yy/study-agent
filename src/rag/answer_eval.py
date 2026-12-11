@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.rag.eval import _source_matches
+from src.rag.eval import _mean, _mean_bool, _source_matches, _unique_sources
 
 
 @dataclass(frozen=True)
@@ -377,31 +376,5 @@ def _matches_any_source(source: str, expected_sources: tuple[str, ...]) -> bool:
     return any(_source_matches(source, expected) for expected in expected_sources)
 
 
-def _unique_sources(sources: tuple[str, ...]) -> tuple[str, ...]:
-    seen: set[str] = set()
-    unique: list[str] = []
-    for source in sources:
-        normalized = source.replace("\\", "/")
-        if normalized in seen:
-            continue
-        seen.add(normalized)
-        unique.append(source)
-    return tuple(unique)
-
-
 def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
-
-
-def _mean(values: Iterable[float]) -> float:
-    resolved = list(values)
-    if not resolved:
-        return 0.0
-    return round(sum(resolved) / len(resolved), 6)
-
-
-def _mean_bool(values: Iterable[bool]) -> float:
-    resolved = list(values)
-    if not resolved:
-        return 0.0
-    return round(sum(1 for value in resolved if value) / len(resolved), 6)
