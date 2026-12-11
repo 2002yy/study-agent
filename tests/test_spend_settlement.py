@@ -234,10 +234,12 @@ def test_a_failed_migration_30_leaves_no_audit_table_behind(tmp_path):
 
 
 def test_the_write_connection_enforces_the_foreign_key(database):
-    """The FK is a storage fact, not a repository convention."""
+    """Check the actual repository connection, not a separately configured one."""
 
-    with sqlite3.connect(database) as connection:
-        connection.execute("PRAGMA foreign_keys = ON")
+    connection = SpendSettlementRepository(database, busy_timeout_ms=1234)._connect()
+    try:
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 1234
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
             connection.execute(
                 "INSERT INTO llm_spend_settlements("
@@ -245,6 +247,8 @@ def test_the_write_connection_enforces_the_foreign_key(database):
                 ") VALUES ('missing', 'missing', 1, 'unresolved', '', ?)",
                 (NOW,),
             )
+    finally:
+        connection.close()
 
 
 # -- cost semantics: unknown is not zero ------------------------------------------
@@ -890,3 +894,33 @@ def test_a_cost_without_a_basis_is_refused_before_the_store(monkeypatch, databas
         assert _reserve_through(adapter) == RESERVED
         with pytest.raises(ValueError, match="invalid_cost_basis"):
             adapter.settle("key-1", outcome=SETTLEMENT_UNRESOLVED, cost_micros=10)
+
+
+@pytest.mark.parametrize("store", ["reservation", "settlement"])
+@pytest.mark.parametrize("retries", [0, 2])
+def test_spend_storage_busy_retries_stop_at_configured_boundary(database, monkeypatch, store, retries):
+    from src.infrastructure.sqlite.spend_ledger import _BusyDatabase, SpendLedgerUnavailable
+    from src.infrastructure.sqlite.spend_settlement import _BusyStore, SettlementUnavailable
+
+    attempts = []
+    if store == "reservation":
+        instance = SpendLedger(database, busy_retries=retries)
+        busy, unavailable = _BusyDatabase, SpendLedgerUnavailable
+        method = "_reserve_once"
+        call = _reserve
+    else:
+        instance = SpendSettlementRepository(database, busy_retries=retries)
+        busy, unavailable = _BusyStore, SettlementUnavailable
+        method = "_settle_once"
+        call = _settle
+
+    def blocked(*args, **kwargs):
+        attempts.append(1)
+        raise busy("database locked")
+
+    monkeypatch.setattr(instance, method, blocked)
+    with pytest.raises(unavailable, match=f"after {retries + 1} attempts: database locked"):
+        call(instance)
+    assert len(attempts) == retries + 1
+    assert not _rows(database, "SELECT * FROM llm_spend_reservations")
+    assert not _rows(database, "SELECT * FROM llm_spend_settlements")
