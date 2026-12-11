@@ -32,7 +32,7 @@ from src.domain.answer_claims import (
     deterministic_claim_id,
     rejected_answer_claim_snapshot,
 )
-from src.web.research.evidence_gate import STRONG_EVIDENCE_THRESHOLD
+from src.web.research.evidence_gate import STRONG_EVIDENCE_THRESHOLD, parse_evidence_strength
 
 BINDER_SCHEMA_VERSION = "answer-claim-binder-v3"
 ANSWER_CLAIM_BINDER_PRODUCER = "answer_claim_binder_v3"
@@ -815,22 +815,10 @@ def _grounding_text(value: Any) -> str:
 def _positive_support_confidence(row: AnswerClaimBindingRow) -> float | None:
     if _clean_text(row.relation) != "supports":
         return None
-    strength = _parse_strength(row.strength)
+    strength = parse_evidence_strength(row.strength)
     if strength is None or strength < STRONG_EVIDENCE_THRESHOLD:
         return None
     return strength
-
-
-def _parse_strength(value: Any) -> float | None:
-    if isinstance(value, str) and value.strip().lower() == "strong":
-        return 1.0
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    if parsed < 0 or parsed > 1:
-        return None
-    return parsed
 
 
 def _segment_ref(index: int) -> str:

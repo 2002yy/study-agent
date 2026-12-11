@@ -114,6 +114,9 @@ _RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "src/web/research/*browser*",
             "src/web/research/*crawl4ai*",
+            "src/web/browse_read.py",
+            "src/web/browse_search.py",
+            "tests/test_browse_read.py",
             "tests/test_browser_*",
             "tests/fixtures/research_quality/browser_*",
         ),

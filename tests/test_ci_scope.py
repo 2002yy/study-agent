@@ -298,15 +298,18 @@ def test_stable_fields_are_all_present():
 
 
 def test_research_crawler_requires_research_browser_but_never_frontend_e2e():
-    # The whole point of the split: a path containing "browser" describes the research
-    # crawler, not the frontend, so it must not demand Playwright Golden Journeys.
-    crawler = classify(['src/web/research/crawl4ai_worker.py'])
-    assert crawler['research_browser_required'] is True
-    assert crawler['frontend_e2e_required'] is False
-    assert crawler['frontend_required'] is False
-    assert crawler['frontend_e2e_specs'] == []
-    # The deprecated alias now tracks the frontend E2E tier, not the crawler category.
-    assert crawler['browser_required'] is False
+    # Active research browser paths are not frontend Playwright surfaces.
+    for path in (
+        "src/web/browse_read.py",
+        "src/web/browse_search.py",
+        "tests/test_browse_read.py",
+    ):
+        crawler = classify([path])
+        assert crawler["research_browser_required"] is True, path
+        assert crawler["frontend_e2e_required"] is False, path
+        assert crawler["frontend_required"] is False, path
+        assert crawler["frontend_e2e_specs"] == [], path
+        assert crawler["browser_required"] is False, path
 
     plain = classify(['src/web/research/runtime.py'])
     assert plain['research_browser_required'] is False

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from src.web.research.contracts import (
     ConflictGap,
@@ -16,6 +16,19 @@ from src.web.research.contracts import (
 
 EvidenceGateStatus = Literal["pass", "block", "partial"]
 STRONG_EVIDENCE_THRESHOLD = 0.7
+
+
+def parse_evidence_strength(value: Any) -> float | None:
+    """Parse the existing numeric or legacy strong support representation."""
+    if isinstance(value, str) and value.strip().lower() == "strong":
+        return 1.0
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed < 0 or parsed > 1:
+        return None
+    return parsed
 
 
 @dataclass(frozen=True)

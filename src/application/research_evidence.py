@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
-from src.web.research.evidence_gate import STRONG_EVIDENCE_THRESHOLD
+from src.web.research.evidence_gate import STRONG_EVIDENCE_THRESHOLD, parse_evidence_strength
 from src.web.research.steering import is_active_claim_engine_context
 
 _ITEM_FIELDS = (
@@ -225,20 +225,8 @@ def _brief_allows_full_publication(brief: Mapping[str, Any]) -> bool:
 def _row_is_positive_strong_support(row: Mapping[str, Any]) -> bool:
     if _scalar_text(row.get("relation")) != "supports":
         return False
-    strength = _support_strength(row.get("strength"))
+    strength = parse_evidence_strength(row.get("strength"))
     return strength is not None and strength >= STRONG_EVIDENCE_THRESHOLD
-
-
-def _support_strength(value: Any) -> float | None:
-    if isinstance(value, str) and value.strip().lower() == "strong":
-        return 1.0
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    if parsed < 0 or parsed > 1:
-        return None
-    return parsed
 
 
 def _sequence(value: Any) -> tuple[Any, ...]:
