@@ -15,8 +15,8 @@ import time
 from typing import Any, Callable
 from urllib.request import ProxyHandler, build_opener
 
-BASE = 'a2b6cc8173c911835fdd383792b66c951714743c'
-CANDIDATE = '73a078c80920b6b64f27adf8fa509dabd99fe87f'
+BASE = 'a2b6cc8173c911835fdd383792b66c951714743c'  # pragma: allowlist secret
+CANDIDATE = '73a078c80920b6b64f27adf8fa509dabd99fe87f'  # pragma: allowlist secret
 ARMS = [('A', 2, 0, False), ('A2', 2, 2, False), ('B', 4, 2, False), ('C', 8, 2, False), ('D', 8, 2, True), ('E', 16, 4, True)]
 WORKLOADS = {
     'distributed': [('web_read', str(i), 20) for i in range(16)],
@@ -28,7 +28,18 @@ Counter = collections.Counter
 
 def load_dispatch(source):
     node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == '_dispatch_prepared_tools')
-    scope = dict(globals())
+    # The extracted production function has these external dependencies.
+    # Make them explicit so lint can see the imports and missing dependencies
+    # cannot accidentally be satisfied by unrelated benchmark globals.
+    scope = {
+        "Any": Any,
+        "Callable": Callable,
+        "Counter": Counter,
+        "FIRST_COMPLETED": FIRST_COMPLETED,
+        "Future": Future,
+        "ThreadPoolExecutor": ThreadPoolExecutor,
+        "wait": wait,
+    }
     exec(compile(ast.Module(body=[node], type_ignores=[]), '<dispatcher>', 'exec'), scope)
     return scope[node.name]
 

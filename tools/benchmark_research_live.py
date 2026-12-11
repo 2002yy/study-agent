@@ -16,8 +16,8 @@ if str(ROOT) not in sys.path:
 
 from tools.research_benchmark_pairs import STATES, paired_summary
 
-BASE = "a2b6cc8173c911835fdd383792b66c951714743c"
-CANDIDATE = "73a078c80920b6b64f27adf8fa509dabd99fe87f"
+BASE = "a2b6cc8173c911835fdd383792b66c951714743c"  # pragma: allowlist secret
+CANDIDATE = "73a078c80920b6b64f27adf8fa509dabd99fe87f"  # pragma: allowlist secret
 ARMS = {
     "A": (BASE, 2, False),
     "C": (CANDIDATE, 8, False),
