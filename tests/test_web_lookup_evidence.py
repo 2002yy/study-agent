@@ -71,3 +71,19 @@ def test_bounded_read_and_environment_budget_are_still_strict():
     assert (budget.max_reads, budget.max_chars_per_source, budget.max_total_chars) == (
         8, 500, 16000,
     )
+
+
+def test_repository_timestamp_parsing_keeps_utc_and_invalid_value_contract():
+    from datetime import datetime, timezone
+
+    from src.domain.runtime_entities import parse_utc_timestamp
+    from src.repositories.learning_closure_repository import _parse_timestamp as learning_parse
+    from src.repositories.web_lookup_repository import _parse_timestamp as lookup_parse
+
+    expected = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    for parse in (parse_utc_timestamp, learning_parse, lookup_parse):
+        assert parse("2026-01-02T03:04:05") == expected
+        assert parse("2026-01-02T11:04:05+08:00") == expected
+        assert parse("2026-01-02T03:04:05Z") == expected
+        assert parse("2026-01-02T03:04:05+00:00").tzinfo is timezone.utc
+        assert all(parse(value) is None for value in (None, "", 0, "invalid"))
