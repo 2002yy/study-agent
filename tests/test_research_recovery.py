@@ -1118,3 +1118,102 @@ def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monke
         assert result.body["error_code"] == "outside_platform_scope"
     if case == "provider_failure":
         assert result.body["error"] == "TimeoutError: read timeout"
+
+
+def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monkeypatch):
+    import re
+
+    import src.web.research_recovery as recovery
+
+    query = "opus5.5"
+    scope = ("test_platform",)
+    initial = recovery._build_initial_search_plan(
+        query, None, STANDARD_BUDGET, multi_facet=False,
+    )
+    from dataclasses import replace
+    initial = replace(initial, scoped=True, allowed_sites=scope,
+                      markers=[re.compile("5[.]5")], domains=())
+    scheduler = recovery.CandidateScheduler()
+    counters = recovery._RecoveryCounters()
+    journal = recovery._RecoveryJournal(
+        query, STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
+    )
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
+    )
+    selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, None, False)
+    old = {"url": "https://example.org/old", "title": "older model"}
+    exact = {"url": "https://example.net/exact", "title": "opus 5.5"}
+    refused = {"url": "https://example.net/refused", "title": "unrelated"}
+    outside = {"url": "https://outside.example.com/page"}
+    monkeypatch.setattr(recovery, "platform_url_allowed",
+                        lambda url, keys: keys == scope and url != outside["url"])
+
+    def assess(items, *, canonical_query):
+        assert items == [old, exact, refused]
+        assert canonical_query == initial.rewritten
+        return ([
+            {"item": item, "assessment": {"url": item["url"], "worth_reading": True,
+                                         "relevance": score}}
+            for item, score in [(old, 10), (exact, 1)]
+        ], [{"item": refused, "assessment": {"url": refused["url"],
+                                             "rejection_reason": "unrelated"}}])
+
+    monkeypatch.setattr(recovery, "assess_sources", assess)
+    selected = selection.select(
+        {"results": [old, exact, refused, outside, "invalid"]},
+        recovery._Phase("semantic_query", query, 1),
+    )
+    assert [row["item"] for row in selected] == [exact, old]
+    assert outside["url"] not in journal.dispositions
+    assert journal.dispositions[exact["url"]]["state"] == "eligible"
+    assert journal.dispositions[refused["url"]]["state"] == "filtered"
+    assert journal.calls[-1]["result"]["reason"] == "unrelated"
+    assert counters.reads == counters.searches == 0 and not scheduler.urls
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("private", "unrelated_or_invalid_candidate"),
+    ("unworthy", "unrelated_or_invalid_candidate"),
+    ("homepage", "generic_homepage_for_version_question"),
+    ("attempted", "already_attempted_url"),
+    ("official_seed", ""),
+    ("normal", ""),
+])
+def test_candidate_eligibility_does_not_reserve_read_budget(case, expected):
+    import re
+    from dataclasses import replace
+
+    import src.web.research_recovery as recovery
+
+    query = "opus5.5"
+    url = ("http://127.0.0.1/private" if case == "private" else
+           "https://example.org/" if case == "homepage" else
+           "https://example.org/page")
+    initial = replace(recovery._build_initial_search_plan(
+        query, None, STANDARD_BUDGET, multi_facet=False,
+    ), markers=[re.compile("5[.]5")])
+    scheduler = recovery.CandidateScheduler()
+    if case == "attempted":
+        scheduler.begin(url)
+    before = scheduler.snapshot()
+    counters = recovery._RecoveryCounters()
+    journal = recovery._RecoveryJournal(
+        query, STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
+    )
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
+    )
+    plan = recovery.OfficialPlan("opus", "5.5", (url,)) if case == "official_seed" else None
+    selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, plan, False)
+    candidate = {"assessment": {"url": url, "worth_reading": case not in {"unworthy", "official_seed"}}}
+    actual = selection.eligible_url(candidate, "official_resolver" if plan else "initial")
+    assert actual == ("" if expected else url)
+    assert counters.reads == counters.recovery_reads == counters.used_chars == 0
+    assert scheduler.snapshot() == before
+    if expected:
+        assert journal.calls[-1]["result"]["reason"] == expected
+    else:
+        assert not journal.calls
+    if plan:
+        assert candidate["assessment"]["worth_reading"] is True
