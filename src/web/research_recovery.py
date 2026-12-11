@@ -934,6 +934,78 @@ class _AdmittedRecoveryReader:
         return _RecoveryReadResult(body, content, digest, matches, duplicate)
 
 
+@dataclass
+class _RecoveryCandidateSelection:
+    """Own discovery fallback and candidate ranking; never reserve a read slot."""
+
+    boundary: _BoundedRecoveryCalls
+    journal: _RecoveryJournal
+    initial_plan: _InitialSearchPlan
+    official_plan: OfficialPlan | None
+    multi_facet: bool
+    official_index_cache: dict[str, dict[str, object]] = field(default_factory=dict)
+
+    def select(self, result: dict[str, Any], step: _Phase) -> list[dict[str, Any]]:
+        items = result.get("results")
+        candidates = (
+            [v for v in items if isinstance(v, dict)
+             and platform_url_allowed(str(v.get("url") or v.get("link") or ""), self.initial_plan.allowed_sites)]
+            if isinstance(items, list)
+            else []
+        )
+        # An official directory is a bounded discovery fallback when a
+        # planned facet has no discovered, topic-specific official page.
+        # Search errors stay visible in the original web_search event.
+        # Directory HTML is never evidence and never enters the writer.
+        if not self.initial_plan.scoped and step.kind == "semantic_query" and self.initial_plan.query_plan:
+            candidates = _recover_official_index_candidates(
+                candidates, search_query=step.query, calls=self.journal.calls,
+                official_index_cache=self.official_index_cache, invoke=self.boundary.invoke,
+            )
+        for item in candidates:
+            self.journal.disposition(str(item.get("url") or item.get("link") or ""), "discovered")
+        # Rank this phase's results against the question it searched for.
+        # The full multi-facet user question dilutes short, exact hits such
+        # as an official backup page with unrelated deployment terms.
+        selected, rejected = assess_sources(
+            candidates,
+            canonical_query=step.query if self.multi_facet else self.initial_plan.rewritten,
+        )
+        for row in selected:
+            self.journal.disposition(str(row["assessment"].get("url") or ""), "eligible")
+        for candidate in rejected:
+            self.journal.reject(
+                str(candidate["assessment"].get("url", "")),
+                candidate["assessment"]["rejection_reason"],
+            )
+        selected = self.journal.scheduler.order(selected, self.initial_plan.domains)
+        if self.initial_plan.markers:
+            # Exact named versions outrank adjacent versions.
+            selected.sort(key=lambda row: not any(marker.search(
+                str(row["item"].get("title", "")) + " " + str(row["item"].get("snippet", ""))
+                + " " + str(row["assessment"].get("url", ""))) for marker in self.initial_plan.markers))
+        return selected
+
+    def eligible_url(self, candidate: dict[str, Any], phase: str) -> str:
+        """Return a readable candidate URL, or record the existing refusal."""
+        assessment = candidate["assessment"]
+        url = _public_url(assessment.get("url"))
+        # Registry seeds use exact project/paper identity, not lexical
+        # overlap between a human paper title and its numeric arXiv URL.
+        if phase == "official_resolver" and self.official_plan and url in self.official_plan.urls:
+            assessment["worth_reading"] = True
+        if not url or not assessment.get("worth_reading"):
+            self.journal.reject(url, "unrelated_or_invalid_candidate")
+            return ""
+        if self.initial_plan.markers and urlparse(url).path.rstrip("/") in {"", "/en", "/zh-CN"}:
+            self.journal.reject(url, "generic_homepage_for_version_question")
+            return ""
+        if rejection := self.journal.scheduler.rejection(url):
+            self.journal.reject(url, rejection)
+            return ""
+        return url
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -951,25 +1023,21 @@ def recover_public_research(
     deadline = min(started + budget.hard_seconds, answer_deadline or float("inf")) - budget.finalization_reserve
     scheduler = CandidateScheduler()
     body_digests: set[str] = set()
-    official_index_cache: dict[str, dict[str, object]] = {}
     covered: set[int] = set()
     counters = _RecoveryCounters()
     journal = _RecoveryJournal(query, budget, started, monotonic, counters, scheduler)
     calls = journal.calls
     disposition = journal.disposition
-    reject = journal.reject
     record_gap = journal.record_gap
     initial_plan = _build_initial_search_plan(
         query, query_plan, budget, multi_facet=multi_facet,
     )
     user_urls = initial_plan.user_urls
-    rewritten = initial_plan.rewritten
     domains = initial_plan.domains
     doc_domains = initial_plan.doc_domains
     markers = initial_plan.markers
     phases = initial_plan.phases
     scoped = initial_plan.scoped
-    allowed_sites = initial_plan.allowed_sites
     query_plan = initial_plan.query_plan
 
     bounded_calls = _BoundedRecoveryCalls(
@@ -983,6 +1051,9 @@ def recover_public_research(
     if plan and getattr(gateway, "supports_official_metadata", False) is True:
         phases.insert(0, _Phase("official_resolver", query, 2))
     reader = _AdmittedRecoveryReader(bounded_calls, journal, initial_plan, plan)
+    candidate_selection = _RecoveryCandidateSelection(
+        bounded_calls, journal, initial_plan, plan, multi_facet,
+    )
 
     # Coverage of the *planned questions* and of the *kind* of source the
     # question asks for. Both signals are lexical and advisory: they can stop a
@@ -1154,61 +1225,12 @@ def recover_public_research(
             if not callable(getattr(gateway, "read", None)):
                 checkpoint("hard_tool_failure", "reader_unavailable")
                 return calls
-            items = result.get("results")
-            candidates = (
-                [v for v in items if isinstance(v, dict)
-                 and platform_url_allowed(str(v.get("url") or v.get("link") or ""), allowed_sites)]
-                if isinstance(items, list)
-                else []
-            )
-            # An official directory is a bounded discovery fallback when a
-            # planned facet has no discovered, topic-specific official page.
-            # Search errors stay visible in the original web_search event.
-            # Directory HTML is never evidence and never enters the writer.
-            if not scoped and phase == "semantic_query" and query_plan:
-                candidates = _recover_official_index_candidates(
-                    candidates, search_query=search_query, calls=calls,
-                    official_index_cache=official_index_cache, invoke=invoke,
-                )
-            for item in candidates:
-                disposition(str(item.get("url") or item.get("link") or ""), "discovered")
-            # Rank this phase's results against the question it searched for.
-            # The full multi-facet user question dilutes short, exact hits such
-            # as an official backup page with unrelated deployment terms.
-            selected, rejected = assess_sources(
-                candidates,
-                canonical_query=search_query if multi_facet else rewritten,
-            )
-            for row in selected:
-                disposition(str(row["assessment"].get("url") or ""), "eligible")
-            for candidate in rejected:
-                reject(
-                    str(candidate["assessment"].get("url", "")),
-                    candidate["assessment"]["rejection_reason"],
-                )
-            selected = scheduler.order(selected, domains)
-            if markers:
-                # Exact named versions outrank adjacent versions.
-                selected.sort(key=lambda row: not any(marker.search(
-                    str(row["item"].get("title", "")) + " " + str(row["item"].get("snippet", ""))
-                    + " " + str(row["assessment"].get("url", ""))) for marker in markers))
+            selected = candidate_selection.select(result, step)
             phase_reads = last_novel = 0
             for candidate_index, candidate in enumerate(selected):
                 active()
-                assessment = candidate["assessment"]
-                url = _public_url(assessment.get("url"))
-                # Registry seeds use exact project/paper identity, not lexical
-                # overlap between a human paper title and its numeric arXiv URL.
-                if phase == "official_resolver" and plan and url in plan.urls:
-                    assessment["worth_reading"] = True
-                if not url or not assessment.get("worth_reading"):
-                    reject(url, "unrelated_or_invalid_candidate")
-                    continue
-                if markers and urlparse(url).path.rstrip("/") in {"", "/en", "/zh-CN"}:
-                    reject(url, "generic_homepage_for_version_question")
-                    continue
-                if rejection := scheduler.rejection(url):
-                    reject(url, rejection)
+                url = candidate_selection.eligible_url(candidate, phase)
+                if not url:
                     continue
                 if phase_reads >= phase_cap or counters.reads >= budget.max_reads:
                     for pending in selected[candidate_index:]:
