@@ -77,3 +77,30 @@ def test_provider_exception_releases_admission(gateway, monkeypatch):
     with pytest.raises(RuntimeError, match="provider failed"):
         gateway.search_exact("test")
     assert tool_gateway._SEARCH_ADMISSION._active == 0
+
+
+def test_skipped_provider_does_not_turn_actual_empty_into_failure(gateway, monkeypatch):
+    admission = tool_gateway._SEARCH_ADMISSION
+    monkeypatch.setattr(gateway, "_search_bing_rss", lambda *args: ([], ""))
+    with admission.acquire("searxng", time.monotonic() + 5) as held:
+        assert held > 0
+        result = gateway.search_exact("test")
+        assert result["status"] == "empty"
+        assert result["providers_attempted"] == ["bing_rss"]
+        assert "searxng:provider_busy" in result["provider_errors"]
+
+
+def test_busy_reason_survives_query_variant_wrapper(gateway, monkeypatch):
+    monkeypatch.setenv("WEB_ENABLE_BING_RSS", "false")
+    admission = tool_gateway._SEARCH_ADMISSION
+    with admission.acquire("searxng", time.monotonic() + 5) as held:
+        assert held > 0
+        result = gateway.search_detailed("test")
+        assert result["status"] == "unavailable"
+        assert result["reason"] == "providers_busy"
+
+
+def test_expired_search_budget_is_not_reported_as_disabled(gateway):
+    result = gateway.search_exact("test", deadline=time.monotonic() - 1)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "search_budget_exhausted"
