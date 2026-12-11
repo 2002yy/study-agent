@@ -396,3 +396,36 @@ def test_tool_call_preparation_preserves_wire_arguments_and_result_order(monkeyp
     assert [json.loads(message["content"]) for message in results] == [
         row["result"] for row in evidence
     ]
+
+
+def test_tool_result_projection_keeps_resolved_entries_and_prior_history():
+    from src.llm_client import _append_tool_results, _prepare_tool_calls
+
+    calls = [_tool_call("completed"), _tool_call("undispatched"), _tool_call("invalid")]
+    calls[2].function.arguments = "[]"
+    prepared = _prepare_tool_calls(calls)
+    prepared[0]["result"] = {}
+    previous = {"name": "prior", "arguments": {}, "result": {"ok": True}}
+    evidence = [previous]
+    original = {"role": "user", "content": "question"}
+    transcript = [original]
+
+    _append_tool_results(
+        prepared, SimpleNamespace(content="说明"),
+        evidence=evidence, transcript=transcript,
+    )
+
+    assert evidence[0] is previous
+    assert len(evidence) == 3
+    assert evidence[1]["result"] is prepared[0]["result"]
+    assert evidence[2]["result"] is prepared[2]["result"]
+    assert prepared[1]["result"] is None
+    assert transcript[0] is original
+    assert [row["role"] for row in transcript] == ["user", "assistant", "tool", "tool"]
+    assert transcript[1]["content"] == "说明"
+    assert [row["id"] for row in transcript[1]["tool_calls"]] == ["completed", "invalid"]
+    assert [row["tool_call_id"] for row in transcript[2:]] == ["completed", "invalid"]
+    assert [json.loads(row["content"]) for row in transcript[2:]] == [
+        item["result"] for item in evidence[1:]
+    ]
+    assert transcript[1]["tool_calls"][1]["function"]["arguments"] == "[]"
