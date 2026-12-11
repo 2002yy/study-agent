@@ -6,7 +6,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Mapping
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
@@ -880,7 +880,7 @@ def _dispatch_prepared_tools(
                 ]
                 active_keys: Counter[str] = Counter()
                 key_limit = max(1, max_parallel_per_key)
-                pending = {}
+                pending: dict[Future[dict[str, Any]], tuple[dict[str, Any], str]] = {}
                 while waiting or pending:
                     # Select the first admissible call, not simply the first
                     # waiting call: a saturated host must not block other hosts.
