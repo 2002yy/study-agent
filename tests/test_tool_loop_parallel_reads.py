@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
@@ -140,17 +141,19 @@ def test_without_the_predicate_reads_stay_sequential(monkeypatch):
 
 
 @pytest.mark.parametrize("partial", [False, True])
-def test_parallel_batches_check_cancellation_between_batches(monkeypatch, partial):
+def test_parallel_refill_checks_cancellation_before_new_submissions(monkeypatch, partial):
     calls = [
         _call(index, "web_read", {"url": f"https://{index}.example/doc"})
         for index in range(1, 6)
     ]
     executed: list[str] = []
     lock = threading.Lock()
+    initial = threading.Barrier(3, timeout=5)
 
     def execute(_name, arguments):
         with lock:
             executed.append(arguments["url"])
+        initial.wait()
         return {"ok": True, "url": arguments["url"]}
 
     def cancelled() -> bool:
@@ -256,7 +259,9 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
 
         def submit(self, fn, entry):
             self.ids.append(entry["arguments"]["i"])
-            return SimpleNamespace(result=lambda: fn(entry))
+            future = Future()
+            future.set_result(fn(entry))
+            return future
 
     def execute(_name, arguments):
         executed.append(arguments["i"])
@@ -284,3 +289,79 @@ def test_parallel_read_limit_is_configurable(monkeypatch, key, raw, expected):
     else:
         monkeypatch.setenv(key, raw)
     assert _parallel_read_limit(key) == expected
+
+
+def test_dynamic_refill_does_not_wait_for_the_slowest_call(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(4)]
+    initial = threading.Barrier(2, timeout=5)
+    third_started = threading.Event()
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    completed = []
+
+    def execute(_name, arguments):
+        nonlocal active, peak
+        i = arguments["i"]
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            if i in (0, 1):
+                initial.wait()
+            if i == 0:
+                assert third_started.wait(5), "fixed batch would block the third read"
+            if i == 2:
+                third_started.set()
+            with lock:
+                completed.append(i)
+            return {"i": i}
+        finally:
+            with lock:
+                active -= 1
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda name, _args: name == "web_read",
+    )
+    assert peak == 2
+    assert completed.index(1) < completed.index(0)
+    assert [row["result"] for row in evidence] == [{"i": i} for i in range(4)]
+
+
+def test_cancelled_refill_drains_slow_inflight_result(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(4)]
+    initial = threading.Barrier(2, timeout=5)
+    cancelled = threading.Event()
+    release = threading.Event()
+    checkpoints = []
+    stop = {}
+
+    def execute(_name, arguments):
+        i = arguments["i"]
+        initial.wait()
+        if i == 0:
+            assert release.wait(5)
+        else:
+            cancelled.set()
+        return {"i": i}
+
+    def should_cancel():
+        if cancelled.is_set():
+            release.set()
+            return True
+        return False
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda name, _args: name == "web_read",
+        should_cancel=should_cancel,
+        return_partial_on_cancel=True,
+        stop_state=stop,
+        on_round=checkpoints.append,
+    )
+    assert [row["result"] for row in evidence] == [{"i": 0}, {"i": 1}]
+    assert checkpoints == [evidence]
+    assert stop["reason"] == "cancelled"

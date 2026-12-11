@@ -5,7 +5,7 @@ import re
 import json
 import time
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
@@ -871,15 +871,28 @@ def _dispatch_prepared_tools(
                 max_workers=max_parallel,
                 thread_name_prefix="tool-read",
             ) as pool:
-                for start in range(0, len(group), max_parallel):
-                    if start and should_cancel is not None and should_cancel():
-                        mark_stop("cancelled")
-                        cancelled_mid_round = True
-                        break
-                    batch = group[start:start + max_parallel]
-                    futures = [pool.submit(run_one, item) for item in batch]
-                    for item, future in zip(batch, futures, strict=True):
-                        item["result"] = future.result()
+                cursor = min(max_parallel, len(group))
+                pending = {
+                    pool.submit(run_one, item): item for item in group[:cursor]
+                }
+                while pending:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        pending.pop(future)["result"] = future.result()
+                    # Refill only free slots; on cancellation drain the
+                    # submitted work without admitting any more calls.
+                    while (
+                        not cancelled_mid_round
+                        and cursor < len(group)
+                        and len(pending) < max_parallel
+                    ):
+                        if should_cancel is not None and should_cancel():
+                            mark_stop("cancelled")
+                            cancelled_mid_round = True
+                            break
+                        item = group[cursor]
+                        pending[pool.submit(run_one, item)] = item
+                        cursor += 1
         else:
             entry["result"] = run_one(entry)
         position += len(group)
@@ -926,7 +939,8 @@ def run_tool_loop(
     collected evidence in context, so the UI keeps one assistant response.
 
     Calls that pass ``parallel_safe`` and arrive consecutively are dispatched
-    together, at most ``max_parallel_tools`` at a time. Each call keeps its own
+    together, at most ``max_parallel_tools`` at a time, refilling freed slots.
+    Each call keeps its own
     deadline inside the tool, and one failure never cancels its neighbours.
     Results still enter evidence and the transcript in the model's call order.
 
