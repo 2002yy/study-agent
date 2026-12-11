@@ -6,7 +6,6 @@ from collections import Counter
 import json
 import math
 from pathlib import Path
-import statistics
 import subprocess
 import sys
 from typing import Any
@@ -14,6 +13,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from tools.research_benchmark_pairs import STATES, paired_summary
 
 BASE = "a2b6cc8173c911835fdd383792b66c951714743c"
 CANDIDATE = "73a078c80920b6b64f27adf8fa509dabd99fe87f"
@@ -33,15 +34,22 @@ CASES = {
 
 WORKER = r'''
 import dataclasses, json, os, sys, time
+sys.path.insert(0, os.getcwd())
 from pathlib import Path
 from threading import Event, Thread
-from src.application.runtime_repository import get_web_tool_agent, get_web_lookup_service
-
 query, target = sys.argv[1], Path(sys.argv[2])
 if not all(os.getenv(k) for k in ("LLM_SPEND_EXPERIMENT_ID", "LLM_SPEND_LEDGER_DB", "LLM_SPEND_EXPERIMENT_CAP_CNY")):
     raise RuntimeError("missing durable spend configuration")
-if any(os.getenv(k) != "false" for k in ("WEB_DEEPSEEK_SEARCH_ENABLED", "WEB_DEEPSEEK_FETCH_ENABLED")):
+if any(os.getenv(k) != "false" for k in ("WEB_DEEPSEEK_SEARCH_ENABLED", "WEB_DEEPSEEK_FETCH_ENABLED",
+                                        "NEWS_ENABLE_FIRECRAWL_READER", "NEWS_ENABLE_JINA_READER")):
     raise RuntimeError("independently billed web APIs must remain disabled")
+from src.llm_client import get_provider_settings
+from src.application.runtime_repository import get_web_tool_agent, get_web_lookup_service
+settings = get_provider_settings()
+if (settings.profile_name != "deepseek"
+    or settings.base_url.rstrip("/") not in {"https://api.deepseek.com", "https://api.deepseek.com/v1"}
+    or {settings.flash_model, settings.pro_model} - {"deepseek-flash", "deepseek-v4-pro"}):
+    raise RuntimeError("resolved provider/model outside benchmark pricing boundary")
 agent = get_web_tool_agent()
 for cache_state in ("fresh_process", "warm_repeat"):
     stop = Event()
@@ -94,7 +102,10 @@ for cache_state in ("fresh_process", "warm_repeat"):
     payload["peak_process_rss_bytes"] = max(samples) if samples else None
     payload["network_bytes"] = None
     payload["quality_review"] = None
-    (target / (cache_state + ".json")).write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    destination = target / (cache_state + ".json")
+    temporary = destination.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    os.replace(temporary, destination)
 '''
 
 
@@ -157,51 +168,6 @@ def metric_row(trial: dict[str, Any], cache_state: str, payload: dict[str, Any])
     }
 
 
-def paired_summary(
-    rows: list[dict[str, Any]], plan: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    groups: dict[tuple[str, int, str], dict[str, dict[str, Any]]] = {}
-    for trial in plan or []:
-        for state in ("fresh_process", "warm_repeat"):
-            groups.setdefault((trial["case"], trial["repeat"], state), {})
-    ids: set[str] = set()
-    for row in rows:
-        key = (row["case"], row["repeat"], row["cache_state"])
-        arm = row["arm"]
-        group = groups.setdefault(key, {})
-        if arm in group or (row["run_id"] and row["run_id"] in ids):
-            raise ValueError("duplicate run identity or duplicate arm")
-        if row["run_id"]:
-            ids.add(row["run_id"])
-        group[arm] = row
-    pairs: list[dict[str, Any]] = []
-    incomplete = []
-    for (case, repeat, state), group in groups.items():
-        for arm in ("C", "D"):
-            a, b = group.get("A"), group.get(arm)
-            if not a or not b or any(
-                not x["run_id"] or x["trace_error"] or x["status"] not in {"completed", "partial"}
-                or not isinstance(x["wall_seconds"], (int, float))
-                or not math.isfinite(x["wall_seconds"]) or x["wall_seconds"] <= 0
-                for x in (a, b)
-            ):
-                incomplete.append({"case": case, "repeat": repeat, "cache_state": state, "arm": arm})
-                continue
-            pairs.append({"case": case, "repeat": repeat, "cache_state": state, "arm": arm,
-                          "wall_reduction_pct": 100 * (1 - b["wall_seconds"] / a["wall_seconds"]),
-                          "usable_delta": b["usable"] - a["usable"],
-                          "failed_delta": b["failed"] - a["failed"],
-                          "status_match": a["status"] == b["status"],
-                          "quality_reviewed": False})
-    summary = []
-    for state in ("fresh_process", "warm_repeat"):
-        for arm in ("C", "D"):
-            group = [p for p in pairs if p["cache_state"] == state and p["arm"] == arm]
-            summary.append({"arm": arm, "cache_state": state, "n": len(group),
-                            "median_wall_reduction_pct": statistics.median(p["wall_reduction_pct"] for p in group) if group else None})
-    return {"pairs": pairs, "incomplete_pairs": incomplete, "summary": summary,
-            "authority": "observed research timing only; human evidence review required"}
-
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
@@ -232,19 +198,28 @@ def main() -> int:
     from dotenv import dotenv_values
     from tools.studyctl_live import live_environment
     from src.infrastructure.sqlite.database import RuntimeDatabase
-    from src.infrastructure.sqlite.spend_ledger import SpendLedger, SpendLedgerError
+    from src.infrastructure.sqlite.spend_ledger import SpendLedger, SpendLedgerError, cny_to_micros
 
     verify_worktree(a.base, BASE)
     verify_worktree(a.candidate, CANDIDATE)
     root = a.artifact_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
+    if any(root.is_relative_to(tree.resolve()) for tree in (a.base, a.candidate)):
+        p.error("artifact directory must be outside both measured worktrees")
     out = root / a.attempt
-    out.mkdir()
     ledger = root / "spend.db"
     RuntimeDatabase(ledger).initialize()
+    spend_ledger = SpendLedger(ledger)
+    prior = spend_ledger.experiment_budget(a.experiment_id)
+    if prior is not None:
+        if prior.cap_micros != cny_to_micros(a.budget_cny):
+            p.error("existing experiment cap is immutable")
+        if spend_ledger.experiment_spend(a.experiment_id)["remaining_micros"] <= 0:
+            p.error("experiment budget is already exhausted")
     config = dict(dotenv_values(a.config))
     # Validate provider and pricing configuration before any child can start.
     live_environment(config, out, a.experiment_id, a.budget_cny)
+    out.mkdir()
     save(out / "plan.json", {"experiment_id": a.experiment_id, "budget_cny": a.budget_cny, "trials": plan})
     rows: list[dict[str, Any]] = []
     receipts = []
@@ -263,29 +238,44 @@ def main() -> int:
             "WEB_TOOL_MAX_PARALLEL_PER_HOST": "2",
             "WEB_AUTONOMOUS_PARALLEL_SEARCH": str(trial["parallel_search"]).lower(),
             "WEB_DEEPSEEK_SEARCH_ENABLED": "false", "WEB_DEEPSEEK_FETCH_ENABLED": "false",
+            "NEWS_ENABLE_FIRECRAWL_READER": "false", "NEWS_ENABLE_JINA_READER": "false",
+            "PYTHON_DOTENV_DISABLED": "1",
         })
         env.pop("PYTHONPATH", None)
         receipt = {"trial": trial, "execution": "started"}
         try:
             with (trial_dir / "worker.log").open("w", encoding="utf-8") as log:
-                done = subprocess.run([sys.executable, "-c", WORKER, trial["query"], str(trial_dir)],
+                done = subprocess.run([sys.executable, "-I", "-c", WORKER, trial["query"], str(trial_dir)],
                                       cwd=worktree, env=env, stdout=log, stderr=subprocess.STDOUT,
                                       timeout=900, check=False)
             receipt["returncode"] = done.returncode
         except subprocess.TimeoutExpired:
             receipt["execution"] = "timeout"
-        for state in ("fresh_process", "warm_repeat"):
+        except OSError as exc:
+            receipt["execution"] = "launch_failed"
+            receipt["error_type"] = type(exc).__name__
+        receipt["observation_errors"] = []
+        for state in STATES:
             path = trial_dir / (state + ".json")
             if path.exists():
-                rows.append(metric_row(trial, state, json.loads(path.read_text(encoding="utf-8"))))
-        receipts.append(receipt)
-        save(trial_dir / "receipt.json", receipt)
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    if payload.get("query") != trial["query"]:
+                        raise ValueError("worker query mismatch")
+                    rows.append(metric_row(trial, state, payload))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    receipt["observation_errors"].append({"state": state, "error_type": type(exc).__name__})
         try:
-            spend = SpendLedger(ledger).experiment_spend(a.experiment_id)
+            spend = spend_ledger.experiment_spend(a.experiment_id)
+            receipt["spend"] = spend
         except SpendLedgerError:
             # Fail closed rather than guessing whether the paid cap is active.
-            break
-        if receipt.get("returncode") != 0 or spend["remaining_micros"] <= 0:
+            spend = None
+            receipt["spend"] = None
+        receipts.append(receipt)
+        save(trial_dir / "receipt.json", receipt)
+        if (receipt.get("returncode") != 0 or receipt["observation_errors"]
+                or spend is None or spend["remaining_micros"] <= 0):
             break
     save(out / "observations.json", rows)
     save(out / "receipts.json", receipts)
