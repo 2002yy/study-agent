@@ -63,16 +63,17 @@ def _run(monkeypatch, calls, execute_tool, **kwargs):
     )
 
 
-def test_consecutive_page_reads_really_overlap(monkeypatch):
+@pytest.mark.parametrize("parallelism", [3, 8, 16])
+def test_consecutive_page_reads_really_overlap(monkeypatch, parallelism):
+    urls = [f"https://{index}.example/doc" for index in range(parallelism)]
     calls = [
-        _call(1, "web_read", {"url": "https://a.example/doc"}),
-        _call(2, "web_read", {"url": "https://b.example/doc"}),
-        _call(3, "web_read", {"url": "https://c.example/doc"}),
+        _call(index, "web_read", {"url": url})
+        for index, url in enumerate(urls)
     ]
-    barrier = threading.Barrier(3, timeout=5)
+    barrier = threading.Barrier(parallelism, timeout=5)
 
     def execute(name, arguments):
-        # Block until all three readers are in flight. A sequential loop would
+        # Block until all readers are in flight. A sequential loop would
         # break the barrier and turn this into an explicit failure.
         barrier.wait()
         return {"ok": True, "url": arguments["url"]}
@@ -81,15 +82,11 @@ def test_consecutive_page_reads_really_overlap(monkeypatch):
         monkeypatch,
         calls,
         execute,
-        max_parallel_tools=3,
+        max_parallel_tools=parallelism,
         parallel_safe=lambda name, _arguments: name == "web_read",
     )
 
-    assert [item["arguments"]["url"] for item in evidence] == [
-        "https://a.example/doc",
-        "https://b.example/doc",
-        "https://c.example/doc",
-    ]
+    assert [item["arguments"]["url"] for item in evidence] == urls
     assert all(item["result"]["ok"] for item in evidence)
 
 
@@ -275,3 +272,15 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
     assert executed == [0, 1, 3, 4, 5, 6, 7]
     assert evidence[2]["result"]["error"].startswith("invalid_tool_arguments:")
     assert [row["result"]["i"] for row in evidence if "i" in row["result"]] == executed
+
+
+@pytest.mark.parametrize("key", ["WEB_TOOL_MAX_PARALLEL_READS", "WEB_AUTONOMOUS_MAX_PARALLEL_READS"])
+@pytest.mark.parametrize("raw,expected", [(None, 8), ("bad", 8), ("0", 1), ("3", 3), ("12", 12), ("99", 16)])
+def test_parallel_read_limit_is_configurable(monkeypatch, key, raw, expected):
+    from src.tools.web_agent import _parallel_read_limit
+
+    if raw is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, raw)
+    assert _parallel_read_limit(key) == expected
