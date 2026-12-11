@@ -6,12 +6,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.application import web_lookup_service
+from src.tools.web_agent import WebToolTrace
 from src.application.web_lookup_evidence import (
     ResearchReadBudget,
     _bounded_inherited_notes,
     _bounded_read_result,
     _canonical_source_url,
-    _format_research_source_block,
     _safe_inherited_source,
 )
 
@@ -46,12 +46,23 @@ def test_inherited_notes_only_include_previously_read_sources():
 
 
 def test_candidate_without_readable_content_never_enters_synthesis():
-    candidate = {"item": {"title": "UNREAD CLAIM", "url": "https://example.com"},
-                 "read": {"ok": False, "content": "misleading candidate summary"}}
-    assert _format_research_source_block("question", [], [candidate]) == ""
-    candidate["read"] = {"ok": True, "content": "verified full page"}
-    body = _format_research_source_block("question", [], [candidate])
+    url = "https://example.com"
+    search = {"name": "web_search", "arguments": {"query": "question"},
+              "result": {"status": "ok", "results": [
+                  {"title": "UNREAD CLAIM", "url": url, "snippet": "candidate summary"},
+              ]}}
+    failed = {"name": "web_read", "arguments": {"url": url},
+              "result": {"ok": False, "url": url, "content": "misleading candidate summary"}}
+    read = {"name": "web_read", "arguments": {"url": url},
+            "result": {"ok": True, "url": url, "content": "verified full page"}}
+    assert WebToolTrace(query="question", calls=(search,)).context_block() == ""
+    assert WebToolTrace(query="question", calls=(search, failed)).context_block() == ""
+    assert WebToolTrace(query="question", calls=(read,)).context_block() == ""
+    refused = {**read, "result": {**read["result"], "answer_eligible": False}}
+    assert WebToolTrace(query="question", calls=(search, refused)).context_block() == ""
+    body = WebToolTrace(query="question", calls=(search, failed, read)).context_block()
     assert "verified full page" in body
+    assert "candidate summary" not in body and "UNREAD CLAIM" not in body
 
 
 def test_bounded_read_and_environment_budget_are_still_strict():
