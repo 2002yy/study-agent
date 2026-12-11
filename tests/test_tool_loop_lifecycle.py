@@ -354,3 +354,45 @@ def test_round_tail_checkpoints_once_even_when_checkpoint_fails(monkeypatch, mod
     assert stop["checkpoint_error"] == "ValueError: checkpoint unavailable"
     assert stop["reason"] == ("model_call_budget" if mode == "normal" else "cancelled")
     assert stop["model_calls"] == len(completions.requests) == 1
+
+
+def test_tool_call_preparation_preserves_wire_arguments_and_result_order(monkeypatch):
+    raw = ' { "query": "q" } '
+    calls = [
+        SimpleNamespace(function=SimpleNamespace(name="web_search", arguments=raw)),
+        SimpleNamespace(id="bad-json", function=SimpleNamespace(name="web_search", arguments="{")),
+        SimpleNamespace(id="array", function=SimpleNamespace(name="web_search", arguments="[]")),
+        SimpleNamespace(id="null", function=SimpleNamespace(name="web_search", arguments="null")),
+        SimpleNamespace(id="", function=SimpleNamespace(name="web_search", arguments=None)),
+        SimpleNamespace(),
+    ]
+    completions = FakeCompletions([_message(calls), _message()])
+    executed = []
+
+    def execute(name, arguments):
+        executed.append((name, arguments))
+        return {"ok": True}
+
+    evidence = _run(monkeypatch, completions, execute)
+    assert executed == [("web_search", {"query": "q"}), ("web_search", {}), ("", {})]
+    assert len(evidence) == len(calls)
+    assert evidence[0]["arguments"] == {"query": "q"}
+    for row in evidence[1:4]:
+        assert row["arguments"] == {}
+        assert row["result"]["error"].startswith("invalid_tool_arguments:")
+    assert evidence[2]["result"] == evidence[3]["result"] == {
+        "error": "invalid_tool_arguments:tool arguments must be an object",
+    }
+    assert [row["result"] for row in (evidence[0], *evidence[4:])] == [{"ok": True}] * 3
+    transcript = completions.requests[1]["messages"]
+    assistant = next(message for message in transcript if message["role"] == "assistant")
+    expected_ids = ["tool_call_0", "bad-json", "array", "null", "tool_call_4", "tool_call_5"]
+    assert [call["id"] for call in assistant["tool_calls"]] == expected_ids
+    assert [call["function"]["arguments"] for call in assistant["tool_calls"]] == [
+        raw, "{", "[]", "null", "{}", "{}",
+    ]
+    results = [message for message in transcript if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in results] == expected_ids
+    assert [json.loads(message["content"]) for message in results] == [
+        row["result"] for row in evidence
+    ]
