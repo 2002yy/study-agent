@@ -308,3 +308,124 @@ def test_planner_keeps_the_default_transport_for_other_providers(monkeypatch):
     )
 
     assert "extra_body" not in completions.requests[0]
+
+
+@pytest.mark.parametrize("mode", ["normal", "partial_cancel", "raise_cancel"])
+def test_round_tail_checkpoints_once_even_when_checkpoint_fails(monkeypatch, mode):
+    cancelled = False
+    seen = []
+    stop = {}
+    completions = FakeCompletions([_message([_tool_call("c1"), _tool_call("c2")])])
+
+    def execute(_name, _args):
+        nonlocal cancelled
+        cancelled = mode != "normal"
+        return {"ok": True}
+
+    def state_provider(rows, next_round):
+        seen.append(("state", len(rows), next_round))
+        return "next round state"
+
+    def checkpoint(rows):
+        seen.append(("checkpoint", len(rows)))
+        raise ValueError("checkpoint unavailable")
+
+    def run():
+        return _run(
+            monkeypatch, completions, execute,
+            should_cancel=lambda: cancelled,
+            return_partial_on_cancel=mode == "partial_cancel",
+            max_model_calls=1,
+            state_provider=state_provider,
+            on_round=checkpoint,
+            stop_state=stop,
+        )
+
+    if mode == "raise_cancel":
+        with pytest.raises(RuntimeError, match="tool_loop_cancelled"):
+            run()
+    else:
+        evidence = run()
+        assert len(evidence) == (2 if mode == "normal" else 1)
+    assert seen == (
+        [("state", 2, 2), ("checkpoint", 2)]
+        if mode == "normal" else [("checkpoint", 1)]
+    )
+    assert stop["checkpoint_error"] == "ValueError: checkpoint unavailable"
+    assert stop["reason"] == ("model_call_budget" if mode == "normal" else "cancelled")
+    assert stop["model_calls"] == len(completions.requests) == 1
+
+
+def test_tool_call_preparation_preserves_wire_arguments_and_result_order(monkeypatch):
+    raw = ' { "query": "q" } '
+    calls = [
+        SimpleNamespace(function=SimpleNamespace(name="web_search", arguments=raw)),
+        SimpleNamespace(id="bad-json", function=SimpleNamespace(name="web_search", arguments="{")),
+        SimpleNamespace(id="array", function=SimpleNamespace(name="web_search", arguments="[]")),
+        SimpleNamespace(id="null", function=SimpleNamespace(name="web_search", arguments="null")),
+        SimpleNamespace(id="", function=SimpleNamespace(name="web_search", arguments=None)),
+        SimpleNamespace(),
+    ]
+    completions = FakeCompletions([_message(calls), _message()])
+    executed = []
+
+    def execute(name, arguments):
+        executed.append((name, arguments))
+        return {"ok": True}
+
+    evidence = _run(monkeypatch, completions, execute)
+    assert executed == [("web_search", {"query": "q"}), ("web_search", {}), ("", {})]
+    assert len(evidence) == len(calls)
+    assert evidence[0]["arguments"] == {"query": "q"}
+    for row in evidence[1:4]:
+        assert row["arguments"] == {}
+        assert row["result"]["error"].startswith("invalid_tool_arguments:")
+    assert evidence[2]["result"] == evidence[3]["result"] == {
+        "error": "invalid_tool_arguments:tool arguments must be an object",
+    }
+    assert [row["result"] for row in (evidence[0], *evidence[4:])] == [{"ok": True}] * 3
+    transcript = completions.requests[1]["messages"]
+    assistant = next(message for message in transcript if message["role"] == "assistant")
+    expected_ids = ["tool_call_0", "bad-json", "array", "null", "tool_call_4", "tool_call_5"]
+    assert [call["id"] for call in assistant["tool_calls"]] == expected_ids
+    assert [call["function"]["arguments"] for call in assistant["tool_calls"]] == [
+        raw, "{", "[]", "null", "{}", "{}",
+    ]
+    results = [message for message in transcript if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in results] == expected_ids
+    assert [json.loads(message["content"]) for message in results] == [
+        row["result"] for row in evidence
+    ]
+
+
+def test_tool_result_projection_keeps_resolved_entries_and_prior_history():
+    from src.llm_client import _append_tool_results, _prepare_tool_calls
+
+    calls = [_tool_call("completed"), _tool_call("undispatched"), _tool_call("invalid")]
+    calls[2].function.arguments = "[]"
+    prepared = _prepare_tool_calls(calls)
+    prepared[0]["result"] = {}
+    previous = {"name": "prior", "arguments": {}, "result": {"ok": True}}
+    evidence = [previous]
+    original = {"role": "user", "content": "question"}
+    transcript = [original]
+
+    _append_tool_results(
+        prepared, SimpleNamespace(content="说明"),
+        evidence=evidence, transcript=transcript,
+    )
+
+    assert evidence[0] is previous
+    assert len(evidence) == 3
+    assert evidence[1]["result"] is prepared[0]["result"]
+    assert evidence[2]["result"] is prepared[2]["result"]
+    assert prepared[1]["result"] is None
+    assert transcript[0] is original
+    assert [row["role"] for row in transcript] == ["user", "assistant", "tool", "tool"]
+    assert transcript[1]["content"] == "说明"
+    assert [row["id"] for row in transcript[1]["tool_calls"]] == ["completed", "invalid"]
+    assert [row["tool_call_id"] for row in transcript[2:]] == ["completed", "invalid"]
+    assert [json.loads(row["content"]) for row in transcript[2:]] == [
+        item["result"] for item in evidence[1:]
+    ]
+    assert transcript[1]["tool_calls"][1]["function"]["arguments"] == "[]"

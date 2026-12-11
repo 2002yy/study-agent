@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from src.env_config import env_int as _env_int
@@ -15,26 +14,13 @@ from src.repositories.github_snapshot_repository import GitHubSnapshotRepository
 from src.web.evidence_pinning import pin_evidence_refs
 from src.web.github_code_index import GitHubCodeIndex
 from src.web.github_paginated_checks import PaginatedGitHubChecksService
-from src.web.github_reader import parse_github_url
+from src.web.github_reader import _query_tokens as _tokens, parse_github_url
 from src.web.github_snapshot import GitHubRepositorySnapshotter
 from src.web.github_structure import RepositoryStructureIndex, evidence_for_range
 
 
-_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_.-]+|[\u3400-\u9fff]+")
-
-
 def _focused(value: str) -> str:
     return " ".join(str(value or "").split())
-
-
-def _tokens(value: str) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            token.casefold()
-            for token in _TOKEN_PATTERN.findall(value or "")
-            if token.strip()
-        )
-    )
 
 
 def _followup_subset(

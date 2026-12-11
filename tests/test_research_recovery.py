@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
+import re
 import threading
 
 import pytest
@@ -10,7 +13,10 @@ from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
 from src.tools.persistent_web_agent import PersistentWebToolAgent
 from src.tools.web_agent import WebToolTrace
+from src.web.research import official_resolver
+import src.web.research_recovery as recovery
 from src.web.research_recovery import (
+    LOOKUP_BUDGET,
     STANDARD_BUDGET,
     _provider_call_seconds,
     model_targets,
@@ -619,3 +625,532 @@ def test_a_typed_media_or_pdf_url_escalates_the_research_window():
     assert recovery_budget("读 https://x.example/a.mp3") == STANDARD_BUDGET
     assert recovery_budget("读 https://x.example/a.pdf") == STANDARD_BUDGET
     assert recovery_budget("读 https://x.example/a.html") == LOOKUP_BUDGET
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("lookup", ["initial", "authoritative_domain"]),
+    ("standard", ["initial", "query_rewrite", "authoritative_domain", "page_type_refinement"]),
+])
+def test_initial_plan_preserves_default_phase_order(mode, expected):
+    budget = LOOKUP_BUDGET if mode == "lookup" else STANDARD_BUDGET
+    result = recovery._build_initial_search_plan("SQLite backup", None, budget, multi_facet=False)
+    assert [phase.kind for phase in result.phases] == expected
+    assert [phase.cap for phase in result.phases] == [2] + [1] * (len(expected) - 1)
+    assert not result.scoped and not result.allowed_sites
+
+
+@pytest.mark.parametrize("second_site,allowed", [
+    ("bilibili", ("miyoushe", "bilibili")),
+    ("miyoushe", ("miyoushe",)),
+    ("", ()),
+])
+def test_initial_plan_preserves_explicit_source_scope(second_site, allowed):
+    rows = [
+        {"rq_id": "one", "query": "original first query", "site_key": "miyoushe"},
+        {"rq_id": "two", "query": "original second query", "site_key": second_site},
+    ]
+    result = recovery._build_initial_search_plan("topic", rows, STANDARD_BUDGET, multi_facet=True)
+    assert result.scoped and result.allowed_sites == allowed
+    assert [(p.kind, p.query, p.cap, p.facet_id, p.site_key) for p in result.phases] == [
+        ("semantic_query", row["query"], 1, row["rq_id"], row["site_key"])
+        for row in rows
+    ]
+    assert result.query_plan == rows
+
+
+def test_initial_unscoped_plan_preserves_caller_rows_and_authority_order():
+    rows = [
+        {"rq_id": "one", "query": "SQLite WAL"},
+        {"rq_id": "two", "query": "SQLite backup"},
+    ]
+    original = [dict(row) for row in rows]
+    result = recovery._build_initial_search_plan("SQLite WAL backup", rows, STANDARD_BUDGET, multi_facet=True)
+    assert rows == original
+    assert result.query_plan is not rows
+    assert [phase.kind for phase in result.phases] == [
+        "semantic_query", "authoritative_domain", "semantic_query",
+    ]
+    assert [phase.cap for phase in result.phases] == [1, 1, 1]
+    assert [phase.facet_id for phase in result.phases] == ["one", "", "two"]
+
+
+@pytest.mark.parametrize("cancelled,now,expected", [
+    (True, 10.0, "RecoveryCancelled"),
+    (False, 10.0, "RecoveryDeadline"),
+])
+def test_bounded_call_refuses_before_worker_submission(monkeypatch, cancelled, now, expected):
+    def unexpected_pool(**kwargs):
+        pytest.fail("inactive run must not create a worker")
+
+    monkeypatch.setattr(recovery, "ThreadPoolExecutor", unexpected_pool)
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: cancelled,
+        monotonic=lambda: now, deadline=10.0,
+    )
+    with pytest.raises(getattr(recovery, expected)):
+        boundary.invoke(lambda: None)
+
+
+@pytest.mark.parametrize("worker_error", [False, True])
+def test_bounded_call_cleans_up_and_preserves_worker_result(monkeypatch, worker_error):
+    events = []
+
+    class Future:
+        def result(self, *, timeout):
+            events.append(("result", timeout))
+            if worker_error:
+                raise TimeoutError("worker timeout")
+            return "body"
+
+        def done(self):
+            return True
+
+        def cancel(self):
+            events.append("cancel")
+
+    class Pool:
+        def __init__(self, **kwargs):
+            assert kwargs["max_workers"] == 1
+
+        def submit(self, fn):
+            events.append("submit")
+            return Future()
+
+        def shutdown(self, **kwargs):
+            events.append(("shutdown", kwargs))
+
+    monkeypatch.setattr(recovery, "ThreadPoolExecutor", Pool)
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=object(), should_cancel=lambda: False,
+        monotonic=lambda: 0.0, deadline=1.0,
+    )
+    if worker_error:
+        with pytest.raises(TimeoutError, match="worker timeout"):
+            boundary.invoke(lambda: None, cap_seconds=0.05)
+    else:
+        assert boundary.invoke(lambda: None, cap_seconds=0.05) == "body"
+    assert events == [
+        "submit", ("result", 0.05), "cancel",
+        ("shutdown", {"wait": False, "cancel_futures": True}),
+    ]
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_recovery_search_explicit_site_never_falls_back(available):
+    calls = []
+
+    class Gateway:
+        def search_exact(self, *args, **kwargs):
+            pytest.fail("explicit site must not widen to broad search")
+
+    gateway = Gateway()
+    expected = {"status": "ok", "results": [{"url": "https://example.org"}]}
+    if available:
+        def search_site(query, *, site_key, max_results):
+            calls.append((query, site_key, max_results))
+            return expected
+        gateway.search_site = search_site
+
+    result = recovery._dispatch_recovery_search(
+        recovery._Phase("semantic_query", "topic", 1, site_key="miyoushe"),
+        gateway=gateway, invoke=lambda fn, **kwargs: fn(),
+    )
+    if available:
+        assert result is expected
+        assert calls == [("topic", "miyoushe", 5)]
+    else:
+        assert result == {"status": "unavailable", "reason": "site_search_unavailable", "results": []}
+        assert calls == []
+
+
+@pytest.mark.parametrize("community_status", ["ok", "login_required", "timeout"])
+def test_recovery_community_search_keeps_fallback_provenance(community_status):
+    calls, caps = [], []
+    community_rows = [{"url": "https://community.example.org/topic"}]
+    broad_rows = [{"url": "https://example.org/result"}]
+
+    class Gateway:
+        def search_community_site(self, query, *, host, max_results):
+            calls.append(("community", query, host, max_results))
+            if community_status == "timeout":
+                raise TimeoutError("timed out")
+            return {
+                "status": "ok" if community_status == "ok" else "unavailable",
+                "reason": community_status,
+                "results": community_rows if community_status == "ok" else [],
+                "providers_attempted": ["community_browser"],
+                "provider_outcomes": [{"provider": "community_browser", "status": community_status}],
+            }
+
+        def search_exact(self, query, *, max_results):
+            calls.append(("broad", query, max_results))
+            return {"status": "ok", "results": broad_rows,
+                    "providers_attempted": ["broad"],
+                    "provider_outcomes": [{"provider": "broad", "status": "ok"}]}
+
+    def invoke(fn, *, cap_seconds=None):
+        caps.append(cap_seconds)
+        return fn()
+
+    result = recovery._dispatch_recovery_search(
+        recovery._Phase("semantic_query", "topic", 1, gap_reason="missing_community_source",
+               gap_host="community.example.org"),
+        gateway=Gateway(), invoke=invoke,
+    )
+    assert calls[0] == ("community", "topic", "community.example.org", 5)
+    if community_status == "ok":
+        assert calls == [calls[0]]
+        assert caps == [12.0]
+        assert result["results"] == community_rows
+    else:
+        assert calls[1:] == [("broad", "topic", 5)]
+        assert caps == [12.0, None]
+        assert result["results"] == broad_rows
+        assert result["community_browser"]["reason"] == community_status
+        assert result["providers_attempted"] == ["community_browser", "broad"]
+        assert [row["provider"] for row in result["provider_outcomes"]] == [
+            "community_browser", "broad",
+        ]
+
+
+@pytest.mark.parametrize("exception_name", ["RecoveryCancelled", "RecoveryDeadline"])
+def test_recovery_community_search_does_not_fallback_after_run_stops(exception_name):
+    error = getattr(recovery, exception_name)
+
+    class Gateway:
+        def search_community_site(self, *args, **kwargs):
+            raise error("stop")
+
+        def search_exact(self, *args, **kwargs):
+            pytest.fail("cancelled or expired run must not fallback")
+
+    with pytest.raises(error):
+        recovery._dispatch_recovery_search(
+            recovery._Phase("semantic_query", "topic", 1,
+                            gap_reason="missing_community_source", gap_host="example.org"),
+            gateway=Gateway(), invoke=lambda fn, **kwargs: fn(),
+        )
+
+
+@pytest.mark.parametrize("phase,expected", [
+    ("user_supplied", (0, 0, 0)),
+    ("official_resolver", (1, 0, 0)),
+    ("initial", (1, 0, 0)),
+    ("semantic_query", (1, 0, 0)),
+    ("authoritative_domain", (1, 1, 0)),
+    ("query_rewrite", (1, 0, 1)),
+    ("page_type_refinement", (1, 1, 1)),
+    ("gap_fill", (1, 0, 1)),
+])
+def test_recovery_phase_accounting_preserves_logical_search_units(phase, expected):
+    counters = recovery._RecoveryCounters()
+    counters.record_search_phase(phase)
+    assert (counters.searches, counters.authority_queries, counters.rewrites) == expected
+    assert counters.reads == counters.used_chars == counters.recovery_reads == 0
+    assert counters.provider_failures == counters.duplicate_queries_skipped == 0
+
+
+def test_recovery_counter_projection_is_detached_and_run_local():
+    first, second = recovery._RecoveryCounters(), recovery._RecoveryCounters()
+    first.record_search_phase("page_type_refinement")
+    first.reads = 2
+    first.used_chars = 4000
+    first.recovery_reads = 1
+    snapshot = first.activity_fields()
+    assert snapshot == {
+        "searches": 1, "reads": 2, "used_chars": 4000, "recovery_reads": 1,
+        "query_rewrites": 1, "authority_queries": 1,
+    }
+    first.record_search_phase("gap_fill")
+    first.reads += 1
+    first.provider_failures += 1
+    first.duplicate_queries_skipped += 1
+    assert snapshot["searches"] == 1 and snapshot["reads"] == 2
+    assert first.activity_fields()["searches"] == 2
+    assert all(value == 0 for value in second.activity_fields().values())
+    assert second.provider_failures == second.duplicate_queries_skipped == 0
+
+
+def _make_recovery_journal(query="topic", *, now=0.0, reads=0):
+    return recovery._RecoveryJournal(
+        query, STANDARD_BUDGET, 0.0, lambda: now,
+        recovery._RecoveryCounters(reads=reads), recovery.CandidateScheduler(),
+    )
+
+
+def _make_recovery_boundary(gateway=None):
+    return recovery._BoundedRecoveryCalls(
+        gateway=object() if gateway is None else gateway,
+        should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
+    )
+
+
+def test_recovery_journal_terminal_checkpoint_does_not_rewrite_history():
+    journal = _make_recovery_journal(now=2.0)
+    counters = journal.counters
+    eligible = "https://example.org/eligible"
+    dispatched = "https://example.org/dispatched"
+    journal.disposition(eligible, "eligible")
+    journal.disposition(dispatched, "dispatched")
+    journal.reject(dispatched, "already_attempted_url")
+    journal.checkpoint("needs_more_research", "initial", covered=0, required=1, coverage=None)
+    earlier = journal.calls[-1]["result"]
+    counters.reads += 1
+    journal.checkpoint("budget_exhausted", "read_cap", covered=0, required=1, coverage=None)
+    terminal = journal.calls[-1]["result"]
+    assert earlier["candidate_dispositions"] == [
+        {"candidate_id": eligible, "state": "eligible", "reason": ""},
+        {"candidate_id": dispatched, "state": "dispatched", "reason": ""},
+    ]
+    assert terminal["candidate_dispositions"] == [
+        {"candidate_id": eligible, "state": "run_blocked", "reason": "read_cap"},
+        {"candidate_id": dispatched, "state": "dispatched", "reason": ""},
+    ]
+    assert earlier["reads"] == 0 and terminal["reads"] == 1
+    assert terminal["stop_reason"] == "BUDGET_EXHAUSTED"
+    assert terminal["elapsed_seconds"] == 2.0
+    assert journal.calls[0]["name"] == "research_candidate"
+
+
+def test_recovery_journal_gap_rows_and_runs_are_independent():
+    first, second = _make_recovery_journal(), _make_recovery_journal()
+    first.gap_steps.append({"query": "old"})
+    first.checkpoint("needs_more_research", "initial", covered=0, required=0, coverage=None)
+    first.gap_steps[0]["query"] = "new"
+    assert first.calls[-1]["result"]["gap_steps"] == [{"query": "old"}]
+    assert second.calls == [] and second.dispositions == {} and second.gap_steps == []
+
+
+@pytest.mark.parametrize("payload,limit,field,expected,truncated", [
+    ({"content": "中文abc"}, 3, "content", "中文a", True),
+    ({"readme": "abcdef"}, 3, "readme", "abc", True),
+    ({"content": "", "readme": "abc"}, 3, "readme", "abc", False),
+    ({"content": 42, "readme": "abc"}, 3, "content", "", False),
+    ({"ok": False, "content": "partial"}, 3, "content", "par", True),
+    ({"content": "abc", "truncated": True}, 3, "content", "abc", True),
+    ({}, 3, "readme", "", False),
+])
+def test_recovery_body_normalization_charges_retained_text(
+    payload, limit, field, expected, truncated,
+):
+    original = dict(payload)
+    counters = recovery._RecoveryCounters(used_chars=7)
+    body, content, digest = recovery._normalize_recovery_body(
+        payload, limit=limit, counters=counters, read_started_at="start",
+    )
+    assert payload == original
+    assert body is not payload
+    assert content == body[field] == expected
+    assert counters.used_chars == 7 + len(expected)
+    assert bool(body.get("truncated")) is truncated
+    assert digest == body["content_sha256"] == hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    assert body["read_started_at"] == "start" and body["read_completed_at"]
+    assert "answer_eligible" not in body
+
+
+@pytest.mark.parametrize("proof", [{}, {"content_sha256": "invalid-original-proof"}])
+def test_recovery_body_normalization_never_forges_official_proof(proof):
+    counters = recovery._RecoveryCounters()
+    payload = {"method": "official_metadata_http_v2", "content": "abcdef", **proof}
+    body, content, digest = recovery._normalize_recovery_body(
+        payload, limit=3, counters=counters, read_started_at="start",
+    )
+    assert content == "abc" and body["truncated"] is True
+    assert counters.used_chars == 3
+    assert digest == hashlib.sha256(b"abc").hexdigest()
+    assert ("content_sha256" in body) == ("content_sha256" in proof)
+    assert body.get("content_sha256") == proof.get("content_sha256")
+
+
+@pytest.mark.parametrize("method,version,marker,topic,seen,directness,prior,expected,duplicate", [
+    ("official_metadata_http_v2", "0.1", "absent", "missing", True, None, None,
+     "requested_official_version_mismatch", False),
+    ("plain", "", "absent", "missing", True, None, None,
+     "requested_model_version_absent", False),
+    ("plain", "", "body", "missing", True, None, None, "literal_topic_absent", False),
+    ("plain", "", "body", "", True, None, None, "duplicate_body", True),
+    ("plain", "", "", "", True, None, None, "duplicate_body", True),
+    ("plain", "", "", "", False, "unrelated", None, "unrelated_body", False),
+    ("plain", "", "", "", False, "direct_title", None, None, False),
+    ("plain", "", "", "", False, "contextual", False, None, False),
+])
+def test_recovery_body_refusal_precedence(
+    monkeypatch, method, version, marker, topic, seen, directness, prior, expected, duplicate,
+):
+    def assess(*args, **kwargs):
+        assert directness is not None, "higher-priority refusal must short-circuit assessment"
+        return ([{"assessment": {"directness": directness}}], [])
+
+    monkeypatch.setattr(recovery, "assess_sources", assess)
+    body = {"method": method, "source_version": version}
+    if prior is not None:
+        body["answer_eligible"] = prior
+    history = {"digest"} if seen else set()
+    matches, actual_duplicate = recovery._assess_recovery_body(
+        body, content="body", digest="digest", url="https://example.org/page",
+        phase="initial", query="body", plan=recovery.OfficialPlan("python", "3.14", ()),
+        markers=[re.compile(marker)] if marker else [], literal_topic=topic,
+        body_digests=history,
+    )
+    assert matches == ({0} if marker == "body" else set())
+    assert actual_duplicate is duplicate
+    assert history == ({"digest"} if seen else set())
+    assert body.get("adequacy_reason") == expected
+    assert body.get("answer_eligible") is (False if expected else prior)
+
+
+def test_recovery_verified_official_matches_all_targets_without_granting_evidence(monkeypatch):
+    calls = []
+    for name, result in [
+        ("verified_python_identity", True),
+        ("verified_opus_identity", False),
+        ("verified_release_identity", False),
+    ]:
+        def verify(*args, _name=name, _result=result):
+            calls.append(_name)
+            return _result
+        monkeypatch.setattr(official_resolver, name, verify)
+
+    body = {"method": "official_metadata_http_v2", "source_version": "old",
+            "answer_eligible": False}
+    matches, duplicate = recovery._assess_recovery_body(
+        body, content="body", digest="digest", url="https://example.org/page",
+        phase="official_resolver", query="topic",
+        plan=official_resolver.OfficialPlan("python", "3.14", ()),
+        markers=[re.compile("missing"), re.compile("other")],
+        literal_topic="", body_digests=set(),
+    )
+    assert calls == ["verified_python_identity", "verified_opus_identity",
+                     "verified_release_identity"]
+    assert matches == {0, 1} and not duplicate
+    assert body["answer_eligible"] is False and "adequacy_reason" not in body
+
+
+@pytest.mark.parametrize("failure", ["RecoveryCancelled", "RecoveryDeadline"])
+def test_admitted_read_interruption_records_attempt_before_terminal(failure):
+    url = "https://example.org/typed"
+    gateway = Gateway([], {"typed": getattr(recovery, failure)("stop")})
+    calls = recover_public_research(gateway, "read " + url)
+    reads = [call for call in calls if call["name"] == "web_read"]
+    assert len(reads) == 1
+    assert reads[0]["arguments"]["url"] == url
+    assert reads[0]["result"]["error_code"] == "read_interrupted"
+    assert reads[0]["result"]["read_started_at"] and reads[0]["result"]["read_completed_at"]
+    summary = recovery_summary(calls)
+    assert summary["reads"] == 1 and summary["used_chars"] == 0
+    assert summary["searches"] == 0 and summary["provider_failures"] == 0
+    assert summary["status"] == ("cancelled" if failure == "RecoveryCancelled" else "deadline_exhausted")
+    assert summary["candidate_dispositions"][-1]["state"] == "dispatched"
+    assert evidence_tool_calls(calls) == []
+
+
+@pytest.mark.parametrize("case", ["provider_failure", "scope_refused", "accepted"])
+def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monkeypatch, case):
+    url = "https://example.org/page"
+    payload = (TimeoutError("read timeout") if case == "provider_failure"
+               else {"ok": True, "url": url, "content": "body evidence"})
+    gateway = Gateway([], {"page": payload})
+    journal = _make_recovery_journal("body", reads=1)
+    counters = journal.counters
+    journal.scheduler.begin(url)
+    initial = recovery._build_initial_search_plan(
+        "body", None, STANDARD_BUDGET, multi_facet=False,
+    )
+    boundary = _make_recovery_boundary(gateway)
+    monkeypatch.setattr(recovery, "platform_read_allowed",
+                        lambda *args: case != "scope_refused")
+    monkeypatch.setattr(recovery, "assess_sources", lambda *args, **kwargs: (
+        [{"assessment": {"directness": "direct_title"}}], [],
+    ))
+    history = set()
+    result = recovery._AdmittedRecoveryReader(boundary, journal, initial, None).read(
+        url, limit=500, phase="initial", body_digests=history,
+    )
+    assert counters.reads == 1 and counters.searches == 0
+    assert journal.calls == [] and history == set()
+    assert result.body["ok"] is (case == "accepted")
+    assert counters.used_chars == (len("body evidence") if case == "accepted" else 0)
+    assert counters.provider_failures == (0 if case == "accepted" else 1)
+    if case == "scope_refused":
+        assert result.body["error_code"] == "outside_platform_scope"
+    if case == "provider_failure":
+        assert result.body["error"] == "TimeoutError: read timeout"
+
+
+def _make_version_candidate_selection(plan=None, **plan_fields):
+    query = "opus5.5"
+    initial = replace(
+        recovery._build_initial_search_plan(query, None, STANDARD_BUDGET, multi_facet=False),
+        markers=[re.compile("5[.]5")], **plan_fields,
+    )
+    return recovery._RecoveryCandidateSelection(
+        _make_recovery_boundary(), _make_recovery_journal(query), initial, plan, False,
+    )
+
+
+def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monkeypatch):
+    scope = ("test_platform",)
+    selection = _make_version_candidate_selection(scoped=True, allowed_sites=scope, domains=())
+    initial, journal = selection.initial_plan, selection.journal
+    counters, scheduler = journal.counters, journal.scheduler
+    query = journal.query
+    old = {"url": "https://example.org/old", "title": "older model"}
+    exact = {"url": "https://example.net/exact", "title": "opus 5.5"}
+    refused = {"url": "https://example.net/refused", "title": "unrelated"}
+    outside = {"url": "https://outside.example.com/page"}
+    monkeypatch.setattr(recovery, "platform_url_allowed",
+                        lambda url, keys: keys == scope and url != outside["url"])
+
+    def assess(items, *, canonical_query):
+        assert items == [old, exact, refused]
+        assert canonical_query == initial.rewritten
+        return ([
+            {"item": item, "assessment": {"url": item["url"], "worth_reading": True,
+                                         "relevance": score}}
+            for item, score in [(old, 10), (exact, 1)]
+        ], [{"item": refused, "assessment": {"url": refused["url"],
+                                             "rejection_reason": "unrelated"}}])
+
+    monkeypatch.setattr(recovery, "assess_sources", assess)
+    selected = selection.select(
+        {"results": [old, exact, refused, outside, "invalid"]},
+        recovery._Phase("semantic_query", query, 1),
+    )
+    assert [row["item"] for row in selected] == [exact, old]
+    assert outside["url"] not in journal.dispositions
+    assert journal.dispositions[exact["url"]]["state"] == "eligible"
+    assert journal.dispositions[refused["url"]]["state"] == "filtered"
+    assert journal.calls[-1]["result"]["reason"] == "unrelated"
+    assert counters.reads == counters.searches == 0 and not scheduler.urls
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("private", "unrelated_or_invalid_candidate"),
+    ("unworthy", "unrelated_or_invalid_candidate"),
+    ("homepage", "generic_homepage_for_version_question"),
+    ("attempted", "already_attempted_url"),
+    ("official_seed", ""),
+    ("normal", ""),
+])
+def test_candidate_eligibility_does_not_reserve_read_budget(case, expected):
+    url = ("http://127.0.0.1/private" if case == "private" else
+           "https://example.org/" if case == "homepage" else
+           "https://example.org/page")
+    plan = recovery.OfficialPlan("opus", "5.5", (url,)) if case == "official_seed" else None
+    selection = _make_version_candidate_selection(plan)
+    journal = selection.journal
+    counters, scheduler = journal.counters, journal.scheduler
+    if case == "attempted":
+        scheduler.begin(url)
+    before = scheduler.snapshot()
+    candidate = {"assessment": {"url": url, "worth_reading": case not in {"unworthy", "official_seed"}}}
+    actual = selection.eligible_url(candidate, "official_resolver" if plan else "initial")
+    assert actual == ("" if expected else url)
+    assert counters.reads == counters.recovery_reads == counters.used_chars == 0
+    assert scheduler.snapshot() == before
+    if expected:
+        assert journal.calls[-1]["result"]["reason"] == expected
+    else:
+        assert not journal.calls
+    if plan:
+        assert candidate["assessment"]["worth_reading"] is True

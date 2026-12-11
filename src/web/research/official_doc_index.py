@@ -12,6 +12,7 @@ import re
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from src.news.article_fetcher import _fetch_html_payload
+from src.web.site_pool import host_of as _host
 
 
 # Verified index entry points, not guessed answer URLs. Add another host only
@@ -26,11 +27,6 @@ _STOPWORDS = frozenset({
     "how", "what", "which", "does", "are", "can", "using", "use", "that",
     "this", "when", "without", "long", "running", "file", "system",
 })
-
-
-def _host(value: str) -> str:
-    host = (urlsplit(value).hostname or "").casefold()
-    return host.removeprefix("www.")
 
 
 class _IndexAnchors(HTMLParser):

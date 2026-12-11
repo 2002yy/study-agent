@@ -748,6 +748,146 @@ def chat(
         raise RuntimeError(_classify_error(e)) from e
 
 
+def _prepare_tool_calls(raw_calls: list[Any]) -> list[dict[str, Any]]:
+    """Keep wire arguments for replay; invalid objects already have a result."""
+    prepared: list[dict[str, Any]] = []
+    for index, call in enumerate(raw_calls):
+        function = getattr(call, "function", None)
+        name = str(getattr(function, "name", "") or "")
+        raw_arguments = str(getattr(function, "arguments", "") or "{}")
+        result: dict[str, Any] | None = None
+        try:
+            arguments = json.loads(raw_arguments)
+            if not isinstance(arguments, dict):
+                raise ValueError("tool arguments must be an object")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            arguments = {}
+            result = {"error": f"invalid_tool_arguments:{exc}"}
+        prepared.append(
+            {
+                "name": name,
+                "arguments": arguments,
+                "raw_arguments": raw_arguments,
+                "call_id": str(
+                    getattr(call, "id", "") or f"tool_call_{index}"
+                ),
+                "result": result,
+            }
+        )
+    return prepared
+
+
+def _append_tool_results(
+    prepared: list[dict[str, Any]],
+    message: Any,
+    *,
+    evidence: list[dict[str, Any]],
+    transcript: list[dict[str, Any]],
+) -> None:
+    """Publish resolved entries in call order; leave undispatched entries out."""
+    assistant_calls: list[dict[str, Any]] = []
+    for entry in prepared:
+        result = entry["result"]
+        if result is None:
+            # A batch cancelled before dispatch has no result to report.
+            continue
+        name = entry["name"]
+        arguments = entry["arguments"]
+        call_id = entry["call_id"]
+        evidence.append({"name": name, "arguments": arguments, "result": result})
+        assistant_calls.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": entry["raw_arguments"],
+                },
+            }
+        )
+        transcript.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps(result, ensure_ascii=False),
+            }
+        )
+    transcript.insert(
+        len(transcript) - len(assistant_calls),
+        {
+            "role": "assistant",
+            "content": getattr(message, "content", None) or "",
+            "tool_calls": assistant_calls,
+        },
+    )
+
+
+def _dispatch_prepared_tools(
+    prepared: list[dict[str, Any]],
+    *,
+    execute_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+    max_parallel: int,
+    parallel_safe: Callable[[str, dict[str, Any]], bool] | None,
+    should_cancel: Callable[[], bool] | None,
+    mark_stop: Callable[[str], None],
+) -> bool:
+    """Resolve prepared entries in place; return whether dispatch was cancelled."""
+    def run_one(entry: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return execute_tool(entry["name"], entry["arguments"])
+        except Exception as exc:  # Individual tools fail soft for the model.
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    def parallel_eligible(entry: dict[str, Any]) -> bool:
+        if max_parallel < 2 or parallel_safe is None:
+            return False
+        return bool(parallel_safe(entry["name"], entry["arguments"]))
+
+    position = 0
+    cancelled_mid_round = False
+    while position < len(prepared):
+        entry = prepared[position]
+        if entry["result"] is not None:
+            position += 1
+            continue
+        if should_cancel is not None and should_cancel():
+            # Cancellation between tool groups keeps the batches that
+            # already ran; the common tail checkpoints and returns them.
+            mark_stop("cancelled")
+            cancelled_mid_round = True
+            break
+        group = [entry]
+        if parallel_eligible(entry):
+            cursor = position + 1
+            while (
+                cursor < len(prepared)
+                and prepared[cursor]["result"] is None
+                and parallel_eligible(prepared[cursor])
+            ):
+                group.append(prepared[cursor])
+                cursor += 1
+        if len(group) > 1:
+            with ThreadPoolExecutor(
+                max_workers=max_parallel,
+                thread_name_prefix="tool-read",
+            ) as pool:
+                for start in range(0, len(group), max_parallel):
+                    if start and should_cancel is not None and should_cancel():
+                        mark_stop("cancelled")
+                        cancelled_mid_round = True
+                        break
+                    batch = group[start:start + max_parallel]
+                    futures = [pool.submit(run_one, item) for item in batch]
+                    for item, future in zip(batch, futures, strict=True):
+                        item["result"] = future.result()
+        else:
+            entry["result"] = run_one(entry)
+        position += len(group)
+        if cancelled_mid_round:
+            break
+    return cancelled_mid_round
+
+
 def run_tool_loop(
     messages: list[dict],
     *,
@@ -1017,136 +1157,22 @@ def run_tool_loop(
                 return evidence
             mark_stop("completed")
             return evidence
-        prepared: list[dict[str, Any]] = []
-        for index, call in enumerate(raw_calls):
-            function = getattr(call, "function", None)
-            name = str(getattr(function, "name", "") or "")
-            raw_arguments = str(getattr(function, "arguments", "") or "{}")
-            result: dict[str, Any] | None = None
-            try:
-                arguments = json.loads(raw_arguments)
-                if not isinstance(arguments, dict):
-                    raise ValueError("tool arguments must be an object")
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                arguments = {}
-                result = {"error": f"invalid_tool_arguments:{exc}"}
-            prepared.append(
-                {
-                    "name": name,
-                    "arguments": arguments,
-                    "raw_arguments": raw_arguments,
-                    "call_id": str(
-                        getattr(call, "id", "") or f"tool_call_{index}"
-                    ),
-                    "result": result,
-                }
-            )
+        prepared = _prepare_tool_calls(raw_calls)
 
-        def run_one(entry: dict[str, Any]) -> dict[str, Any]:
-            try:
-                return execute_tool(entry["name"], entry["arguments"])
-            except Exception as exc:  # Individual tools fail soft for the model.
-                return {"error": f"{type(exc).__name__}: {exc}"}
-
-        def parallel_eligible(entry: dict[str, Any]) -> bool:
-            if max_parallel < 2 or parallel_safe is None:
-                return False
-            return bool(parallel_safe(entry["name"], entry["arguments"]))
-
-        position = 0
-        cancelled_mid_round = False
-        while position < len(prepared):
-            entry = prepared[position]
-            if entry["result"] is not None:
-                position += 1
-                continue
-            if should_cancel is not None and should_cancel():
-                # Cancellation between tool groups keeps the batches that
-                # already ran; the common tail checkpoints and returns them.
-                mark_stop("cancelled")
-                cancelled_mid_round = True
-                break
-            group = [entry]
-            if parallel_eligible(entry):
-                cursor = position + 1
-                while (
-                    cursor < len(prepared)
-                    and prepared[cursor]["result"] is None
-                    and parallel_eligible(prepared[cursor])
-                ):
-                    group.append(prepared[cursor])
-                    cursor += 1
-            if len(group) > 1:
-                with ThreadPoolExecutor(
-                    max_workers=max_parallel,
-                    thread_name_prefix="tool-read",
-                ) as pool:
-                    for start in range(0, len(group), max_parallel):
-                        if start and should_cancel is not None and should_cancel():
-                            mark_stop("cancelled")
-                            cancelled_mid_round = True
-                            break
-                        batch = group[start:start + max_parallel]
-                        futures = [pool.submit(run_one, item) for item in batch]
-                        for item, future in zip(batch, futures, strict=True):
-                            item["result"] = future.result()
-            else:
-                entry["result"] = run_one(entry)
-            position += len(group)
-            if cancelled_mid_round:
-                break
+        cancelled_mid_round = _dispatch_prepared_tools(
+            prepared,
+            execute_tool=execute_tool,
+            max_parallel=max_parallel,
+            parallel_safe=parallel_safe,
+            should_cancel=should_cancel,
+            mark_stop=mark_stop,
+        )
 
         if stop_state is not None:
             stop_state["model_calls"] = model_calls
 
-        assistant_calls: list[dict[str, Any]] = []
-        for entry in prepared:
-            result = entry["result"]
-            if result is None:
-                # A batch cancelled before dispatch has no result to report.
-                continue
-            name = entry["name"]
-            arguments = entry["arguments"]
-            call_id = entry["call_id"]
-            evidence.append({"name": name, "arguments": arguments, "result": result})
-            assistant_calls.append(
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": entry["raw_arguments"],
-                    },
-                }
-            )
-            transcript.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": json.dumps(result, ensure_ascii=False),
-                }
-            )
-        transcript.insert(
-            len(transcript) - len(assistant_calls),
-            {
-                "role": "assistant",
-                "content": getattr(message, "content", None) or "",
-                "tool_calls": assistant_calls,
-            },
-        )
-        if cancelled_mid_round:
-            if on_round is not None:
-                try:
-                    on_round(list(evidence))
-                except Exception as exc:
-                    if stop_state is not None:
-                        stop_state["checkpoint_error"] = (
-                            f"{type(exc).__name__}: {exc}"
-                        )
-            if return_partial_on_cancel:
-                return evidence
-            raise RuntimeError("tool_loop_cancelled")
-        if state_provider is not None and _round + 1 < max(1, max_rounds):
+        _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
+        if not cancelled_mid_round and state_provider is not None and _round + 1 < max(1, max_rounds):
             block = state_provider(list(evidence), _round + 2)
             if block:
                 state_indexes.append(len(transcript))
@@ -1159,5 +1185,9 @@ def run_tool_loop(
                     stop_state["checkpoint_error"] = (
                         f"{type(exc).__name__}: {exc}"
                     )
+        if cancelled_mid_round:
+            if return_partial_on_cancel:
+                return evidence
+            raise RuntimeError("tool_loop_cancelled")
     mark_stop("max_rounds")
     return evidence

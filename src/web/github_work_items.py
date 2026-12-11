@@ -21,11 +21,10 @@ from src.repositories.provider_cache_repository import (
 )
 from src.web.github_history import GitHubHistoryService
 from src.web.github_reader import (
-    GitHubTarget,
     _api,
     _request_json,
     _request_text,
-    parse_github_url,
+    _target_or_failure,
 )
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -148,18 +147,7 @@ class GitHubWorkItemPrimitives:
         )
         return stable_key, kind, repository
 
-    def _target(
-        self, repo_url: str
-    ) -> tuple[GitHubTarget | None, dict[str, Any] | None]:
-        target = parse_github_url(repo_url)
-        if target is None:
-            return None, {
-                "ok": False,
-                "status": "invalid",
-                "error": "unsupported_github_url",
-                "url": str(repo_url or ""),
-            }
-        return target, None
+    _target = staticmethod(_target_or_failure)
 
     def _cache_get(self, key: str) -> dict[str, Any] | None:
         ttl = _env_int(

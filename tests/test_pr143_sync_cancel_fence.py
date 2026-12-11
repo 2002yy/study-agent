@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +15,9 @@ from src.mode_manager import RuntimeModes
 from src.router import route_request
 
 
+from tests.support.answer_contracts import FakeRagResult as _FakeRagResult, binder_payload, binder_row
+
+
 CANDIDATE = "该版本已正式发布。"
 EVIDENCE_ID = "evidence_sync_cancel"
 CLAIM_ID = "claim_sync_cancel"
@@ -24,47 +26,6 @@ CLAIM_ID = "claim_sync_cancel"
 @pytest.fixture(autouse=True)
 def _legacy_strict_publication_contract(monkeypatch):
     monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "strict")
-
-
-class _FakeRagResult:
-    context = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"status": "skipped", "context": "", "result_count": 0}
-
-
-def _row() -> dict[str, Any]:
-    return {
-        "evidence_id": EVIDENCE_ID,
-        "claim_id": CLAIM_ID,
-        "title": "Official release",
-        "url": "https://official.example/release",
-        "source_role": "official_statement",
-        "source_cluster_id": "cluster_sync_cancel",
-        "relation": "supports",
-        "strength": "strong",
-        "locator": "paragraph 1",
-        "anchored_spans": ("official confirmation",),
-        "caveats": (),
-    }
-
-
-def _binder_payload() -> str:
-    return json.dumps(
-        {
-            "refused": False,
-            "segments": [
-                {
-                    "segment_ref": "s1",
-                    "kind": "factual",
-                    "research_claim_id": CLAIM_ID,
-                    "status": "asserted",
-                    "evidence_support": [EVIDENCE_ID],
-                }
-            ],
-        },
-        ensure_ascii=False,
-    )
 
 
 def test_sync_cancel_after_binder_call_settles_as_cancelled(runtime_test_context) -> None:
@@ -84,7 +45,7 @@ def test_sync_cancel_after_binder_call_settles_as_cancelled(runtime_test_context
                 expected_operation_id=active_operation_id,
             )
             assert outcome == "accepted"
-            return _binder_payload()
+            return binder_payload(EVIDENCE_ID, CLAIM_ID)
         return CANDIDATE
 
     service = runtime_test_context.override_chat(
@@ -111,7 +72,7 @@ def test_sync_cancel_after_binder_call_settles_as_cancelled(runtime_test_context
     active_operation_id = prepared.turn.operation_id or ""
     prepared = replace(
         prepared,
-        answer_validation={"evidence_rows": [_row()], "allowed_attempts": 1},
+        answer_validation={"evidence_rows": [binder_row(EVIDENCE_ID, CLAIM_ID, "cluster_sync_cancel")], "allowed_attempts": 1},
     )
 
     with pytest.raises(TurnCancelled) as exc_info:

@@ -142,7 +142,8 @@ def test_without_the_predicate_reads_stay_sequential(monkeypatch):
     assert peak == 1
 
 
-def test_parallel_batches_check_cancellation_between_batches(monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_parallel_batches_check_cancellation_between_batches(monkeypatch, partial):
     calls = [
         _call(index, "web_read", {"url": f"https://{index}.example/doc"})
         for index in range(1, 6)
@@ -159,17 +160,36 @@ def test_parallel_batches_check_cancellation_between_batches(monkeypatch):
         with lock:
             return len(executed) >= 3
 
-    with pytest.raises(RuntimeError, match="tool_loop_cancelled"):
-        _run(
+    checkpoints = []
+    stop = {}
+
+    def run():
+        return _run(
             monkeypatch,
             calls,
             execute,
             max_parallel_tools=3,
             parallel_safe=lambda name, _arguments: name == "web_read",
             should_cancel=cancelled,
+            return_partial_on_cancel=partial,
+            stop_state=stop,
+            on_round=checkpoints.append,
         )
 
+    if partial:
+        assert run() == checkpoints[0]
+    else:
+        with pytest.raises(RuntimeError, match="tool_loop_cancelled"):
+            run()
+
     assert len(executed) == 3
+    assert len(checkpoints) == 1
+    assert [row["arguments"]["url"] for row in checkpoints[0]] == [
+        json.loads(call.function.arguments)["url"]
+        for call in calls[:3]
+    ]
+    assert stop["reason"] == "cancelled"
+    assert stop["model_calls"] == 1
 
 
 @pytest.fixture
@@ -216,3 +236,42 @@ def test_browser_first_strategy_keeps_reads_sequential(monkeypatch):
 
     assert gateway.can_read_in_parallel("auto", "https://example.org/a") is False
     assert gateway.can_read_in_parallel("http", "https://example.org/a") is True
+
+
+def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(8)]
+    calls[2].function.arguments = "[]"
+    calls[5].function.name = "web_search"
+    pools = []
+    executed = []
+
+    class RecordingPool:
+        def __init__(self, *, max_workers, thread_name_prefix):
+            assert max_workers == 2 and thread_name_prefix == "tool-read"
+            self.ids = []
+            pools.append(self.ids)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def submit(self, fn, entry):
+            self.ids.append(entry["arguments"]["i"])
+            return SimpleNamespace(result=lambda: fn(entry))
+
+    def execute(_name, arguments):
+        executed.append(arguments["i"])
+        return {"i": arguments["i"]}
+
+    monkeypatch.setattr("src.llm_client.ThreadPoolExecutor", RecordingPool)
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda name, _args: name == "web_read",
+    )
+    assert pools == [[0, 1], [3, 4], [6, 7]]
+    assert executed == [0, 1, 3, 4, 5, 6, 7]
+    assert evidence[2]["result"]["error"].startswith("invalid_tool_arguments:")
+    assert [row["result"]["i"] for row in evidence if "i" in row["result"]] == executed

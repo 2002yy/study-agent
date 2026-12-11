@@ -35,6 +35,19 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def parse_utc_timestamp(value: Any) -> datetime | None:
+    """Parse a persisted ISO timestamp; naive values are UTC."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class ChatThread:
     id: str = field(default_factory=lambda: new_id("chat"))
