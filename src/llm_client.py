@@ -822,6 +822,72 @@ def _append_tool_results(
     )
 
 
+def _dispatch_prepared_tools(
+    prepared: list[dict[str, Any]],
+    *,
+    execute_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+    max_parallel: int,
+    parallel_safe: Callable[[str, dict[str, Any]], bool] | None,
+    should_cancel: Callable[[], bool] | None,
+    mark_stop: Callable[[str], None],
+) -> bool:
+    """Resolve prepared entries in place; return whether dispatch was cancelled."""
+    def run_one(entry: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return execute_tool(entry["name"], entry["arguments"])
+        except Exception as exc:  # Individual tools fail soft for the model.
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    def parallel_eligible(entry: dict[str, Any]) -> bool:
+        if max_parallel < 2 or parallel_safe is None:
+            return False
+        return bool(parallel_safe(entry["name"], entry["arguments"]))
+
+    position = 0
+    cancelled_mid_round = False
+    while position < len(prepared):
+        entry = prepared[position]
+        if entry["result"] is not None:
+            position += 1
+            continue
+        if should_cancel is not None and should_cancel():
+            # Cancellation between tool groups keeps the batches that
+            # already ran; the common tail checkpoints and returns them.
+            mark_stop("cancelled")
+            cancelled_mid_round = True
+            break
+        group = [entry]
+        if parallel_eligible(entry):
+            cursor = position + 1
+            while (
+                cursor < len(prepared)
+                and prepared[cursor]["result"] is None
+                and parallel_eligible(prepared[cursor])
+            ):
+                group.append(prepared[cursor])
+                cursor += 1
+        if len(group) > 1:
+            with ThreadPoolExecutor(
+                max_workers=max_parallel,
+                thread_name_prefix="tool-read",
+            ) as pool:
+                for start in range(0, len(group), max_parallel):
+                    if start and should_cancel is not None and should_cancel():
+                        mark_stop("cancelled")
+                        cancelled_mid_round = True
+                        break
+                    batch = group[start:start + max_parallel]
+                    futures = [pool.submit(run_one, item) for item in batch]
+                    for item, future in zip(batch, futures, strict=True):
+                        item["result"] = future.result()
+        else:
+            entry["result"] = run_one(entry)
+        position += len(group)
+        if cancelled_mid_round:
+            break
+    return cancelled_mid_round
+
+
 def run_tool_loop(
     messages: list[dict],
     *,
@@ -1093,59 +1159,14 @@ def run_tool_loop(
             return evidence
         prepared = _prepare_tool_calls(raw_calls)
 
-        def run_one(entry: dict[str, Any]) -> dict[str, Any]:
-            try:
-                return execute_tool(entry["name"], entry["arguments"])
-            except Exception as exc:  # Individual tools fail soft for the model.
-                return {"error": f"{type(exc).__name__}: {exc}"}
-
-        def parallel_eligible(entry: dict[str, Any]) -> bool:
-            if max_parallel < 2 or parallel_safe is None:
-                return False
-            return bool(parallel_safe(entry["name"], entry["arguments"]))
-
-        position = 0
-        cancelled_mid_round = False
-        while position < len(prepared):
-            entry = prepared[position]
-            if entry["result"] is not None:
-                position += 1
-                continue
-            if should_cancel is not None and should_cancel():
-                # Cancellation between tool groups keeps the batches that
-                # already ran; the common tail checkpoints and returns them.
-                mark_stop("cancelled")
-                cancelled_mid_round = True
-                break
-            group = [entry]
-            if parallel_eligible(entry):
-                cursor = position + 1
-                while (
-                    cursor < len(prepared)
-                    and prepared[cursor]["result"] is None
-                    and parallel_eligible(prepared[cursor])
-                ):
-                    group.append(prepared[cursor])
-                    cursor += 1
-            if len(group) > 1:
-                with ThreadPoolExecutor(
-                    max_workers=max_parallel,
-                    thread_name_prefix="tool-read",
-                ) as pool:
-                    for start in range(0, len(group), max_parallel):
-                        if start and should_cancel is not None and should_cancel():
-                            mark_stop("cancelled")
-                            cancelled_mid_round = True
-                            break
-                        batch = group[start:start + max_parallel]
-                        futures = [pool.submit(run_one, item) for item in batch]
-                        for item, future in zip(batch, futures, strict=True):
-                            item["result"] = future.result()
-            else:
-                entry["result"] = run_one(entry)
-            position += len(group)
-            if cancelled_mid_round:
-                break
+        cancelled_mid_round = _dispatch_prepared_tools(
+            prepared,
+            execute_tool=execute_tool,
+            max_parallel=max_parallel,
+            parallel_safe=parallel_safe,
+            should_cancel=should_cancel,
+            mark_stop=mark_stop,
+        )
 
         if stop_state is not None:
             stop_state["model_calls"] = model_calls
