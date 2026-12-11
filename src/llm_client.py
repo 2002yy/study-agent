@@ -748,6 +748,35 @@ def chat(
         raise RuntimeError(_classify_error(e)) from e
 
 
+def _prepare_tool_calls(raw_calls: list[Any]) -> list[dict[str, Any]]:
+    """Keep wire arguments for replay; invalid objects already have a result."""
+    prepared: list[dict[str, Any]] = []
+    for index, call in enumerate(raw_calls):
+        function = getattr(call, "function", None)
+        name = str(getattr(function, "name", "") or "")
+        raw_arguments = str(getattr(function, "arguments", "") or "{}")
+        result: dict[str, Any] | None = None
+        try:
+            arguments = json.loads(raw_arguments)
+            if not isinstance(arguments, dict):
+                raise ValueError("tool arguments must be an object")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            arguments = {}
+            result = {"error": f"invalid_tool_arguments:{exc}"}
+        prepared.append(
+            {
+                "name": name,
+                "arguments": arguments,
+                "raw_arguments": raw_arguments,
+                "call_id": str(
+                    getattr(call, "id", "") or f"tool_call_{index}"
+                ),
+                "result": result,
+            }
+        )
+    return prepared
+
+
 def run_tool_loop(
     messages: list[dict],
     *,
@@ -1017,30 +1046,7 @@ def run_tool_loop(
                 return evidence
             mark_stop("completed")
             return evidence
-        prepared: list[dict[str, Any]] = []
-        for index, call in enumerate(raw_calls):
-            function = getattr(call, "function", None)
-            name = str(getattr(function, "name", "") or "")
-            raw_arguments = str(getattr(function, "arguments", "") or "{}")
-            result: dict[str, Any] | None = None
-            try:
-                arguments = json.loads(raw_arguments)
-                if not isinstance(arguments, dict):
-                    raise ValueError("tool arguments must be an object")
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                arguments = {}
-                result = {"error": f"invalid_tool_arguments:{exc}"}
-            prepared.append(
-                {
-                    "name": name,
-                    "arguments": arguments,
-                    "raw_arguments": raw_arguments,
-                    "call_id": str(
-                        getattr(call, "id", "") or f"tool_call_{index}"
-                    ),
-                    "result": result,
-                }
-            )
+        prepared = _prepare_tool_calls(raw_calls)
 
         def run_one(entry: dict[str, Any]) -> dict[str, Any]:
             try:
