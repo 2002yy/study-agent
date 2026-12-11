@@ -984,3 +984,77 @@ def test_recovery_body_normalization_never_forges_official_proof(proof):
     assert digest == hashlib.sha256(b"abc").hexdigest()
     assert ("content_sha256" in body) == ("content_sha256" in proof)
     assert body.get("content_sha256") == proof.get("content_sha256")
+
+
+@pytest.mark.parametrize("method,version,marker,topic,seen,directness,prior,expected,duplicate", [
+    ("official_metadata_http_v2", "0.1", "absent", "missing", True, None, None,
+     "requested_official_version_mismatch", False),
+    ("plain", "", "absent", "missing", True, None, None,
+     "requested_model_version_absent", False),
+    ("plain", "", "body", "missing", True, None, None, "literal_topic_absent", False),
+    ("plain", "", "body", "", True, None, None, "duplicate_body", True),
+    ("plain", "", "", "", True, None, None, "duplicate_body", True),
+    ("plain", "", "", "", False, "unrelated", None, "unrelated_body", False),
+    ("plain", "", "", "", False, "direct_title", None, None, False),
+    ("plain", "", "", "", False, "contextual", False, None, False),
+])
+def test_recovery_body_refusal_precedence(
+    monkeypatch, method, version, marker, topic, seen, directness, prior, expected, duplicate,
+):
+    import re
+
+    import src.web.research_recovery as recovery
+    from src.web.research.official_resolver import OfficialPlan
+
+    def assess(*args, **kwargs):
+        assert directness is not None, "higher-priority refusal must short-circuit assessment"
+        return ([{"assessment": {"directness": directness}}], [])
+
+    monkeypatch.setattr(recovery, "assess_sources", assess)
+    body = {"method": method, "source_version": version}
+    if prior is not None:
+        body["answer_eligible"] = prior
+    history = {"digest"} if seen else set()
+    matches, actual_duplicate = recovery._assess_recovery_body(
+        body, content="body", digest="digest", url="https://example.org/page",
+        phase="initial", query="body", plan=OfficialPlan("python", "3.14", ()),
+        markers=[re.compile(marker)] if marker else [], literal_topic=topic,
+        body_digests=history,
+    )
+    assert matches == ({0} if marker == "body" else set())
+    assert actual_duplicate is duplicate
+    assert history == ({"digest"} if seen else set())
+    assert body.get("adequacy_reason") == expected
+    assert body.get("answer_eligible") is (False if expected else prior)
+
+
+def test_recovery_verified_official_matches_all_targets_without_granting_evidence(monkeypatch):
+    import re
+
+    from src.web.research import official_resolver
+    from src.web.research_recovery import _assess_recovery_body
+
+    calls = []
+    for name, result in [
+        ("verified_python_identity", True),
+        ("verified_opus_identity", False),
+        ("verified_release_identity", False),
+    ]:
+        def verify(*args, _name=name, _result=result):
+            calls.append(_name)
+            return _result
+        monkeypatch.setattr(official_resolver, name, verify)
+
+    body = {"method": "official_metadata_http_v2", "source_version": "old",
+            "answer_eligible": False}
+    matches, duplicate = _assess_recovery_body(
+        body, content="body", digest="digest", url="https://example.org/page",
+        phase="official_resolver", query="topic",
+        plan=official_resolver.OfficialPlan("python", "3.14", ()),
+        markers=[re.compile("missing"), re.compile("other")],
+        literal_topic="", body_digests=set(),
+    )
+    assert calls == ["verified_python_identity", "verified_opus_identity",
+                     "verified_release_identity"]
+    assert matches == {0, 1} and not duplicate
+    assert body["answer_eligible"] is False and "adequacy_reason" not in body

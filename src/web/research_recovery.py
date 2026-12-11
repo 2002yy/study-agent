@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 from src.web.source_assessment import assess_sources
 from src.web.recovery_candidates import CandidateScheduler
 from src.web.tool_evidence import _public_url, evidence_tool_calls
-from src.web.research.official_resolver import official_plan
+from src.web.research.official_resolver import OfficialPlan, official_plan
 from src.web.research.official_doc_index import (
     OFFICIAL_DOCUMENT_INDEXES,
     discover_official_index,
@@ -806,6 +806,67 @@ def _normalize_recovery_body(
     return body, content, digest
 
 
+def _assess_recovery_body(
+    body: dict[str, Any],
+    *,
+    content: str,
+    digest: str,
+    url: str,
+    phase: str,
+    query: str,
+    plan: OfficialPlan | None,
+    markers: list[re.Pattern[str]],
+    literal_topic: str,
+    body_digests: set[str],
+) -> tuple[set[int], bool]:
+    """Apply existing body refusals in order, without granting evidence.
+
+    Mutate the caller's normalized body only. Return target matches and
+    whether the duplicate-body branch won; the caller owns novelty accounting
+    and the history of observed digests.
+    """
+    duplicate = False
+    matches = {
+        i for i, marker in enumerate(markers) if marker.search(content)
+    }
+    from src.web.research.official_resolver import verified_opus_identity, verified_python_identity, verified_release_identity
+
+    verified_python = bool(phase == "official_resolver" and plan
+                           and verified_python_identity(plan, url, body))
+    verified_opus = bool(phase == "official_resolver" and plan
+                         and verified_opus_identity(plan, url, body))
+    verified_release = bool(phase == "official_resolver" and plan
+                            and verified_release_identity(plan, url, body))
+    verified_official = verified_python or verified_opus or verified_release
+    if verified_official:
+        matches.update(range(len(markers)))
+    if plan and body.get("method") == "official_metadata_http_v2" and plan.version and body.get("source_version") != plan.version and not verified_official:
+        body.update(answer_eligible=False, adequacy_reason="requested_official_version_mismatch")
+    elif markers and not matches and not verified_official:
+        body.update(
+            answer_eligible=False,
+            adequacy_reason="requested_model_version_absent",
+        )
+    elif literal_topic and literal_topic not in content:
+        body.update(
+            answer_eligible=False, adequacy_reason="literal_topic_absent"
+        )
+    elif content and digest in body_digests:
+        body.update(answer_eligible=False, adequacy_reason="duplicate_body")
+        duplicate = True
+    elif phase != "official_resolver" and not markers:
+        assessed, _ = assess_sources(
+            [{"title": content, "url": url}], canonical_query=query
+        )
+        if not assessed or assessed[0]["assessment"]["directness"] not in {
+            "direct_title", "direct_snippet", "contextual"
+        }:
+            body.update(
+                answer_eligible=False, adequacy_reason="unrelated_body"
+            )
+    return matches, duplicate
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -1136,44 +1197,13 @@ def recover_public_research(
                     body, limit=limit, counters=counters,
                     read_started_at=read_started_at,
                 )
-                matches = {
-                    i for i, marker in enumerate(markers) if marker.search(content)
-                }
-                from src.web.research.official_resolver import verified_opus_identity, verified_python_identity, verified_release_identity
-
-                verified_python = bool(phase == "official_resolver" and plan
-                                       and verified_python_identity(plan, url, body))
-                verified_opus = bool(phase == "official_resolver" and plan
-                                     and verified_opus_identity(plan, url, body))
-                verified_release = bool(phase == "official_resolver" and plan
-                                        and verified_release_identity(plan, url, body))
-                verified_official = verified_python or verified_opus or verified_release
-                if verified_official:
-                    matches.update(range(len(markers)))
-                if plan and body.get("method") == "official_metadata_http_v2" and plan.version and body.get("source_version") != plan.version and not verified_official:
-                    body.update(answer_eligible=False, adequacy_reason="requested_official_version_mismatch")
-                elif markers and not matches and not verified_official:
-                    body.update(
-                        answer_eligible=False,
-                        adequacy_reason="requested_model_version_absent",
-                    )
-                elif literal_topic and literal_topic not in content:
-                    body.update(
-                        answer_eligible=False, adequacy_reason="literal_topic_absent"
-                    )
-                elif content and digest in body_digests:
-                    body.update(answer_eligible=False, adequacy_reason="duplicate_body")
+                matches, duplicate = _assess_recovery_body(
+                    body, content=content, digest=digest, url=url,
+                    phase=phase, query=query, plan=plan, markers=markers,
+                    literal_topic=literal_topic, body_digests=body_digests,
+                )
+                if duplicate:
                     last_novel -= 1
-                elif phase != "official_resolver" and not markers:
-                    assessed, _ = assess_sources(
-                        [{"title": content, "url": url}], canonical_query=query
-                    )
-                    if not assessed or assessed[0]["assessment"]["directness"] not in {
-                        "direct_title", "direct_snippet", "contextual"
-                    }:
-                        body.update(
-                            answer_eligible=False, adequacy_reason="unrelated_body"
-                        )
                 body_digests.add(digest)
                 calls.append(
                     {
