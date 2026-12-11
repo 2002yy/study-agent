@@ -39,6 +39,7 @@ REMOVED_MODULES = {
     "answer_coordinator",
 }
 REMOVED_SYMBOLS = {
+    "_apply_pending_active_steering", "_steering_graph_ids",
     "RetrievalOutcome", "RetrievalContractError", "FORBIDDEN_AUTHORITY_FIELDS",
     "assert_retrieval_outcome", "assert_no_url_truth_from_skip",
     "RawReadArtifact", "RAW_READ_ARTIFACT_FIELDS",
