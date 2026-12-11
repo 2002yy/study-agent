@@ -1027,16 +1027,11 @@ def recover_public_research(
     counters = _RecoveryCounters()
     journal = _RecoveryJournal(query, budget, started, monotonic, counters, scheduler)
     calls = journal.calls
-    disposition = journal.disposition
-    record_gap = journal.record_gap
     initial_plan = _build_initial_search_plan(
         query, query_plan, budget, multi_facet=multi_facet,
     )
     user_urls = initial_plan.user_urls
-    domains = initial_plan.domains
-    doc_domains = initial_plan.doc_domains
     markers = initial_plan.markers
-    phases = initial_plan.phases
     scoped = initial_plan.scoped
     query_plan = initial_plan.query_plan
 
@@ -1044,12 +1039,10 @@ def recover_public_research(
         gateway=gateway, should_cancel=should_cancel,
         monotonic=monotonic, deadline=deadline,
     )
-    active = bounded_calls.active
-    invoke = bounded_calls.invoke
 
     plan = None if scoped else official_plan(query)
     if plan and getattr(gateway, "supports_official_metadata", False) is True:
-        phases.insert(0, _Phase("official_resolver", query, 2))
+        initial_plan.phases.insert(0, _Phase("official_resolver", query, 2))
     reader = _AdmittedRecoveryReader(bounded_calls, journal, initial_plan, plan)
     candidate_selection = _RecoveryCandidateSelection(
         bounded_calls, journal, initial_plan, plan, multi_facet,
@@ -1064,8 +1057,8 @@ def recover_public_research(
         dict.fromkeys(
             host
             for host in (
-                *domains,
-                *doc_domains,
+                *initial_plan.domains,
+                *initial_plan.doc_domains,
                 *(urlparse(url).hostname or "" for url in (plan.urls if plan else ())),
             )
             if host
@@ -1079,19 +1072,6 @@ def recover_public_research(
     coverage: Any = None
     gap_used = False
 
-    def refresh_coverage() -> Any:
-        nonlocal coverage
-        if not facets:
-            return None
-        coverage = assess_coverage(
-            facets,
-            covered_bodies,
-            question=query,
-            official_hosts=official_hosts,
-            community_hosts=community_hosts,
-        )
-        return coverage
-
     def checkpoint(state: str, reason: str, *, coverage_stop: bool = False) -> None:
         journal.checkpoint(
             state, reason, covered=len(covered), required=len(markers),
@@ -1101,7 +1081,7 @@ def recover_public_research(
     last_novel = 0
     last_search_ok = False
     try:
-        bounded_phases = phases[: budget.max_queries]
+        bounded_phases = initial_plan.phases[: budget.max_queries]
         if user_urls:
             # A typed source is not a search result and must not consume a
             # search slot: read it first, then continue the planned searches.
@@ -1137,7 +1117,7 @@ def recover_public_research(
                         skip_facet_ids={step.facet_id},
                     )
                     if gap is not None:
-                        step = record_gap(gap, step.cap)
+                        step = journal.record_gap(gap, step.cap)
                         bounded_phases[phase_index] = step
             phase, search_query, phase_cap = step.kind, step.query, step.cap
             normalized_query = " ".join(search_query.split()).casefold()
@@ -1157,7 +1137,7 @@ def recover_public_research(
             # regional docs redirect. The run's read/char/deadline caps remain.
             if phase_index == len(bounded_phases) - 1:
                 phase_cap = budget.max_reads - counters.reads
-            active()
+            bounded_calls.active()
             if counters.reads >= budget.max_reads or budget.max_total_chars - counters.used_chars < 500:
                 checkpoint("budget_exhausted", "read_or_text_limit")
                 return calls
@@ -1182,7 +1162,7 @@ def recover_public_research(
                         ],
                     }
                 else:
-                    result = _dispatch_recovery_search(step, gateway=gateway, invoke=invoke)
+                    result = _dispatch_recovery_search(step, gateway=gateway, invoke=bounded_calls.invoke)
                 if not isinstance(result, dict):
                     raise ValueError("invalid_search_result")
             except (RecoveryCancelled, RecoveryDeadline):
@@ -1228,13 +1208,13 @@ def recover_public_research(
             selected = candidate_selection.select(result, step)
             phase_reads = last_novel = 0
             for candidate_index, candidate in enumerate(selected):
-                active()
+                bounded_calls.active()
                 url = candidate_selection.eligible_url(candidate, phase)
                 if not url:
                     continue
                 if phase_reads >= phase_cap or counters.reads >= budget.max_reads:
                     for pending in selected[candidate_index:]:
-                        disposition(str(pending["assessment"].get("url") or ""), "run_blocked", "read_cap")
+                        journal.disposition(str(pending["assessment"].get("url") or ""), "run_blocked", "read_cap")
                     break
                 limit = min(
                     budget.max_source_chars, budget.max_total_chars - counters.used_chars
@@ -1245,7 +1225,7 @@ def recover_public_research(
                 if counters.reads >= budget.base_reads:
                     counters.recovery_reads += 1
                 scheduler.begin(url)
-                disposition(url, "dispatched")
+                journal.disposition(url, "dispatched")
                 counters.reads += 1
                 phase_reads += 1
                 last_novel += 1
@@ -1254,12 +1234,9 @@ def recover_public_research(
                 )
                 body = result_read.body
                 content = result_read.content
-                digest = result_read.digest
-                matches = result_read.matches
-                duplicate = result_read.duplicate
-                if duplicate:
+                if result_read.duplicate:
                     last_novel -= 1
-                body_digests.add(digest)
+                body_digests.add(result_read.digest)
                 calls.append(
                     {
                         "name": "web_read",
@@ -1271,7 +1248,7 @@ def recover_public_research(
                     covered_bodies.append((url, content))
                 evidence = evidence_tool_calls(calls)
                 if evidence and evidence[-1].get("arguments", {}).get("url") == url:
-                    covered.update(matches)
+                    covered.update(result_read.matches)
                 if phase == "official_resolver" and body.get("method") == "official_metadata_http_v2" and evidence:
                     checkpoint("read_backed", "official_fields_read_not_answer_authority")
                     return calls
@@ -1289,7 +1266,11 @@ def recover_public_research(
                     checkpoint("read_backed", "related_discovery_linked_bodies")
                     return calls
             # End of one search step: ask what the read bodies actually cover.
-            refresh_coverage()
+            if facets:
+                coverage = assess_coverage(
+                    facets, covered_bodies, question=query,
+                    official_hosts=official_hosts, community_hosts=community_hosts,
+                )
             if (
                 _coverage_stop_enabled()
                 and (not scoped or phase_index == len(bounded_phases) - 1)
@@ -1322,7 +1303,7 @@ def recover_public_research(
                 )
                 if gap is not None:
                     gap_used = True
-                    bounded_phases.append(record_gap(gap, 1))
+                    bounded_phases.append(journal.record_gap(gap, 1))
             phase_index += 1
     except RecoveryDeadline:
         checkpoint("deadline_exhausted", "finalization_reserve_preserved")
