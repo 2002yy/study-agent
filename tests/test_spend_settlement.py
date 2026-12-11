@@ -890,3 +890,66 @@ def test_a_cost_without_a_basis_is_refused_before_the_store(monkeypatch, databas
         assert _reserve_through(adapter) == RESERVED
         with pytest.raises(ValueError, match="invalid_cost_basis"):
             adapter.settle("key-1", outcome=SETTLEMENT_UNRESOLVED, cost_micros=10)
+
+
+@pytest.mark.parametrize("store_kind", ["reservation", "settlement"])
+@pytest.mark.parametrize("retries,failures", [(0, 1), (2, 2), (2, 3)])
+def test_spend_busy_retry_keeps_attempt_budget_and_error_type(tmp_path, monkeypatch, store_kind, retries, failures):
+    from src.infrastructure.sqlite import spend_ledger, spend_settlement
+
+    if store_kind == "reservation":
+        store = spend_ledger.SpendLedger(tmp_path / "unused.db", busy_retries=retries)
+        method = "_reserve_once"
+        busy, unavailable, label = (
+            spend_ledger._BusyDatabase, spend_ledger.SpendLedgerUnavailable, "spend ledger",
+        )
+        call = lambda: store.reserve(
+            "run", request_key="send", amount_micros=1, purpose="test",
+            model="model", identity="identity", now="2026-01-01T00:00:00+00:00",
+        )
+    else:
+        store = spend_settlement.SpendSettlementRepository(tmp_path / "unused.db", busy_retries=retries)
+        method = "_settle_once"
+        busy, unavailable, label = (
+            spend_settlement._BusyStore, spend_settlement.SettlementUnavailable, "settlement store",
+        )
+        monkeypatch.setattr(store, "_validate", lambda **kw: ("unresolved", None, None, ""))
+        call = lambda: store.settle(
+            "run", "send", outcome="unresolved", observed_at="2026-01-01T00:00:00+00:00",
+        )
+    attempts = []
+    sentinel = object()
+
+    def attempt(*args, **kwargs):
+        attempts.append((args, kwargs))
+        if len(attempts) <= failures:
+            raise busy("locked")
+        return sentinel
+
+    monkeypatch.setattr(store, method, attempt)
+    if failures > retries:
+        with pytest.raises(unavailable) as caught:
+            call()
+        assert str(caught.value) == f"{label} stayed busy after {retries + 1} attempts: locked"
+    else:
+        assert call() is sentinel
+    assert len(attempts) == min(failures + 1, retries + 1)
+    assert all(args == attempts[0] for args in attempts)
+
+
+def test_spend_busy_retry_does_not_retry_other_errors():
+    from src.infrastructure.sqlite import is_busy_error, retry_busy
+
+    assert is_busy_error(sqlite3.OperationalError("DATABASE is LOCKED"))
+    assert is_busy_error(sqlite3.OperationalError("database is busy"))
+    assert not is_busy_error(sqlite3.OperationalError("no such table"))
+    attempts = []
+
+    def fail():
+        attempts.append(True)
+        raise ValueError("invalid observation")
+
+    with pytest.raises(ValueError, match="invalid observation"):
+        retry_busy(fail, retries=3, busy_error=RuntimeError,
+                   unavailable_error=OSError, label="store")
+    assert attempts == [True]

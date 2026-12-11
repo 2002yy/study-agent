@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from src.infrastructure.sqlite import is_busy_error, retry_busy
+
 MICROS_PER_CNY = 1_000_000
 
 
@@ -252,8 +254,7 @@ class SpendLedger:
             raise
         except sqlite3.OperationalError as exc:
             connection.rollback()
-            message = str(exc).lower()
-            if "locked" in message or "busy" in message:
+            if is_busy_error(exc):
                 raise _BusyDatabase(f"spend ledger is busy: {exc}") from exc
             raise SpendLedgerUnavailable(f"spend ledger write failed: {exc}") from exc
         except sqlite3.Error as exc:
@@ -300,26 +301,20 @@ class SpendLedger:
             purpose=purpose,
             identity=identity,
         )
-        last_error: Exception | None = None
-        for attempt in range(self._busy_retries + 1):  # a busy database is retried
-            try:
-                return self._reserve_once(
-                    experiment_id,
-                    request_key=request_key,
-                    amount_micros=int(amount_micros),
-                    purpose=purpose,
-                    model=model,
-                    identity=identity,
-                    fingerprint=fingerprint,
-                    now=now,
-                    admission_guard=admission_guard,
-                )
-            except _BusyDatabase as exc:
-                last_error = exc
-                if attempt >= self._busy_retries:
-                    break
-        raise SpendLedgerUnavailable(
-            f"spend ledger stayed busy after {self._busy_retries + 1} attempts: {last_error}"
+        return retry_busy(
+            lambda: self._reserve_once(
+                experiment_id,
+                request_key=request_key,
+                amount_micros=int(amount_micros),
+                purpose=purpose,
+                model=model,
+                identity=identity,
+                fingerprint=fingerprint,
+                now=now,
+                admission_guard=admission_guard,
+            ),
+            retries=self._busy_retries, busy_error=_BusyDatabase,
+            unavailable_error=SpendLedgerUnavailable, label="spend ledger",
         )
 
     def _reserve_once(
@@ -423,8 +418,7 @@ class SpendLedger:
             # Lock contention must reach reserve()'s retry loop; wrapping it here
             # first would make those retries dead code.
             connection.rollback()
-            message = str(exc).lower()
-            if "locked" in message or "busy" in message:
+            if is_busy_error(exc):
                 raise _BusyDatabase(f"spend ledger is busy: {exc}") from exc
             raise SpendLedgerUnavailable(f"spend ledger write failed: {exc}") from exc
         except sqlite3.Error as exc:

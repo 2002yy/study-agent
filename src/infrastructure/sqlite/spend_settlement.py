@@ -38,6 +38,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import cast
 
+from src.infrastructure.sqlite import is_busy_error, retry_busy
+
 from src.domain.spend_settlement import (
     ALLOWED_TRANSITIONS,
     COST_BASES,
@@ -289,25 +291,18 @@ class SpendSettlementRepository:
             evidence_ref=evidence_ref,
             request_key=key,
         )
-        last_error: Exception | None = None
-        for attempt in range(self._busy_retries + 1):
-            try:
-                return self._settle_once(
-                    experiment,
-                    key,
-                    outcome=validated_outcome,
-                    cost_micros=cost,
-                    cost_basis=basis,
-                    evidence_ref=reference,
-                    observed_at=moment,
-                )
-            except _BusyStore as exc:
-                last_error = exc
-                if attempt >= self._busy_retries:
-                    break
-        raise SettlementUnavailable(
-            f"settlement store stayed busy after {self._busy_retries + 1} "
-            f"attempts: {last_error}"
+        return retry_busy(
+            lambda: self._settle_once(
+                experiment,
+                key,
+                outcome=validated_outcome,
+                cost_micros=cost,
+                cost_basis=basis,
+                evidence_ref=reference,
+                observed_at=moment,
+            ),
+            retries=self._busy_retries, busy_error=_BusyStore,
+            unavailable_error=SettlementUnavailable, label="settlement store",
         )
 
     def _settle_once(
@@ -388,8 +383,7 @@ class SpendSettlementRepository:
             raise
         except sqlite3.OperationalError as exc:
             connection.rollback()
-            message = str(exc).lower()
-            if "locked" in message or "busy" in message:
+            if is_busy_error(exc):
                 raise _BusyStore(f"settlement store is busy: {exc}") from exc
             raise SettlementUnavailable(f"settlement write failed: {exc}") from exc
         except sqlite3.IntegrityError as exc:
