@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from threading import Event, Lock
 from typing import Any
 
 from src.web import tool_gateway
@@ -134,8 +135,12 @@ def test_both_waits_share_one_deadline(monkeypatch) -> None:
     monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
     monkeypatch.setenv("WEB_DUAL_CHANNEL_TOTAL_SECONDS", "1.0")
 
+    release = Event()
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+
     def slow(query: str, limit: int, timeout: float, engine: str):
-        time.sleep(1.6)
+        release.wait(5)
         return [_row("慢结果", "https://example.com/slow")], ""
 
     monkeypatch.setattr(tool_gateway, "_browser_search", slow)
@@ -149,6 +154,14 @@ def test_both_waits_share_one_deadline(monkeypatch) -> None:
     started = time.monotonic()
     outcome = gateway.search_exact("劳动合同 试用期 最长 规定", max_results=5)
     elapsed = time.monotonic() - started
+    try:
+        assert slot.locked()
+        # A second optional lane must not start while the timed-out one runs.
+        assert gateway._start_browser_lane("劳动合同 试用期 最长 规定", 5) is None
+    finally:
+        release.set()
+    assert slot.acquire(timeout=5)
+    slot.release()
 
     assert elapsed < 1.5
     assert [row["url"] for row in outcome["results"]] == ["https://example.com/fast"]
@@ -182,6 +195,8 @@ def test_source_label_follows_the_configured_engine(monkeypatch) -> None:
     assert seen == ["brave"]
     assert outcome["results"][0]["source"] == "browser_brave"
     assert outcome["dual_channel"]["engine"] == "brave"
+    assert "browser_brave" in outcome["providers_attempted"]
+    assert any(row["provider"] == "browser_brave" for row in outcome["provider_outcomes"])
 
 
 def test_the_lane_does_not_start_when_disabled_or_irrelevant(monkeypatch) -> None:
