@@ -36,8 +36,29 @@ def test_duplicate_run_identity_rejected():
 
 def test_unstarted_and_missing_identity_pairs_remain_visible():
     plan = schedule({"q": "question"}, 1)
-    a = row("A", 10)
+    a = {**row("A", 10), **plan[0]}
     a["run_id"] = ""
     result = paired_summary([a], plan)
     assert result["pairs"] == []
-    assert len(result["incomplete_pairs"]) == 4
+    assert len(result["incomplete_pairs"]) == 6
+
+
+def test_direct_search_parallel_comparison_and_partial_exclusion():
+    rows = [row("A", 10), row("C", 8), row("D", 4)]
+    result = paired_summary(rows)
+    direct = next(p for p in result["pairs"] if p["base_arm"] == "C")
+    assert direct["arm"] == "D"
+    assert direct["wall_reduction_pct"] == 50
+    rows[2]["status"] = "partial"
+    result = paired_summary(rows)
+    assert len(result["pairs"]) == 1
+    assert len(result["incomplete_pairs"]) == 2
+    assert all(p["candidate_reason"] == "partial" for p in result["incomplete_pairs"])
+
+
+def test_plan_identity_mismatch_rejected():
+    plan = schedule({"q": "question"}, 1)
+    sample = {**row("A", 10), **plan[0]}
+    sample["revision"] = "wrong"
+    with pytest.raises(ValueError, match="frozen plan"):
+        paired_summary([sample], plan)
