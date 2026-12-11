@@ -19,6 +19,7 @@ from src.tools.web_agent import (
     _TOOL_SYSTEM_PROMPT,
     _env_flag,
     _env_int,
+    _parallel_read_limit,
     build_research_state,
     research_completion_gap,
 )
@@ -791,12 +792,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 model_profile=model_profile,
                 task_name="web_tool_planner",
                 max_rounds=tool_rounds,
-                max_parallel_tools=_env_int(
-                    "WEB_TOOL_MAX_PARALLEL_READS",
-                    3,
-                    minimum=1,
-                    maximum=3,
-                ),
+                max_parallel_tools=_parallel_read_limit("WEB_TOOL_MAX_PARALLEL_READS"),
                 parallel_safe=self._parallel_read_safe,
                 state_provider=lambda evidence, next_round: build_research_state(
                     evidence,
@@ -1041,12 +1037,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     task_name="autonomous_research",
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
-                    max_parallel_tools=_env_int(
-                        "WEB_AUTONOMOUS_MAX_PARALLEL_READS",
-                        3,
-                        minimum=1,
-                        maximum=3,
-                    ),
+                    max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
                     parallel_safe=self._autonomous_parallel_safe,
                     state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),
