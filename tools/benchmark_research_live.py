@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.research_benchmark_pairs import STATES, paired_summary
+from tools.research_benchmark_pairs import STATES, paired_summary  # noqa: E402 - direct CLI needs repository root first
 
 BASE = "a2b6cc8173c911835fdd383792b66c951714743c"  # pragma: allowlist secret
 CANDIDATE = "73a078c80920b6b64f27adf8fa509dabd99fe87f"  # pragma: allowlist secret
