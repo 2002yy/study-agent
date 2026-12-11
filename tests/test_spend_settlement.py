@@ -907,12 +907,12 @@ def test_spend_storage_busy_retries_stop_at_configured_boundary(database, monkey
         instance = SpendLedger(database, busy_retries=retries)
         busy, unavailable = _BusyDatabase, SpendLedgerUnavailable
         method = "_reserve_once"
-        call = lambda: _reserve(instance)
+        call = _reserve
     else:
         instance = SpendSettlementRepository(database, busy_retries=retries)
         busy, unavailable = _BusyStore, SettlementUnavailable
         method = "_settle_once"
-        call = lambda: _settle(instance)
+        call = _settle
 
     def blocked(*args, **kwargs):
         attempts.append(1)
@@ -920,7 +920,7 @@ def test_spend_storage_busy_retries_stop_at_configured_boundary(database, monkey
 
     monkeypatch.setattr(instance, method, blocked)
     with pytest.raises(unavailable, match=f"after {retries + 1} attempts: database locked"):
-        call()
+        call(instance)
     assert len(attempts) == retries + 1
     assert not _rows(database, "SELECT * FROM llm_spend_reservations")
     assert not _rows(database, "SELECT * FROM llm_spend_settlements")
