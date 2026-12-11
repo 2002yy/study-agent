@@ -935,3 +935,52 @@ def test_recovery_journal_gap_rows_and_runs_are_independent():
     first.gap_steps[0]["query"] = "new"
     assert first.calls[-1]["result"]["gap_steps"] == [{"query": "old"}]
     assert second.calls == [] and second.dispositions == {} and second.gap_steps == []
+
+
+@pytest.mark.parametrize("payload,limit,field,expected,truncated", [
+    ({"content": "中文abc"}, 3, "content", "中文a", True),
+    ({"readme": "abcdef"}, 3, "readme", "abc", True),
+    ({"content": "", "readme": "abc"}, 3, "readme", "abc", False),
+    ({"content": 42, "readme": "abc"}, 3, "content", "", False),
+    ({"ok": False, "content": "partial"}, 3, "content", "par", True),
+    ({"content": "abc", "truncated": True}, 3, "content", "abc", True),
+    ({}, 3, "readme", "", False),
+])
+def test_recovery_body_normalization_charges_retained_text(
+    payload, limit, field, expected, truncated,
+):
+    import hashlib
+
+    from src.web.research_recovery import _RecoveryCounters, _normalize_recovery_body
+
+    original = dict(payload)
+    counters = _RecoveryCounters(used_chars=7)
+    body, content, digest = _normalize_recovery_body(
+        payload, limit=limit, counters=counters, read_started_at="start",
+    )
+    assert payload == original
+    assert body is not payload
+    assert content == body[field] == expected
+    assert counters.used_chars == 7 + len(expected)
+    assert bool(body.get("truncated")) is truncated
+    assert digest == body["content_sha256"] == hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    assert body["read_started_at"] == "start" and body["read_completed_at"]
+    assert "answer_eligible" not in body
+
+
+@pytest.mark.parametrize("proof", [{}, {"content_sha256": "invalid-original-proof"}])
+def test_recovery_body_normalization_never_forges_official_proof(proof):
+    import hashlib
+
+    from src.web.research_recovery import _RecoveryCounters, _normalize_recovery_body
+
+    counters = _RecoveryCounters()
+    payload = {"method": "official_metadata_http_v2", "content": "abcdef", **proof}
+    body, content, digest = _normalize_recovery_body(
+        payload, limit=3, counters=counters, read_started_at="start",
+    )
+    assert content == "abc" and body["truncated"] is True
+    assert counters.used_chars == 3
+    assert digest == hashlib.sha256(b"abc").hexdigest()
+    assert ("content_sha256" in body) == ("content_sha256" in proof)
+    assert body.get("content_sha256") == proof.get("content_sha256")
