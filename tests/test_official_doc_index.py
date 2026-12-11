@@ -104,6 +104,12 @@ def test_index_discovery_only_for_missing_official_facet_and_preserves_provenanc
 
 def test_existing_topic_document_skips_index_and_missing_link_stays_missing():
     assert has_facet_document(
+        [{"url": "https://WWW.SQLITE.ORG/backup.html"}], domain="sqlite.org", facet_query="SQLite backup",
+    )
+    assert not has_facet_document(
+        [{"url": "https://www.sqlite.org.evil.test/backup.html"}], domain="sqlite.org", facet_query="SQLite backup",
+    )
+    assert has_facet_document(
         [{"title": "SQLite Backup API", "url": "https://sqlite.org/backup.html"}],
         domain="sqlite.org", facet_query="SQLite backup",
     )

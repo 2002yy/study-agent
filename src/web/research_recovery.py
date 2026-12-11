@@ -90,6 +90,7 @@ STANDARD_BUDGET = RecoveryBudget("standard", 300, 15, 8, 12, 12, 6000, 48000)
 
 #: A source the user typed is not a search result: read it first, bounded.
 USER_SUPPLIED_MAX_URLS = 3
+_USER_URL_PATTERN = re.compile(r"https?://[^\s<>\"'）)，。；;、\]]+")
 
 
 def recovery_summary(calls: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -168,7 +169,7 @@ def _user_supplied_urls(query: str) -> tuple[str, ...]:
     """
 
     found: list[str] = []
-    for raw in re.findall(r"https?://[^\s<>\"'）)，。；;、\]]+", str(query or "")):
+    for raw in _USER_URL_PATTERN.findall(str(query or "")):
         candidate = raw.rstrip(".,;:!?)]}>")
         url = _public_url(candidate)
         if url and url not in found:
@@ -187,9 +188,7 @@ def user_supplied_urls(query: str) -> tuple[str, ...]:
 def _strip_user_urls(query: str) -> str:
     """Drop typed URLs from the search surface; they are read, not searched."""
 
-    cleaned = re.sub(
-        r"https?://[^\s<>\"'）)，。；;、\]]+", " ", str(query or "")
-    )
+    cleaned = _USER_URL_PATTERN.sub(" ", str(query or ""))
     cleaned = " ".join(cleaned.split())
     return cleaned or str(query or "").strip()
 

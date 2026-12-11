@@ -33,7 +33,7 @@ from dataclasses import dataclass
 import re
 from typing import Iterable, Literal, Sequence
 
-from src.web.site_pool import SITES, select_sites
+from src.web.site_pool import SITES, host_of, select_sites
 
 COVERAGE_KIND = "lexical_facet_coverage_next_step_only"
 
@@ -125,14 +125,10 @@ def _terms(text: str) -> tuple[str, ...]:
 def _host(value: str) -> str:
     """Host of a URL or of a bare host name (``sqlite.org``)."""
 
-    from urllib.parse import urlsplit
-
     raw = str(value or "").strip().casefold()
     if not raw:
         return ""
-    parts = urlsplit(raw if "://" in raw else "//" + raw)
-    host = (parts.hostname or "").casefold()
-    return host[4:] if host.startswith("www.") else host
+    return host_of(raw if "://" in raw else "//" + raw)
 
 
 def _host_matches(host: str, expected: str) -> bool:
