@@ -148,6 +148,8 @@ class AutonomousToolBudget:
         self._reads = 0
         self._tool_calls = 0
         self._search_queries: set[str] = set()
+        self._searches_in_flight: set[str] = set()
+        self._reads_in_flight: set[tuple[tuple[Any, ...], int]] = set()
         self._read_cache: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
         self._sources: dict[str, dict[str, Any]] = {}
         self._source_by_url: dict[str, str] = {}
@@ -696,6 +698,7 @@ class AutonomousToolBudget:
             requested_chars = int(arguments.get("max_chars", 8000) or 8000)
         except (TypeError, ValueError):
             requested_chars = 8000
+        read_key = (identity, requested_chars) if identity else None
         with self._lock:
             cached_entry = self._read_cache.get(identity) if identity else None
             cache_hit = bool(
@@ -716,12 +719,27 @@ class AutonomousToolBudget:
                 return cached
             if not reason and query_key and query_key in self._search_queries:
                 reason = "duplicate_query"
+            if not reason and query_key and query_key in self._searches_in_flight:
+                reason = "search_in_flight"
+            if not reason and read_key is not None and read_key in self._reads_in_flight:
+                reason = "read_in_flight"
             if not reason:
                 self._tool_calls += 1
                 if name == "web_search":
                     self._searches += 1
+                    if query_key:
+                        self._searches_in_flight.add(query_key)
                 elif name == "web_read":
                     self._reads += 1
+                    if read_key is not None:
+                        self._reads_in_flight.add(read_key)
+        if reason in {"search_in_flight", "read_in_flight"}:
+            return {
+                "ok": False,
+                "status": "duplicate",
+                "reason": reason,
+                "error": f"{reason}: identical request is already running; retry only if needed after its result.",
+            }
         if reason == "duplicate_query":
             return {
                 "ok": False,
@@ -741,40 +759,50 @@ class AutonomousToolBudget:
                 "error": f"research_budget_exhausted:{reason}",
                 "budget": self.snapshot(),
             }
-        remaining = max(0.0, self._deadline - self._clock())
-        if name == "web_read" and self._read_execute is not None:
-            result = self._read_execute(arguments, remaining)
-        elif name == "web_search" and self._search_execute is not None:
-            result = self._search_execute(arguments, self._deadline)
-        else:
-            result = self._execute_tool(name, arguments)
-        if isinstance(result, dict):
-            if query_key and not result.get("provider_errors"):
-                with self._lock:
-                    self._search_queries.add(query_key)
-            if identity:
-                from src.web.research.read_adequacy import (
-                    READ_FAILED,
-                    READ_USABLE,
-                    classify_read_outcome,
-                )
-
-                outcome = classify_read_outcome(result)
-                if outcome != READ_FAILED:
-                    self._record_read(
-                        result,
-                        arguments,
-                        usable=outcome == READ_USABLE,
-                    )
-                if outcome == READ_USABLE:
+        try:
+            remaining = max(0.0, self._deadline - self._clock())
+            if name == "web_read" and self._read_execute is not None:
+                result = self._read_execute(arguments, remaining)
+            elif name == "web_search" and self._search_execute is not None:
+                result = self._search_execute(arguments, self._deadline)
+            else:
+                result = self._execute_tool(name, arguments)
+            if isinstance(result, dict):
+                if query_key and not result.get("provider_errors"):
                     with self._lock:
-                        # The cache keeps the full body; only the copy returned
-                        # to the model is shortened to a preview.
-                        self._read_cache[identity] = (dict(result), requested_chars)
-                    read_id = str(result.get("read_id") or "")
-                    if read_id:
-                        self.preview_read(result, read_id)
-        return result
+                        self._search_queries.add(query_key)
+                if identity:
+                    from src.web.research.read_adequacy import (
+                        READ_FAILED,
+                        READ_USABLE,
+                        classify_read_outcome,
+                    )
+
+                    outcome = classify_read_outcome(result)
+                    if outcome != READ_FAILED:
+                        self._record_read(
+                            result,
+                            arguments,
+                            usable=outcome == READ_USABLE,
+                        )
+                    if outcome == READ_USABLE:
+                        with self._lock:
+                            # The cache keeps the full body; only the copy returned
+                            # to the model is shortened to a preview.
+                            previous = self._read_cache.get(identity)
+                            if previous is None or requested_chars >= previous[1]:
+                                self._read_cache[identity] = (dict(result), requested_chars)
+                        read_id = str(result.get("read_id") or "")
+                        if read_id:
+                            self.preview_read(result, read_id)
+            return result
+        finally:
+            with self._lock:
+                if query_key:
+                    self._searches_in_flight.discard(query_key)
+                if read_key is not None:
+                    self._reads_in_flight.discard(read_key)
+
 
     def usage_line(self) -> str:
         snap = self.snapshot()

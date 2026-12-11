@@ -16,9 +16,12 @@ import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
+from src.web.media_cache import atomic_write_json, media_section, new_media_work
 from src.web.tool_evidence import _public_url
 
 _BVID = re.compile(r"(BV[0-9A-Za-z]{10})")
@@ -31,6 +34,24 @@ _YT_LANGS = ("zh-Hans", "zh-CN", "zh", "en", "en-US", "en-GB")
 _SPEECH_LANGS = ("zh-Hans", "zh-CN", "zh", "ai-zh", "en")
 _MAX_SECONDS = 600
 _MIN_BUDGET = 3.0
+# ASR and OCR share one local compute slot across audio/video research runs.
+_MEDIA_COMPUTE_SLOT = Lock()
+
+
+@contextmanager
+def _media_compute_budget(deadline: float):
+    """Yield the remaining compute budget, or zero if admission expires."""
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_BUDGET or not _MEDIA_COMPUTE_SLOT.acquire(
+        timeout=max(0.0, remaining - _MIN_BUDGET)
+    ):
+        yield 0.0
+        return
+    try:
+        remaining = deadline - time.monotonic()
+        yield remaining if remaining >= _MIN_BUDGET else 0.0
+    finally:
+        _MEDIA_COMPUTE_SLOT.release()
 
 
 def _cache_root() -> Path:
@@ -133,8 +154,22 @@ def _read_youtube(
     if cached is not None:
         return cached
 
-    work = _cache_root() / f"yt-{video_id}-{kind}-{language}-{start}-{seconds}.work"
-    work.mkdir(parents=True, exist_ok=True)
+    with media_section(cache, deadline) as admitted:
+        if not admitted:
+            return _failure(url, "video_no_budget", "no time left waiting for subtitles")
+        cached = _read_cache(cache, max_chars)
+        if cached is not None:
+            return cached
+        return _read_youtube_section(
+            url, video_id, kind, language, meta, cache, start, seconds, max_chars, deadline,
+        )
+
+
+def _read_youtube_section(
+    url: str, video_id: str, kind: str, language: str, meta: dict[str, Any],
+    cache: Path, start: int, seconds: int, max_chars: int, deadline: float,
+) -> dict[str, Any]:
+    work = new_media_work(cache)
     try:
         remaining = deadline - time.monotonic()
         if remaining < _MIN_BUDGET:
@@ -182,7 +217,10 @@ def _read_youtube(
             "cached": False,
         }
         try:
-            cache.write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
+            payload = dict(result)
+            payload["transcript"] = _trim(rows, 40_000)
+            payload["available_chars"] = sum(len(row["text"]) for row in rows)
+            atomic_write_json(cache, payload)
         except OSError:
             pass
         return result
@@ -334,14 +372,14 @@ def _transcribe_media(
     if not Path(asr_python).exists() or not Path(script).exists():
         return {"error_code": "video_asr_unavailable",
                 "error": "SenseVoice runtime is not installed"}
-    remaining = deadline - time.monotonic()
-    if remaining < _MIN_BUDGET:
-        return {"error_code": "video_no_budget", "error": "no time left for transcription"}
-    done = _run(
-        [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
-         "--language", language],
-        remaining,
-    )
+    with _media_compute_budget(deadline) as remaining:
+        if not remaining:
+            return {"error_code": "video_no_budget", "error": "no time left for transcription"}
+        done = _run(
+            [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
+             "--language", language],
+            remaining,
+        )
     transcript = work / "asr" / "transcript-asr.json"
     if not transcript.exists():
         return {"error_code": "video_asr_failed",
@@ -364,11 +402,11 @@ def _ocr_media(
 ) -> dict[str, Any]:
     from src.web.video_skill import ocr_transcript
 
-    remaining = deadline - time.monotonic()
-    if remaining < _MIN_BUDGET:
-        return {"ok": False, "error_code": "video_no_budget",
-                "error": "no time left for OCR"}
-    result = ocr_transcript(media, work / "ocr", timeout=remaining)
+    with _media_compute_budget(deadline) as remaining:
+        if not remaining:
+            return {"ok": False, "error_code": "video_no_budget",
+                    "error": "no time left for OCR"}
+        result = ocr_transcript(media, work / "ocr", timeout=remaining)
     if not result.get("ok"):
         return result
     shifted = []
@@ -466,9 +504,12 @@ def _store_ocr(cache: Path, ocr: dict[str, Any]) -> None:
         payload = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
+    # Only a successful OCR upgrade changes the persistent speech cache.
+    if not ocr.get("ok"):
+        return
     payload = _apply_ocr(payload, ocr)
     try:
-        cache.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        atomic_write_json(cache, payload)
     except OSError:
         pass
 
@@ -530,15 +571,41 @@ def read_video(
     # Identity is the section, not the request: a smaller max_chars must not
     # poison a later, larger read of the same section.
     cache = _cache_root() / f"bili-{video_id}-p{part}-{start}-{seconds}.json"
+    deadline = time.monotonic() + float(timeout)
+    cached = _read_cache(cache, max_chars)
+    if cached is not None and (not include_ocr or cached.get("ocr")):
+        return cached
+    with media_section(cache, deadline) as admitted:
+        if not admitted:
+            cached = _read_cache(cache, max_chars)
+            if cached is not None:
+                if not include_ocr or cached.get("ocr"):
+                    return cached
+                return _apply_ocr(cached, {
+                    "ok": False, "error_code": "video_no_budget",
+                    "error": "no time left waiting for OCR",
+                })
+            return _failure(target, "video_no_budget", "no time left waiting for media")
+        return _read_bili_section(
+            target, video_id, part, cache, start, seconds, max_chars, include_ocr, deadline,
+        )
+
+
+def _read_bili_section(
+    target: str, video_id: str, part: int, cache: Path, start: int, seconds: int,
+    max_chars: int, include_ocr: bool, deadline: float,
+) -> dict[str, Any]:
+    # Another request may have published speech or an OCR upgrade while we waited.
     cached = _read_cache(cache, max_chars)
     if cached is not None:
         if not include_ocr or cached.get("ocr"):
             return cached
-        # Speech is already cached. Only the video track and OCR are needed;
-        # do not re-download audio or re-run transcription.
-        deadline = time.monotonic() + float(timeout)
-        work = _cache_root() / f"bili-{video_id}-p{part}-{start}-{seconds}.work"
-        work.mkdir(parents=True, exist_ok=True)
+        if deadline - time.monotonic() < _MIN_BUDGET:
+            return _apply_ocr(cached, {
+                "ok": False, "error_code": "video_no_budget", "error": "no time left for OCR",
+            })
+        # Speech is already cached. Only the video track and OCR are needed.
+        work = new_media_work(cache)
         try:
             download = _download_section(
                 target, work, start, seconds, video=True, deadline=deadline,
@@ -555,9 +622,7 @@ def read_video(
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    deadline = time.monotonic() + float(timeout)
-    work = _cache_root() / f"bili-{video_id}-p{part}-{start}-{seconds}.work"
-    work.mkdir(parents=True, exist_ok=True)
+    work = new_media_work(cache)
 
     try:
         remaining = deadline - time.monotonic()
@@ -682,8 +747,7 @@ def read_video(
             payload["transcript"] = full
             payload["available_chars"] = available_chars
             payload.pop("content", None)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+            atomic_write_json(cache, payload)
         except OSError:
             pass
         return result

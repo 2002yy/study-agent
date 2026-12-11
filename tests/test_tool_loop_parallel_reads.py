@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
@@ -63,16 +64,17 @@ def _run(monkeypatch, calls, execute_tool, **kwargs):
     )
 
 
-def test_consecutive_page_reads_really_overlap(monkeypatch):
+@pytest.mark.parametrize("parallelism", [3, 8, 16])
+def test_consecutive_page_reads_really_overlap(monkeypatch, parallelism):
+    urls = [f"https://{index}.example/doc" for index in range(parallelism)]
     calls = [
-        _call(1, "web_read", {"url": "https://a.example/doc"}),
-        _call(2, "web_read", {"url": "https://b.example/doc"}),
-        _call(3, "web_read", {"url": "https://c.example/doc"}),
+        _call(index, "web_read", {"url": url})
+        for index, url in enumerate(urls)
     ]
-    barrier = threading.Barrier(3, timeout=5)
+    barrier = threading.Barrier(parallelism, timeout=5)
 
     def execute(name, arguments):
-        # Block until all three readers are in flight. A sequential loop would
+        # Block until all readers are in flight. A sequential loop would
         # break the barrier and turn this into an explicit failure.
         barrier.wait()
         return {"ok": True, "url": arguments["url"]}
@@ -81,15 +83,11 @@ def test_consecutive_page_reads_really_overlap(monkeypatch):
         monkeypatch,
         calls,
         execute,
-        max_parallel_tools=3,
+        max_parallel_tools=parallelism,
         parallel_safe=lambda name, _arguments: name == "web_read",
     )
 
-    assert [item["arguments"]["url"] for item in evidence] == [
-        "https://a.example/doc",
-        "https://b.example/doc",
-        "https://c.example/doc",
-    ]
+    assert [item["arguments"]["url"] for item in evidence] == urls
     assert all(item["result"]["ok"] for item in evidence)
 
 
@@ -143,17 +141,19 @@ def test_without_the_predicate_reads_stay_sequential(monkeypatch):
 
 
 @pytest.mark.parametrize("partial", [False, True])
-def test_parallel_batches_check_cancellation_between_batches(monkeypatch, partial):
+def test_parallel_refill_checks_cancellation_before_new_submissions(monkeypatch, partial):
     calls = [
         _call(index, "web_read", {"url": f"https://{index}.example/doc"})
         for index in range(1, 6)
     ]
     executed: list[str] = []
     lock = threading.Lock()
+    initial = threading.Barrier(3, timeout=5)
 
     def execute(_name, arguments):
         with lock:
             executed.append(arguments["url"])
+        initial.wait()
         return {"ok": True, "url": arguments["url"]}
 
     def cancelled() -> bool:
@@ -259,7 +259,9 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
 
         def submit(self, fn, entry):
             self.ids.append(entry["arguments"]["i"])
-            return SimpleNamespace(result=lambda: fn(entry))
+            future = Future()
+            future.set_result(fn(entry))
+            return future
 
     def execute(_name, arguments):
         executed.append(arguments["i"])
@@ -275,3 +277,153 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
     assert executed == [0, 1, 3, 4, 5, 6, 7]
     assert evidence[2]["result"]["error"].startswith("invalid_tool_arguments:")
     assert [row["result"]["i"] for row in evidence if "i" in row["result"]] == executed
+
+
+@pytest.mark.parametrize("key", ["WEB_TOOL_MAX_PARALLEL_READS", "WEB_AUTONOMOUS_MAX_PARALLEL_READS"])
+@pytest.mark.parametrize("raw,expected", [(None, 8), ("bad", 8), ("0", 1), ("3", 3), ("12", 12), ("99", 16)])
+def test_parallel_read_limit_is_configurable(monkeypatch, key, raw, expected):
+    from src.tools.web_agent import _parallel_read_limit
+
+    if raw is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, raw)
+    assert _parallel_read_limit(key) == expected
+
+
+def test_dynamic_refill_does_not_wait_for_the_slowest_call(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(4)]
+    initial = threading.Barrier(2, timeout=5)
+    third_started = threading.Event()
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    completed = []
+
+    def execute(_name, arguments):
+        nonlocal active, peak
+        i = arguments["i"]
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            if i in (0, 1):
+                initial.wait()
+            if i == 0:
+                assert third_started.wait(5), "fixed batch would block the third read"
+            if i == 2:
+                third_started.set()
+            with lock:
+                completed.append(i)
+            return {"i": i}
+        finally:
+            with lock:
+                active -= 1
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda name, _args: name == "web_read",
+    )
+    assert peak == 2
+    assert completed.index(1) < completed.index(0)
+    assert [row["result"] for row in evidence] == [{"i": i} for i in range(4)]
+
+
+def test_cancelled_refill_drains_slow_inflight_result(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(4)]
+    initial = threading.Barrier(2, timeout=5)
+    cancelled = threading.Event()
+    release = threading.Event()
+    checkpoints = []
+    stop = {}
+
+    def execute(_name, arguments):
+        i = arguments["i"]
+        initial.wait()
+        if i == 0:
+            assert release.wait(5)
+        else:
+            cancelled.set()
+        return {"i": i}
+
+    def should_cancel():
+        if cancelled.is_set():
+            release.set()
+            return True
+        return False
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda name, _args: name == "web_read",
+        should_cancel=should_cancel,
+        return_partial_on_cancel=True,
+        stop_state=stop,
+        on_round=checkpoints.append,
+    )
+    assert [row["result"] for row in evidence] == [{"i": 0}, {"i": 1}]
+    assert checkpoints == [evidence]
+    assert stop["reason"] == "cancelled"
+
+
+def test_host_cap_does_not_block_other_hosts_or_reorder_evidence(monkeypatch):
+    from src.tools.web_agent import _parallel_resource_key
+
+    urls = ["https://a.example/0", "https://a.example/1",
+            "https://a.example/2", "https://b.example/3"]
+    calls = [_call(i, "web_read", {"url": url}) for i, url in enumerate(urls)]
+    initial = threading.Barrier(3, timeout=5)
+    other_host = threading.Event()
+    lock = threading.Lock()
+    active = {}
+    peak = {}
+    completed = []
+
+    def execute(_name, arguments):
+        url = arguments["url"]
+        i = int(url.rsplit("/", 1)[1])
+        key = _parallel_resource_key("web_read", arguments)
+        with lock:
+            active[key] = active.get(key, 0) + 1
+            peak[key] = max(peak.get(key, 0), active[key])
+        try:
+            if i in (0, 1, 3):
+                initial.wait()
+            if i in (0, 1):
+                assert other_host.wait(5)
+            with lock:
+                completed.append(i)
+            if i == 3:
+                other_host.set()
+            return {"i": i}
+        finally:
+            with lock:
+                active[key] -= 1
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=3,
+        parallel_safe=lambda name, _args: name == "web_read",
+        parallel_key=_parallel_resource_key,
+        max_parallel_per_key=2,
+    )
+    assert peak == {"read:a.example": 2, "read:b.example": 1}
+    assert completed.index(3) < completed.index(2)
+    assert [row["result"] for row in evidence] == [{"i": i} for i in range(4)]
+
+
+def test_parallel_resource_key_and_host_limit(monkeypatch):
+    from src.tools.web_agent import _parallel_host_limit, _parallel_resource_key
+
+    assert _parallel_resource_key("web_read", {"url": "https://EXAMPLE.org.:443/a"}) == "read:example.org"
+    assert _parallel_resource_key("web_read", {"url": "http://example.org/b"}) == "read:example.org"
+    assert _parallel_resource_key("web_read", {"url": "https://[bad"}) == "read:unknown"
+    assert _parallel_resource_key("web_search", {"query": "q"}) == "search"
+    assert _parallel_resource_key("research_tasks", {}) == ""
+    monkeypatch.delenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", raising=False)
+    assert _parallel_host_limit() == 2
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "99")
+    assert _parallel_host_limit() == 4
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "0")
+    assert _parallel_host_limit() == 1

@@ -4,8 +4,9 @@ import os
 import re
 import json
 import time
+from collections import Counter
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
@@ -830,6 +831,8 @@ def _dispatch_prepared_tools(
     parallel_safe: Callable[[str, dict[str, Any]], bool] | None,
     should_cancel: Callable[[], bool] | None,
     mark_stop: Callable[[str], None],
+    parallel_key: Callable[[str, dict[str, Any]], str] | None = None,
+    max_parallel_per_key: int = 2,
 ) -> bool:
     """Resolve prepared entries in place; return whether dispatch was cancelled."""
     def run_one(entry: dict[str, Any]) -> dict[str, Any]:
@@ -871,15 +874,38 @@ def _dispatch_prepared_tools(
                 max_workers=max_parallel,
                 thread_name_prefix="tool-read",
             ) as pool:
-                for start in range(0, len(group), max_parallel):
-                    if start and should_cancel is not None and should_cancel():
-                        mark_stop("cancelled")
-                        cancelled_mid_round = True
+                waiting = [
+                    (item, parallel_key(item["name"], item["arguments"]) if parallel_key else "")
+                    for item in group
+                ]
+                active_keys: Counter[str] = Counter()
+                key_limit = max(1, max_parallel_per_key)
+                pending: dict[Future[dict[str, Any]], tuple[dict[str, Any], str]] = {}
+                while waiting or pending:
+                    # Select the first admissible call, not simply the first
+                    # waiting call: a saturated host must not block other hosts.
+                    while waiting and not cancelled_mid_round and len(pending) < max_parallel:
+                        index = next(
+                            (i for i, (_, key) in enumerate(waiting)
+                             if not key or active_keys[key] < key_limit),
+                            None,
+                        )
+                        if index is None:
+                            break
+                        if should_cancel is not None and should_cancel():
+                            mark_stop("cancelled")
+                            cancelled_mid_round = True
+                            break
+                        item, key = waiting.pop(index)
+                        pending[pool.submit(run_one, item)] = (item, key)
+                        active_keys[key] += 1
+                    if not pending:
                         break
-                    batch = group[start:start + max_parallel]
-                    futures = [pool.submit(run_one, item) for item in batch]
-                    for item, future in zip(batch, futures, strict=True):
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        item, key = pending.pop(future)
                         item["result"] = future.result()
+                        active_keys[key] -= 1
         else:
             entry["result"] = run_one(entry)
         position += len(group)
@@ -903,6 +929,8 @@ def run_tool_loop(
     request_key: str | None = None,
     max_parallel_tools: int = 1,
     parallel_safe: Callable[[str, dict[str, Any]], bool] | None = None,
+    parallel_key: Callable[[str, dict[str, Any]], str] | None = None,
+    max_parallel_per_key: int = 2,
     state_provider: Callable[[list[dict[str, Any]], int], str] | None = None,
     context_budget: int | None = None,
     context_keep_rounds: int = 2,
@@ -926,7 +954,9 @@ def run_tool_loop(
     collected evidence in context, so the UI keeps one assistant response.
 
     Calls that pass ``parallel_safe`` and arrive consecutively are dispatched
-    together, at most ``max_parallel_tools`` at a time. Each call keeps its own
+    together, at most ``max_parallel_tools`` at a time, refilling freed slots.
+    Optional nonempty parallel keys impose a per-key cap within each safe group.
+    Each call keeps its own
     deadline inside the tool, and one failure never cancels its neighbours.
     Results still enter evidence and the transcript in the model's call order.
 
@@ -1166,6 +1196,8 @@ def run_tool_loop(
             parallel_safe=parallel_safe,
             should_cancel=should_cancel,
             mark_stop=mark_stop,
+            parallel_key=parallel_key,
+            max_parallel_per_key=max_parallel_per_key,
         )
 
         if stop_state is not None:
