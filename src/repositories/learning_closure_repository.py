@@ -8,7 +8,7 @@ import sqlite3
 from typing import Any
 
 from src.domain.learning_closure import LearningClosureRun
-from src.domain.runtime_entities import utc_now
+from src.domain.runtime_entities import parse_utc_timestamp as _parse_timestamp, utc_now
 from src.infrastructure.sqlite.database import RuntimeDatabase
 
 _COMPONENT_NAME = "learning_closure"
@@ -18,18 +18,6 @@ _RUNNING_STATUSES = {"collecting", "generating", "committing"}
 
 def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
-
-
-def _parse_timestamp(value: Any) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _is_stale(run: LearningClosureRun, seconds: int) -> bool:
