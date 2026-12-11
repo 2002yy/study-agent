@@ -16,7 +16,9 @@ import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from src.web.tool_evidence import _public_url
@@ -31,6 +33,24 @@ _YT_LANGS = ("zh-Hans", "zh-CN", "zh", "en", "en-US", "en-GB")
 _SPEECH_LANGS = ("zh-Hans", "zh-CN", "zh", "ai-zh", "en")
 _MAX_SECONDS = 600
 _MIN_BUDGET = 3.0
+# ASR and OCR share one local compute slot across audio/video research runs.
+_MEDIA_COMPUTE_SLOT = Lock()
+
+
+@contextmanager
+def _media_compute_budget(deadline: float):
+    """Yield the remaining compute budget, or zero if admission expires."""
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_BUDGET or not _MEDIA_COMPUTE_SLOT.acquire(
+        timeout=max(0.0, remaining - _MIN_BUDGET)
+    ):
+        yield 0.0
+        return
+    try:
+        remaining = deadline - time.monotonic()
+        yield remaining if remaining >= _MIN_BUDGET else 0.0
+    finally:
+        _MEDIA_COMPUTE_SLOT.release()
 
 
 def _cache_root() -> Path:
@@ -334,14 +354,14 @@ def _transcribe_media(
     if not Path(asr_python).exists() or not Path(script).exists():
         return {"error_code": "video_asr_unavailable",
                 "error": "SenseVoice runtime is not installed"}
-    remaining = deadline - time.monotonic()
-    if remaining < _MIN_BUDGET:
-        return {"error_code": "video_no_budget", "error": "no time left for transcription"}
-    done = _run(
-        [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
-         "--language", language],
-        remaining,
-    )
+    with _media_compute_budget(deadline) as remaining:
+        if not remaining:
+            return {"error_code": "video_no_budget", "error": "no time left for transcription"}
+        done = _run(
+            [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
+             "--language", language],
+            remaining,
+        )
     transcript = work / "asr" / "transcript-asr.json"
     if not transcript.exists():
         return {"error_code": "video_asr_failed",
@@ -364,11 +384,11 @@ def _ocr_media(
 ) -> dict[str, Any]:
     from src.web.video_skill import ocr_transcript
 
-    remaining = deadline - time.monotonic()
-    if remaining < _MIN_BUDGET:
-        return {"ok": False, "error_code": "video_no_budget",
-                "error": "no time left for OCR"}
-    result = ocr_transcript(media, work / "ocr", timeout=remaining)
+    with _media_compute_budget(deadline) as remaining:
+        if not remaining:
+            return {"ok": False, "error_code": "video_no_budget",
+                    "error": "no time left for OCR"}
+        result = ocr_transcript(media, work / "ocr", timeout=remaining)
     if not result.get("ok"):
         return result
     shifted = []
