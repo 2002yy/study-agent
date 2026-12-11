@@ -221,3 +221,50 @@ def test_the_lane_does_not_start_when_disabled_or_irrelevant(monkeypatch) -> Non
     gateway.search_exact("site:sqlite.org Sqlite WAL", max_results=5)
 
     assert calls == []
+
+
+def test_full_fast_results_skip_optional_browser_wait(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+    started, release = Event(), Event()
+
+    def slow(*args):
+        started.set()
+        assert release.wait(5)
+        return [_row("browser", "https://example.org/browser")], ""
+
+    monkeypatch.setattr(tool_gateway, "_browser_search", slow)
+    gateway = GeneralWebGateway(search_strategy="fallback")
+
+    def fast(self, query, limit):
+        assert started.wait(5)
+        return _outcome([_row("fast", "https://example.org/fast")])
+
+    monkeypatch.setattr(GeneralWebGateway, "_search_single", fast)
+    try:
+        result = gateway.search_exact("劳动合同 试用期 最长 规定", max_results=1)
+        assert [row["url"] for row in result["results"]] == ["https://example.org/fast"]
+        assert result["dual_channel"]["reason"] == "fast_results_full"
+        assert slot.locked()
+    finally:
+        release.set()
+    assert slot.acquire(timeout=5)
+    slot.release()
+
+
+def test_busy_lane_is_visible_in_exact_and_detailed_search(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+    monkeypatch.setattr(GeneralWebGateway, "_search_single", lambda self, query, limit:
+                        _outcome([_row("fast", "https://example.org/fast")]))
+    gateway = GeneralWebGateway(search_strategy="fallback")
+    with slot:
+        result = gateway.search_exact("劳动合同 试用期 最长 规定")
+        assert result["dual_channel"]["reason"] == "browser_lane_busy"
+        assert result["providers_attempted"] == ["searxng"]
+        assert any(row["reason"] == "browser_lane_busy" for row in result["provider_outcomes"])
+        detailed = gateway.search_detailed("劳动合同 试用期 最长 规定")
+        assert detailed["dual_channel"]["reason"] == "browser_lane_busy"
+        assert detailed["dual_channel_traces"][0]["reason"] == "browser_lane_busy"
