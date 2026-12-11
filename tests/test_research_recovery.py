@@ -887,14 +887,27 @@ def test_recovery_counter_projection_is_detached_and_run_local():
     assert second.provider_failures == second.duplicate_queries_skipped == 0
 
 
-def test_recovery_journal_terminal_checkpoint_does_not_rewrite_history():
-    from src.web.recovery_candidates import CandidateScheduler
-    from src.web.research_recovery import _RecoveryCounters, _RecoveryJournal
+def _make_recovery_journal(query="topic", *, now=0.0, reads=0):
+    import src.web.research_recovery as recovery
 
-    counters = _RecoveryCounters()
-    journal = _RecoveryJournal(
-        "topic", STANDARD_BUDGET, 0.0, lambda: 2.0, counters, CandidateScheduler(),
+    return recovery._RecoveryJournal(
+        query, STANDARD_BUDGET, 0.0, lambda: now,
+        recovery._RecoveryCounters(reads=reads), recovery.CandidateScheduler(),
     )
+
+
+def _make_recovery_boundary(gateway=None):
+    import src.web.research_recovery as recovery
+
+    return recovery._BoundedRecoveryCalls(
+        gateway=object() if gateway is None else gateway,
+        should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
+    )
+
+
+def test_recovery_journal_terminal_checkpoint_does_not_rewrite_history():
+    journal = _make_recovery_journal(now=2.0)
+    counters = journal.counters
     eligible = "https://example.org/eligible"
     dispatched = "https://example.org/dispatched"
     journal.disposition(eligible, "eligible")
@@ -920,16 +933,7 @@ def test_recovery_journal_terminal_checkpoint_does_not_rewrite_history():
 
 
 def test_recovery_journal_gap_rows_and_runs_are_independent():
-    from src.web.recovery_candidates import CandidateScheduler
-    from src.web.research_recovery import _RecoveryCounters, _RecoveryJournal
-
-    def make():
-        return _RecoveryJournal(
-            "topic", STANDARD_BUDGET, 0.0, lambda: 0.0,
-            _RecoveryCounters(), CandidateScheduler(),
-        )
-
-    first, second = make(), make()
+    first, second = _make_recovery_journal(), _make_recovery_journal()
     first.gap_steps.append({"query": "old"})
     first.checkpoint("needs_more_research", "initial", covered=0, required=0, coverage=None)
     first.gap_steps[0]["query"] = "new"
@@ -1088,18 +1092,13 @@ def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monke
     payload = (TimeoutError("read timeout") if case == "provider_failure"
                else {"ok": True, "url": url, "content": "body evidence"})
     gateway = Gateway([], {"page": payload})
-    counters = recovery._RecoveryCounters(reads=1)
-    scheduler = recovery.CandidateScheduler()
-    scheduler.begin(url)
-    journal = recovery._RecoveryJournal(
-        "body", STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
-    )
+    journal = _make_recovery_journal("body", reads=1)
+    counters = journal.counters
+    journal.scheduler.begin(url)
     initial = recovery._build_initial_search_plan(
         "body", None, STANDARD_BUDGET, multi_facet=False,
     )
-    boundary = recovery._BoundedRecoveryCalls(
-        gateway=gateway, should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
-    )
+    boundary = _make_recovery_boundary(gateway)
     monkeypatch.setattr(recovery, "platform_read_allowed",
                         lambda *args: case != "scope_refused")
     monkeypatch.setattr(recovery, "assess_sources", lambda *args, **kwargs: (
@@ -1133,14 +1132,9 @@ def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monke
     from dataclasses import replace
     initial = replace(initial, scoped=True, allowed_sites=scope,
                       markers=[re.compile("5[.]5")], domains=())
-    scheduler = recovery.CandidateScheduler()
-    counters = recovery._RecoveryCounters()
-    journal = recovery._RecoveryJournal(
-        query, STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
-    )
-    boundary = recovery._BoundedRecoveryCalls(
-        gateway=object(), should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
-    )
+    journal = _make_recovery_journal(query)
+    counters, scheduler = journal.counters, journal.scheduler
+    boundary = _make_recovery_boundary()
     selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, None, False)
     old = {"url": "https://example.org/old", "title": "older model"}
     exact = {"url": "https://example.net/exact", "title": "opus 5.5"}
@@ -1193,17 +1187,12 @@ def test_candidate_eligibility_does_not_reserve_read_budget(case, expected):
     initial = replace(recovery._build_initial_search_plan(
         query, None, STANDARD_BUDGET, multi_facet=False,
     ), markers=[re.compile("5[.]5")])
-    scheduler = recovery.CandidateScheduler()
+    journal = _make_recovery_journal(query)
+    counters, scheduler = journal.counters, journal.scheduler
     if case == "attempted":
         scheduler.begin(url)
     before = scheduler.snapshot()
-    counters = recovery._RecoveryCounters()
-    journal = recovery._RecoveryJournal(
-        query, STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
-    )
-    boundary = recovery._BoundedRecoveryCalls(
-        gateway=object(), should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
-    )
+    boundary = _make_recovery_boundary()
     plan = recovery.OfficialPlan("opus", "5.5", (url,)) if case == "official_seed" else None
     selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, plan, False)
     candidate = {"assessment": {"url": url, "worth_reading": case not in {"unworthy", "official_seed"}}}
