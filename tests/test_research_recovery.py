@@ -1058,3 +1058,63 @@ def test_recovery_verified_official_matches_all_targets_without_granting_evidenc
                      "verified_release_identity"]
     assert matches == {0, 1} and not duplicate
     assert body["answer_eligible"] is False and "adequacy_reason" not in body
+
+
+@pytest.mark.parametrize("failure", ["RecoveryCancelled", "RecoveryDeadline"])
+def test_admitted_read_interruption_records_attempt_before_terminal(failure):
+    import src.web.research_recovery as recovery
+
+    url = "https://example.org/typed"
+    gateway = Gateway([], {"typed": getattr(recovery, failure)("stop")})
+    calls = recover_public_research(gateway, "read " + url)
+    reads = [call for call in calls if call["name"] == "web_read"]
+    assert len(reads) == 1
+    assert reads[0]["arguments"]["url"] == url
+    assert reads[0]["result"]["error_code"] == "read_interrupted"
+    assert reads[0]["result"]["read_started_at"] and reads[0]["result"]["read_completed_at"]
+    summary = recovery_summary(calls)
+    assert summary["reads"] == 1 and summary["used_chars"] == 0
+    assert summary["searches"] == 0 and summary["provider_failures"] == 0
+    assert summary["status"] == ("cancelled" if failure == "RecoveryCancelled" else "deadline_exhausted")
+    assert summary["candidate_dispositions"][-1]["state"] == "dispatched"
+    assert evidence_tool_calls(calls) == []
+
+
+@pytest.mark.parametrize("case", ["provider_failure", "scope_refused", "accepted"])
+def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monkeypatch, case):
+    import src.web.research_recovery as recovery
+
+    url = "https://example.org/page"
+    payload = (TimeoutError("read timeout") if case == "provider_failure"
+               else {"ok": True, "url": url, "content": "body evidence"})
+    gateway = Gateway([], {"page": payload})
+    counters = recovery._RecoveryCounters(reads=1)
+    scheduler = recovery.CandidateScheduler()
+    scheduler.begin(url)
+    journal = recovery._RecoveryJournal(
+        "body", STANDARD_BUDGET, 0.0, lambda: 0.0, counters, scheduler,
+    )
+    initial = recovery._build_initial_search_plan(
+        "body", None, STANDARD_BUDGET, multi_facet=False,
+    )
+    boundary = recovery._BoundedRecoveryCalls(
+        gateway=gateway, should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
+    )
+    monkeypatch.setattr(recovery, "platform_read_allowed",
+                        lambda *args: case != "scope_refused")
+    monkeypatch.setattr(recovery, "assess_sources", lambda *args, **kwargs: (
+        [{"assessment": {"directness": "direct_title"}}], [],
+    ))
+    history = set()
+    result = recovery._AdmittedRecoveryReader(boundary, journal, initial, None).read(
+        url, limit=500, phase="initial", body_digests=history,
+    )
+    assert counters.reads == 1 and counters.searches == 0
+    assert journal.calls == [] and history == set()
+    assert result.body["ok"] is (case == "accepted")
+    assert counters.used_chars == (len("body evidence") if case == "accepted" else 0)
+    assert counters.provider_failures == (0 if case == "accepted" else 1)
+    if case == "scope_refused":
+        assert result.body["error_code"] == "outside_platform_scope"
+    if case == "provider_failure":
+        assert result.body["error"] == "TimeoutError: read timeout"
