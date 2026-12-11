@@ -773,6 +773,39 @@ class _RecoveryJournal:
         )
 
 
+def _normalize_recovery_body(
+    body: dict[str, Any],
+    *,
+    limit: int,
+    counters: _RecoveryCounters,
+    read_started_at: str,
+) -> tuple[dict[str, Any], str, str]:
+    """Bound the returned body, charge its retained text, and preserve proof.
+
+    The digest returned for duplicate detection is local to the retained text.
+    An official reader's own integrity proof is deliberately not replaced.
+    This helper does not decide evidence eligibility.
+    """
+    content = body.get("content") or body.get("readme") or ""
+    content = content if isinstance(content, str) else ""
+    field = "content" if body.get("content") else "readme"
+    body = {**body, field: content[:limit]}
+    if len(content) > limit:
+        body["truncated"] = True
+    content = content[:limit]
+    counters.used_chars += len(content)
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    # Preserve reader-owned integrity proof. Rehashing an official
+    # result here would erase an invalid/truncated source digest.
+    if body.get("method") != "official_metadata_http_v2":
+        body["content_sha256"] = digest
+    body.update(
+        read_started_at=read_started_at,
+        read_completed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    return body, content, digest
+
+
 def recover_public_research(
     gateway: Any,
     query: str,
@@ -1099,22 +1132,9 @@ def recover_public_research(
                     body = {"ok": False, "url": url, "error_code": "outside_platform_scope"}
                 if scheduler.finish(url, body):
                     counters.provider_failures += 1
-                content = body.get("content") or body.get("readme") or ""
-                content = content if isinstance(content, str) else ""
-                field = "content" if body.get("content") else "readme"
-                body = {**body, field: content[:limit]}
-                if len(content) > limit:
-                    body["truncated"] = True
-                content = content[:limit]
-                counters.used_chars += len(content)
-                digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                # Preserve reader-owned integrity proof. Rehashing an official
-                # result here would erase an invalid/truncated source digest.
-                if body.get("method") != "official_metadata_http_v2":
-                    body["content_sha256"] = digest
-                body.update(
+                body, content, digest = _normalize_recovery_body(
+                    body, limit=limit, counters=counters,
                     read_started_at=read_started_at,
-                    read_completed_at=datetime.now(timezone.utc).isoformat(),
                 )
                 matches = {
                     i for i, marker in enumerate(markers) if marker.search(content)
