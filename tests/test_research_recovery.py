@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
+import re
 import threading
 
 import pytest
@@ -10,7 +13,10 @@ from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
 from src.tools.persistent_web_agent import PersistentWebToolAgent
 from src.tools.web_agent import WebToolTrace
+from src.web.research import official_resolver
+import src.web.research_recovery as recovery
 from src.web.research_recovery import (
+    LOOKUP_BUDGET,
     STANDARD_BUDGET,
     _provider_call_seconds,
     model_targets,
@@ -626,12 +632,8 @@ def test_a_typed_media_or_pdf_url_escalates_the_research_window():
     ("standard", ["initial", "query_rewrite", "authoritative_domain", "page_type_refinement"]),
 ])
 def test_initial_plan_preserves_default_phase_order(mode, expected):
-    from src.web.research_recovery import (
-        LOOKUP_BUDGET, STANDARD_BUDGET, _build_initial_search_plan,
-    )
-
     budget = LOOKUP_BUDGET if mode == "lookup" else STANDARD_BUDGET
-    result = _build_initial_search_plan("SQLite backup", None, budget, multi_facet=False)
+    result = recovery._build_initial_search_plan("SQLite backup", None, budget, multi_facet=False)
     assert [phase.kind for phase in result.phases] == expected
     assert [phase.cap for phase in result.phases] == [2] + [1] * (len(expected) - 1)
     assert not result.scoped and not result.allowed_sites
@@ -643,13 +645,11 @@ def test_initial_plan_preserves_default_phase_order(mode, expected):
     ("", ()),
 ])
 def test_initial_plan_preserves_explicit_source_scope(second_site, allowed):
-    from src.web.research_recovery import _build_initial_search_plan
-
     rows = [
         {"rq_id": "one", "query": "original first query", "site_key": "miyoushe"},
         {"rq_id": "two", "query": "original second query", "site_key": second_site},
     ]
-    result = _build_initial_search_plan("topic", rows, STANDARD_BUDGET, multi_facet=True)
+    result = recovery._build_initial_search_plan("topic", rows, STANDARD_BUDGET, multi_facet=True)
     assert result.scoped and result.allowed_sites == allowed
     assert [(p.kind, p.query, p.cap, p.facet_id, p.site_key) for p in result.phases] == [
         ("semantic_query", row["query"], 1, row["rq_id"], row["site_key"])
@@ -659,14 +659,12 @@ def test_initial_plan_preserves_explicit_source_scope(second_site, allowed):
 
 
 def test_initial_unscoped_plan_preserves_caller_rows_and_authority_order():
-    from src.web.research_recovery import _build_initial_search_plan
-
     rows = [
         {"rq_id": "one", "query": "SQLite WAL"},
         {"rq_id": "two", "query": "SQLite backup"},
     ]
     original = [dict(row) for row in rows]
-    result = _build_initial_search_plan("SQLite WAL backup", rows, STANDARD_BUDGET, multi_facet=True)
+    result = recovery._build_initial_search_plan("SQLite WAL backup", rows, STANDARD_BUDGET, multi_facet=True)
     assert rows == original
     assert result.query_plan is not rows
     assert [phase.kind for phase in result.phases] == [
@@ -681,8 +679,6 @@ def test_initial_unscoped_plan_preserves_caller_rows_and_authority_order():
     (False, 10.0, "RecoveryDeadline"),
 ])
 def test_bounded_call_refuses_before_worker_submission(monkeypatch, cancelled, now, expected):
-    import src.web.research_recovery as recovery
-
     def unexpected_pool(**kwargs):
         pytest.fail("inactive run must not create a worker")
 
@@ -697,8 +693,6 @@ def test_bounded_call_refuses_before_worker_submission(monkeypatch, cancelled, n
 
 @pytest.mark.parametrize("worker_error", [False, True])
 def test_bounded_call_cleans_up_and_preserves_worker_result(monkeypatch, worker_error):
-    import src.web.research_recovery as recovery
-
     events = []
 
     class Future:
@@ -743,8 +737,6 @@ def test_bounded_call_cleans_up_and_preserves_worker_result(monkeypatch, worker_
 
 @pytest.mark.parametrize("available", [False, True])
 def test_recovery_search_explicit_site_never_falls_back(available):
-    from src.web.research_recovery import _Phase, _dispatch_recovery_search
-
     calls = []
 
     class Gateway:
@@ -759,8 +751,8 @@ def test_recovery_search_explicit_site_never_falls_back(available):
             return expected
         gateway.search_site = search_site
 
-    result = _dispatch_recovery_search(
-        _Phase("semantic_query", "topic", 1, site_key="miyoushe"),
+    result = recovery._dispatch_recovery_search(
+        recovery._Phase("semantic_query", "topic", 1, site_key="miyoushe"),
         gateway=gateway, invoke=lambda fn, **kwargs: fn(),
     )
     if available:
@@ -773,8 +765,6 @@ def test_recovery_search_explicit_site_never_falls_back(available):
 
 @pytest.mark.parametrize("community_status", ["ok", "login_required", "timeout"])
 def test_recovery_community_search_keeps_fallback_provenance(community_status):
-    from src.web.research_recovery import _Phase, _dispatch_recovery_search
-
     calls, caps = [], []
     community_rows = [{"url": "https://community.example.org/topic"}]
     broad_rows = [{"url": "https://example.org/result"}]
@@ -802,8 +792,8 @@ def test_recovery_community_search_keeps_fallback_provenance(community_status):
         caps.append(cap_seconds)
         return fn()
 
-    result = _dispatch_recovery_search(
-        _Phase("semantic_query", "topic", 1, gap_reason="missing_community_source",
+    result = recovery._dispatch_recovery_search(
+        recovery._Phase("semantic_query", "topic", 1, gap_reason="missing_community_source",
                gap_host="community.example.org"),
         gateway=Gateway(), invoke=invoke,
     )
@@ -825,8 +815,6 @@ def test_recovery_community_search_keeps_fallback_provenance(community_status):
 
 @pytest.mark.parametrize("exception_name", ["RecoveryCancelled", "RecoveryDeadline"])
 def test_recovery_community_search_does_not_fallback_after_run_stops(exception_name):
-    import src.web.research_recovery as recovery
-
     error = getattr(recovery, exception_name)
 
     class Gateway:
@@ -855,9 +843,7 @@ def test_recovery_community_search_does_not_fallback_after_run_stops(exception_n
     ("gap_fill", (1, 0, 1)),
 ])
 def test_recovery_phase_accounting_preserves_logical_search_units(phase, expected):
-    from src.web.research_recovery import _RecoveryCounters
-
-    counters = _RecoveryCounters()
+    counters = recovery._RecoveryCounters()
     counters.record_search_phase(phase)
     assert (counters.searches, counters.authority_queries, counters.rewrites) == expected
     assert counters.reads == counters.used_chars == counters.recovery_reads == 0
@@ -865,9 +851,7 @@ def test_recovery_phase_accounting_preserves_logical_search_units(phase, expecte
 
 
 def test_recovery_counter_projection_is_detached_and_run_local():
-    from src.web.research_recovery import _RecoveryCounters
-
-    first, second = _RecoveryCounters(), _RecoveryCounters()
+    first, second = recovery._RecoveryCounters(), recovery._RecoveryCounters()
     first.record_search_phase("page_type_refinement")
     first.reads = 2
     first.used_chars = 4000
@@ -888,8 +872,6 @@ def test_recovery_counter_projection_is_detached_and_run_local():
 
 
 def _make_recovery_journal(query="topic", *, now=0.0, reads=0):
-    import src.web.research_recovery as recovery
-
     return recovery._RecoveryJournal(
         query, STANDARD_BUDGET, 0.0, lambda: now,
         recovery._RecoveryCounters(reads=reads), recovery.CandidateScheduler(),
@@ -897,8 +879,6 @@ def _make_recovery_journal(query="topic", *, now=0.0, reads=0):
 
 
 def _make_recovery_boundary(gateway=None):
-    import src.web.research_recovery as recovery
-
     return recovery._BoundedRecoveryCalls(
         gateway=object() if gateway is None else gateway,
         should_cancel=lambda: False, monotonic=lambda: 0.0, deadline=20.0,
@@ -953,13 +933,9 @@ def test_recovery_journal_gap_rows_and_runs_are_independent():
 def test_recovery_body_normalization_charges_retained_text(
     payload, limit, field, expected, truncated,
 ):
-    import hashlib
-
-    from src.web.research_recovery import _RecoveryCounters, _normalize_recovery_body
-
     original = dict(payload)
-    counters = _RecoveryCounters(used_chars=7)
-    body, content, digest = _normalize_recovery_body(
+    counters = recovery._RecoveryCounters(used_chars=7)
+    body, content, digest = recovery._normalize_recovery_body(
         payload, limit=limit, counters=counters, read_started_at="start",
     )
     assert payload == original
@@ -974,13 +950,9 @@ def test_recovery_body_normalization_charges_retained_text(
 
 @pytest.mark.parametrize("proof", [{}, {"content_sha256": "invalid-original-proof"}])
 def test_recovery_body_normalization_never_forges_official_proof(proof):
-    import hashlib
-
-    from src.web.research_recovery import _RecoveryCounters, _normalize_recovery_body
-
-    counters = _RecoveryCounters()
+    counters = recovery._RecoveryCounters()
     payload = {"method": "official_metadata_http_v2", "content": "abcdef", **proof}
-    body, content, digest = _normalize_recovery_body(
+    body, content, digest = recovery._normalize_recovery_body(
         payload, limit=3, counters=counters, read_started_at="start",
     )
     assert content == "abc" and body["truncated"] is True
@@ -1005,11 +977,6 @@ def test_recovery_body_normalization_never_forges_official_proof(proof):
 def test_recovery_body_refusal_precedence(
     monkeypatch, method, version, marker, topic, seen, directness, prior, expected, duplicate,
 ):
-    import re
-
-    import src.web.research_recovery as recovery
-    from src.web.research.official_resolver import OfficialPlan
-
     def assess(*args, **kwargs):
         assert directness is not None, "higher-priority refusal must short-circuit assessment"
         return ([{"assessment": {"directness": directness}}], [])
@@ -1021,7 +988,7 @@ def test_recovery_body_refusal_precedence(
     history = {"digest"} if seen else set()
     matches, actual_duplicate = recovery._assess_recovery_body(
         body, content="body", digest="digest", url="https://example.org/page",
-        phase="initial", query="body", plan=OfficialPlan("python", "3.14", ()),
+        phase="initial", query="body", plan=recovery.OfficialPlan("python", "3.14", ()),
         markers=[re.compile(marker)] if marker else [], literal_topic=topic,
         body_digests=history,
     )
@@ -1033,11 +1000,6 @@ def test_recovery_body_refusal_precedence(
 
 
 def test_recovery_verified_official_matches_all_targets_without_granting_evidence(monkeypatch):
-    import re
-
-    from src.web.research import official_resolver
-    from src.web.research_recovery import _assess_recovery_body
-
     calls = []
     for name, result in [
         ("verified_python_identity", True),
@@ -1051,7 +1013,7 @@ def test_recovery_verified_official_matches_all_targets_without_granting_evidenc
 
     body = {"method": "official_metadata_http_v2", "source_version": "old",
             "answer_eligible": False}
-    matches, duplicate = _assess_recovery_body(
+    matches, duplicate = recovery._assess_recovery_body(
         body, content="body", digest="digest", url="https://example.org/page",
         phase="official_resolver", query="topic",
         plan=official_resolver.OfficialPlan("python", "3.14", ()),
@@ -1066,8 +1028,6 @@ def test_recovery_verified_official_matches_all_targets_without_granting_evidenc
 
 @pytest.mark.parametrize("failure", ["RecoveryCancelled", "RecoveryDeadline"])
 def test_admitted_read_interruption_records_attempt_before_terminal(failure):
-    import src.web.research_recovery as recovery
-
     url = "https://example.org/typed"
     gateway = Gateway([], {"typed": getattr(recovery, failure)("stop")})
     calls = recover_public_research(gateway, "read " + url)
@@ -1086,8 +1046,6 @@ def test_admitted_read_interruption_records_attempt_before_terminal(failure):
 
 @pytest.mark.parametrize("case", ["provider_failure", "scope_refused", "accepted"])
 def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monkeypatch, case):
-    import src.web.research_recovery as recovery
-
     url = "https://example.org/page"
     payload = (TimeoutError("read timeout") if case == "provider_failure"
                else {"ok": True, "url": url, "content": "body evidence"})
@@ -1119,23 +1077,23 @@ def test_admitted_reader_preserves_scope_accounting_and_caller_publication(monke
         assert result.body["error"] == "TimeoutError: read timeout"
 
 
-def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monkeypatch):
-    import re
-
-    import src.web.research_recovery as recovery
-
+def _make_version_candidate_selection(plan=None, **plan_fields):
     query = "opus5.5"
-    scope = ("test_platform",)
-    initial = recovery._build_initial_search_plan(
-        query, None, STANDARD_BUDGET, multi_facet=False,
+    initial = replace(
+        recovery._build_initial_search_plan(query, None, STANDARD_BUDGET, multi_facet=False),
+        markers=[re.compile("5[.]5")], **plan_fields,
     )
-    from dataclasses import replace
-    initial = replace(initial, scoped=True, allowed_sites=scope,
-                      markers=[re.compile("5[.]5")], domains=())
-    journal = _make_recovery_journal(query)
+    return recovery._RecoveryCandidateSelection(
+        _make_recovery_boundary(), _make_recovery_journal(query), initial, plan, False,
+    )
+
+
+def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monkeypatch):
+    scope = ("test_platform",)
+    selection = _make_version_candidate_selection(scoped=True, allowed_sites=scope, domains=())
+    initial, journal = selection.initial_plan, selection.journal
     counters, scheduler = journal.counters, journal.scheduler
-    boundary = _make_recovery_boundary()
-    selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, None, False)
+    query = journal.query
     old = {"url": "https://example.org/old", "title": "older model"}
     exact = {"url": "https://example.net/exact", "title": "opus 5.5"}
     refused = {"url": "https://example.net/refused", "title": "unrelated"}
@@ -1175,26 +1133,16 @@ def test_candidate_selection_filters_scope_and_preserves_rank_and_refusals(monke
     ("normal", ""),
 ])
 def test_candidate_eligibility_does_not_reserve_read_budget(case, expected):
-    import re
-    from dataclasses import replace
-
-    import src.web.research_recovery as recovery
-
-    query = "opus5.5"
     url = ("http://127.0.0.1/private" if case == "private" else
            "https://example.org/" if case == "homepage" else
            "https://example.org/page")
-    initial = replace(recovery._build_initial_search_plan(
-        query, None, STANDARD_BUDGET, multi_facet=False,
-    ), markers=[re.compile("5[.]5")])
-    journal = _make_recovery_journal(query)
+    plan = recovery.OfficialPlan("opus", "5.5", (url,)) if case == "official_seed" else None
+    selection = _make_version_candidate_selection(plan)
+    journal = selection.journal
     counters, scheduler = journal.counters, journal.scheduler
     if case == "attempted":
         scheduler.begin(url)
     before = scheduler.snapshot()
-    boundary = _make_recovery_boundary()
-    plan = recovery.OfficialPlan("opus", "5.5", (url,)) if case == "official_seed" else None
-    selection = recovery._RecoveryCandidateSelection(boundary, journal, initial, plan, False)
     candidate = {"assessment": {"url": url, "worth_reading": case not in {"unworthy", "official_seed"}}}
     actual = selection.eligible_url(candidate, "official_resolver" if plan else "initial")
     assert actual == ("" if expected else url)
