@@ -365,3 +365,65 @@ def test_cancelled_refill_drains_slow_inflight_result(monkeypatch):
     assert [row["result"] for row in evidence] == [{"i": 0}, {"i": 1}]
     assert checkpoints == [evidence]
     assert stop["reason"] == "cancelled"
+
+
+def test_host_cap_does_not_block_other_hosts_or_reorder_evidence(monkeypatch):
+    from src.tools.web_agent import _parallel_resource_key
+
+    urls = ["https://a.example/0", "https://a.example/1",
+            "https://a.example/2", "https://b.example/3"]
+    calls = [_call(i, "web_read", {"url": url}) for i, url in enumerate(urls)]
+    initial = threading.Barrier(3, timeout=5)
+    other_host = threading.Event()
+    lock = threading.Lock()
+    active = {}
+    peak = {}
+    completed = []
+
+    def execute(_name, arguments):
+        url = arguments["url"]
+        i = int(url.rsplit("/", 1)[1])
+        key = _parallel_resource_key("web_read", arguments)
+        with lock:
+            active[key] = active.get(key, 0) + 1
+            peak[key] = max(peak.get(key, 0), active[key])
+        try:
+            if i in (0, 1, 3):
+                initial.wait()
+            if i in (0, 1):
+                assert other_host.wait(5)
+            with lock:
+                completed.append(i)
+            if i == 3:
+                other_host.set()
+            return {"i": i}
+        finally:
+            with lock:
+                active[key] -= 1
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=3,
+        parallel_safe=lambda name, _args: name == "web_read",
+        parallel_key=_parallel_resource_key,
+        max_parallel_per_key=2,
+    )
+    assert peak == {"read:a.example": 2, "read:b.example": 1}
+    assert completed.index(3) < completed.index(2)
+    assert [row["result"] for row in evidence] == [{"i": i} for i in range(4)]
+
+
+def test_parallel_resource_key_and_host_limit(monkeypatch):
+    from src.tools.web_agent import _parallel_host_limit, _parallel_resource_key
+
+    assert _parallel_resource_key("web_read", {"url": "https://EXAMPLE.org.:443/a"}) == "read:example.org"
+    assert _parallel_resource_key("web_read", {"url": "http://example.org/b"}) == "read:example.org"
+    assert _parallel_resource_key("web_read", {"url": "https://[bad"}) == "read:unknown"
+    assert _parallel_resource_key("web_search", {"query": "q"}) == "search"
+    assert _parallel_resource_key("research_tasks", {}) == ""
+    monkeypatch.delenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", raising=False)
+    assert _parallel_host_limit() == 2
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "99")
+    assert _parallel_host_limit() == 4
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "0")
+    assert _parallel_host_limit() == 1
