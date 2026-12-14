@@ -49,3 +49,29 @@ test("compact composer grows with text and sources launcher preserves the draft 
   expect(sendBox.x + sendBox.width).toBeLessThanOrEqual(composer.x + composer.width);
   expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(composer.y + composer.height);
 });
+
+test("dropping an unsupported file keeps the draft and reports the error inside the composer", async ({page}) => {
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("保留草稿");
+  const files = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["test"], "很长的文件名".repeat(18) + ".xyz"));
+    return dt;
+  });
+  await input.dispatchEvent("dragover", {dataTransfer:files});
+  await expect(page.getByText("松开以添加到本会话")).toBeVisible();
+  await input.dispatchEvent("drop", {dataTransfer:files});
+  await files.dispose();
+  await expect(page.getByText("松开以添加到本会话")).toHaveCount(0);
+  const error = page.locator(".composer-attachment-error");
+  await expect(error).toContainText("本次文件未上传");
+  await expect(input).toHaveValue("保留草稿");
+  const outer = (await page.locator(".composer-main").boundingBox())!;
+  const inner = (await error.boundingBox())!;
+  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});

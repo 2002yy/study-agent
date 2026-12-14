@@ -779,3 +779,22 @@ it("labels the budget as reservations and never substitutes a balance for missin
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("预算数据暂不可用");
   expect(view.container.textContent).not.toContain("¥");
 });
+
+it("shows process estimates separately from a hidden reservation limit and flags partial coverage", () => {
+  const props={onUploadClick:vi.fn(),onOpenDrawer:vi.fn(),onEndSession:vi.fn(),isSending:false,canClose:false,closureLabel:null};
+  const usage = {calls:28, usage_calls:28, priced_calls:28, estimated_cost_cny:0.22069916,
+    prompt_tokens:408107, completion_tokens:17781, cached_tokens:263808};
+  const view = render(<WorkspaceActions {...props} usage={usage}
+    budget={{scope:"experiment",cap_micros:10000000,reserved_micros:6032161,remaining_micros:3967839}} />);
+  fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
+  expect(screen.getByText("¥0.22")).toBeVisible();
+  expect(screen.getByText("缓存命中 263,808")).toBeVisible();
+  expect(screen.getByText("已预留 ¥6.03")).not.toBeVisible();
+  fireEvent.click(screen.getByText("实验限额"));
+  expect(screen.getByText("已预留 ¥6.03")).toBeVisible();
+  view.rerender(<WorkspaceActions {...props} usage={{...usage,priced_calls:27}}/>);
+  expect(screen.getByText(/1 次缺少用量/)).toBeVisible();
+  view.rerender(<WorkspaceActions {...props} usage={{...usage,priced_calls:0,estimated_cost_cny:null}}/>);
+  expect(screen.getByText("暂不可估")).toBeVisible();
+  expect(view.container.textContent).not.toContain("¥");
+});

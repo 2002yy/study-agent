@@ -191,6 +191,7 @@ export function WorkspaceView({
     || (!task && (lesson?.state.active || learningView.learningResumeError || learningView.learningResume?.status === "legacy"));
   const workspaceActions=<WorkspaceActions
     onRefresh={refresh}
+    usage={snapshot.runtimeSettings?.runtime_profile?.process_usage}
     budget={snapshot.runtimeSettings?.runtime_profile?.budget}
     serviceOnline={snapshot.health?.status === "ok" && !snapshot.errors?.health}
     onUploadClick={()=>{closeDrawer();requestUpload("upload");}} onOpenDrawer={openDrawer}

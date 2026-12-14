@@ -59,6 +59,15 @@ export function sessionTitle(session: SemanticSessionRow): string {
   return session.title?.trim() || session.name || session.session_id || "未命名会话";
 }
 
+/** Shorten generated labels only. Renaming, filtering and stored text use the original. */
+export function displaySessionTitle(session: SemanticSessionRow): string {
+  const title = sessionTitle(session);
+  if (session.manual_title || session.title_source === "manual") return title;
+  const label = title.replace(/^帮我搜索[：:]\s*/, "").trim() || title;
+  // Keep the video ID, not the shared site prefix, visible in narrow rows.
+  return label.replace(/https?:\/\/(?:www\.)?bilibili\.com\/video\/(BV[\w]+)/gi, "$1");
+}
+
 export function sessionSubtitle(session: SemanticSessionRow): string {
   if (session.objective?.trim()) return session.objective.trim();
   if (session.research_summary?.trim()) return session.research_summary.trim();

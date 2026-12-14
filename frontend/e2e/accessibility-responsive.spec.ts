@@ -23,6 +23,8 @@ test("slide-over traps keyboard focus and restores the launcher", async ({ page 
     const popover = page.locator(".workspace-menu-popover").filter({ visible: true });
     await expect(popover).toBeVisible();
     const popoverBox = (await popover.boundingBox())!;
+    expect(popoverBox.y).toBeGreaterThanOrEqual(0);
+    expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(page.viewportSize()!.height);
     expect(popoverBox.x).toBeGreaterThanOrEqual(0);
     expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   }

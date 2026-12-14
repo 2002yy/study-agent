@@ -1,6 +1,7 @@
 import { Archive, Check, Pencil, Search, X } from "lucide-react";
 
 import {
+  displaySessionTitle,
   sessionIdFromRow,
   sessionSubtitle,
   sessionTitle,
@@ -20,11 +21,13 @@ const GROUP_LABELS: Record<SessionGroupMode, string> = {
 type Navigator = ReturnType<typeof useSessionNavigator>;
 
 function SessionRowView({
+  repeated,
   session,
   navigator,
   isSending,
   canArchive,
 }: {
+  repeated: boolean;
   session: SemanticSessionRow;
   navigator: Navigator;
   isSending: boolean;
@@ -72,11 +75,15 @@ function SessionRowView({
       ) : (
         <button
           className="session-sidebar-row-main"
+          title={sessionTitle(session)}
           disabled={isActive}
           onClick={() => navigator.restore(sessionId)}
           type="button"
         >
-          <strong>{sessionTitle(session)}</strong>
+          <strong>{displaySessionTitle(session)}</strong>
+          {repeated && session.preview?.trim() && (
+            <span className="session-repeat-preview">{session.preview.trim()}</span>
+          )}
           <span className="session-sidebar-subtitle">{sessionSubtitle(session)}</span>
           {session.unresolved_gap ? (
             <span className="session-sidebar-gap">待解决：{session.unresolved_gap}</span>
@@ -127,11 +134,18 @@ export function SessionNavigatorBody({
   canArchive: boolean;
   isPanel: boolean;
 }) {
+  const titleCounts = new Map<string, number>();
+  for (const group of navigator.grouped) {
+    for (const session of group.sessions) {
+      const label = displaySessionTitle(session);
+      titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
+    }
+  }
   return (
     <>
       <div className="session-history-heading"><span>最近对话</span>{navigator.semanticSessions.length > 0 ? <small>{navigator.semanticSessions.length}</small> : null}</div>
       <details className="session-history-filter">
-        <summary><Search aria-hidden="true" size={14}/><span>查找会话</span></summary>
+        <summary><Search aria-hidden="true" size={16}/><span>查找会话</span></summary>
       <div className={`session-navigation-controls${isPanel ? " wide" : ""}`}>
         <label className="session-search-box">
           <Search aria-hidden="true" size={14} />
@@ -174,6 +188,7 @@ export function SessionNavigatorBody({
               <h3 className="session-nav-group-title">{group.label}</h3>
               {group.sessions.map((session) => (
                 <SessionRowView
+                  repeated={!isPanel && (titleCounts.get(displaySessionTitle(session)) ?? 0) > 1}
                   canArchive={canArchive}
                   isSending={isSending}
                   key={`${session.kind}-${sessionIdFromRow(session)}`}

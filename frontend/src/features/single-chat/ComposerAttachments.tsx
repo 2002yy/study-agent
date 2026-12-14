@@ -1,5 +1,5 @@
 import { Loader2, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 
 import {
   deleteSessionAttachment,
@@ -24,7 +24,9 @@ export function ComposerAttachments({
   onEnsureSession,
   selectedIds = [],
   onSelectionChange,
+  dropRef,
 }: {
+  dropRef?: Ref<(files: FileList) => void>;
   sessionId?: string;
   /** Create the session on demand so a first multimodal question needs no empty send. */
   onEnsureSession?: () => Promise<string | undefined>;
@@ -192,6 +194,25 @@ export function ComposerAttachments({
       if (isCurrent(session, generation)) setBusyId("");
     }
   };
+
+  useImperativeHandle(dropRef, () => (files: FileList) => {
+    if (!files.length) return;
+    if (disabled) {
+      setError(isUploading ? "请等待当前附件上传完成" : overLimit ? "附件数已达上限" : "开始会话后可添加附件");
+      return;
+    }
+    const unsupported = Array.from(files).find(file =>
+      !ACCEPTED_EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext)));
+    if (unsupported) {
+      setError(`暂不支持 ${unsupported.name}，本次文件未上传`);
+      return;
+    }
+    if (maxFiles && files.length + attachments.length > maxFiles) {
+      setError(`本会话还可添加 ${maxFiles - attachments.length} 个附件`);
+      return;
+    }
+    void handleFiles(files);
+  });
 
   return (
     <div className="composer-attachments" aria-label="本会话附件">

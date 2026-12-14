@@ -6,8 +6,7 @@ import {
   Clipboard,
   Clock,
   Download,
-  Leaf,
-  Search,
+  Globe,
   Ellipsis,
   PanelRight,
   Settings2,
@@ -275,6 +274,8 @@ export function ChatPanel(props: ChatPanelProps) {
   const conversationRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
+  const dropFiles = useRef<((files: FileList) => void) | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   useLayoutEffect(() => {
     const textarea = composerRef.current;
     if (!textarea) return;
@@ -323,7 +324,9 @@ export function ChatPanel(props: ChatPanelProps) {
     const card = splitAnswerContent(firstAnswer).find(part => part.kind === "card" && part.card.type === "chart");
     return card?.kind === "card" ? card.card.title : "";
   }, [firstAnswer, firstQuestion, savedTitle, sessionNavigation?.title_source, sessionNavigation?.manual_title]);
-  const topic = (shortTopic || savedTitle || firstQuestion?.trim() || "").replace(/^帮我搜索[：:]\s*/, "").replace(/\s+/g, " ").slice(0, 70);
+  const topicText = shortTopic || savedTitle || firstQuestion?.trim() || "";
+  const topic = (sessionNavigation?.manual_title || sessionNavigation?.title_source === "manual"
+    ? topicText : topicText.replace(/^帮我搜索[：:]\s*/, "")).replace(/\s+/g, " ").slice(0, 70);
   const profile = lastChat?.route?.model_profile;
   const modeLabel = researchProgress?.run_id || lastChat?.rag?.web_tools?.run_id
     ? "联网研究" : composerMode === "search" ? "已开启搜索" : "";
@@ -573,7 +576,7 @@ export function ChatPanel(props: ChatPanelProps) {
       <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
-          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务"><Leaf size={52} strokeWidth={1.35} aria-hidden="true"/><h2>今天想了解什么？</h2><p>从一个问题开始，把原理想明白。</p></section> : null}
+          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务"><img src="/study-agent.svg" width="52" height="52" alt="" /><h2>今天想了解什么？</h2><p>从一个问题开始，把原理想明白。</p></section> : null}
           {displayMessages.map((message, index) => {
             const avatarRole = message.avatarRole ?? (message.role === "user" ? "user" : "auto");
             const label = message.role === "user" ? "你" : roleLabel(avatarRole);
@@ -750,7 +753,26 @@ export function ChatPanel(props: ChatPanelProps) {
         onResume={onResumeResearch}
       />
 
-      <form className="composer" onSubmit={handleSubmit}>
+      <form className="composer" onSubmit={handleSubmit} data-dragging={draggingFiles || undefined}
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDraggingFiles(true);
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+            setDraggingFiles(false);
+          }
+        }}
+        onDrop={event => {
+          setDraggingFiles(false);
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          dropFiles.current?.(event.dataTransfer.files);
+        }}
+      >
+        {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
         {restoreTarget ? (
           <div className="restore-target" role="status">
             <span>以「{restoreTarget.title}」版本 {restoreTarget.revision} 为基础{isSending ? "；当前回答结束后可发送" : ""}</span>
@@ -778,6 +800,7 @@ export function ChatPanel(props: ChatPanelProps) {
           />
           <div className="composer-toolbar">
           <ComposerAttachments
+            dropRef={dropFiles}
             sessionId={sessionId}
             onEnsureSession={props.onEnsureSession}
             selectedIds={props.attachmentSelection ?? []}
@@ -789,7 +812,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 setComposerMode(composerMode === "chat" ? "search" : "chat");
                 setRoleSettingsOpen(false);
                 composerRef.current?.focus();
-              }}><Search size={19}/>{composerMode === "search" && <span>搜索</span>}</button>
+              }}><Globe size={19}/>{composerMode === "search" && <span>联网搜索</span>}</button>
           </div> : null}
           {isSending && (props.canSteer || props.canQueue) ? <select
             className="composer-research-mode" aria-label="追加方式" value={busyInputMode}
