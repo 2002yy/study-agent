@@ -24,4 +24,4 @@ Unresolved gap: {plan.unresolved_gap or state.unresolved_gap or "(not establishe
 Constraints:
 {constraints}
 
-{pacing}Follow this plan over any role-level teaching habit. The role controls voice and emphasis only."""
+{pacing}Follow this plan over any role-level teaching habit. Within this plan, use the role’s perspective when choosing examples and responding to the learner."""

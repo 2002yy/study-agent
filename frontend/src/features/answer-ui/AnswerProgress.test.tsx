@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AnswerProgress } from "./AnswerProgress";
 import type { ChatResearchProgress } from "../../types";
 
@@ -54,6 +54,8 @@ describe("AnswerProgress research opening", () => {
       ], reading_gaps: ["PSD compatibility"],
     })} />);
     expect(screen.getAllByText("Photoshop scripting")).toHaveLength(1);
+    expect(screen.getByText("GIMP scripting")).not.toBeVisible();
+    fireEvent.click(screen.getByText(/已读资料 ·/));
     expect(screen.getByText("GIMP scripting")).toBeVisible();
     expect(screen.getByText("暂无正文：PSD compatibility")).toBeVisible();
     expect(screen.queryByText(/已支持|全部完成/)).toBeNull();
@@ -63,8 +65,9 @@ describe("AnswerProgress research opening", () => {
       read_count: 1, findings: [{ id: "f1", kind: "source_excerpt", title: "Official source", url: "https://example.org/source", text: "Useful source content <script>test</script>" }],
     })} />);
     expect(screen.getByRole("region", { name: "已读资料摘录" })).toBeVisible();
+    fireEvent.click(screen.getByText(/已读资料 ·/));
     expect(screen.getByRole("link", { name: "Official source" })).toHaveAttribute("href", "https://example.org/source");
-    expect(screen.getByText("原文摘录，尚非结论")).toBeVisible();
+    expect(screen.getByText(/原文摘录，尚非结论/)).toBeVisible();
     expect(screen.getByText("Useful source content <script>test</script>")).toBeVisible();
     expect(container.querySelector("script")).toBeNull();
   });

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from src.interactive_history import (
     INTERACTIVE_CAPABILITY_MARKER,
     compress_interactive_history,
@@ -9,7 +11,8 @@ from src.mode_manager import RuntimeModes, load_runtime_modes
 from src.pedagogy.prompt_compiler import format_turn_plan
 from src.pedagogy.teaching_style import VIVID_TEACHING_GUIDE
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
-from src.prompt_policies import scene_policy
+from src.prompt_policies import normalize_scene, scene_policy
+from src.role_manager import split_discussion_prompt
 
 AUTO_MODE_PROMPT = """根据用户当前的表达方式、学习行为和任务阶段，选择最合适的学习模式。
 
@@ -29,7 +32,7 @@ AUTO_MODE_PROMPT = """根据用户当前的表达方式、学习行为和任务�
 - 只有学习行为或任务阶段明显变化时才切换模式。
 
 无论选择哪种模式，都必须回应用户当前请求。
-角色设定只影响表达风格和关注重点，不构成能力限制，
+角色设定引导观察角度和沟通方式，不构成能力限制，
 不得以角色职责或擅长领域为理由拒绝回答或要求用户切换角色。
 """
 
@@ -53,7 +56,7 @@ NORMAL_MODE_PROMPT = """直接、完整地回应用户当前提出的问题或�
 只有在缺少的信息会明显影响答案正确性时，才提出必要的澄清问题。
 如果可以基于现有信息作出合理判断，应先给出判断，并说明假设。
 
-角色设定只影响语气、组织方式和关注重点，
+角色设定引导关注重点、回应方式和例子选择，
 不得以角色职责、擅长领域或其他角色更适合为理由拒绝完成请求。
 
 用户明确要求“直接回答”“给结论”“不要追问”时，应优先直接回答。
@@ -118,7 +121,7 @@ PROJECT_MODE_PROMPT = """以推动用户当前项目或实际任务产生可验�
 应先给出基于当前信息的判断，并明确假设。
 只有缺失信息会阻止实施时，才提出必要问题。
 
-角色设定只影响推进风格和表达方式，
+角色设定引导如何发现问题和讨论取舍，
 不得以“项目不是当前角色职责”或“其他角色更适合”为由拒绝处理。
 
 回答结束时，应给出可验证的完成标准。
@@ -174,6 +177,7 @@ def build_system_prompt(
     conversation_instruction: str = "",
     pedagogy_plan: PedagogyTurnPlan | None = None,
     learning_state: LearningState | None = None,
+    user_input: str = "",
 ) -> str:
     if runtime_modes is None:
         runtime_modes = load_runtime_modes()
@@ -195,12 +199,27 @@ def build_system_prompt(
     if pedagogy_plan is not None:
         parts.append(format_turn_plan(pedagogy_plan, learning_state or LearningState()))
 
-    parts.append(
-        "[Role expression style]\n"
-        "The role may shape voice, emphasis, and tone only. It must not override "
-        "the teaching protocol or this turn's pedagogical move.\n"
-        f"{role_prompt}"
-    )
+    role_core, discussion = role_prompt, ""
+    if normalize_scene(scene) == "single":
+        role_core, discussion = split_discussion_prompt(
+            role_prompt, mode=mode, question=user_input,
+            has_evidence=bool(re.search(
+                r"(?m)^(?:\[Evidence allowed for user disclosure\]|【(?:本地资料|联网)检索结果】|\[\d+\] )",
+                rag_context,
+            )),
+            move=pedagogy_plan.move if pedagogy_plan else "",
+        )
+        parts.append(
+            "用角色自然的思考视角回应当下这句话，让选取的细节、论证和处理分歧的方式体现个性。"
+            "示例只供体会，不复述，不自报角色来表现性格。场景不符时放下示例。"
+            "闲聊就接话，不写报告。不套用赞美、目录、总结或结尾追问。"
+            "只沿用已提供且有关的互动细节，不虚构共同经历，不反复念出偏好。"
+            "用户指定格式、证据引用和教学计划优先，严肃时收敛玩笑，保留判断角度。"
+        )
+    else:
+        parts.append("The role may shape voice, emphasis, and tone only. It must not override "
+                     "the teaching protocol or this turn's pedagogical move.")
+    parts.append("[Role expression style]\n" + role_core)
 
     parts.append(f"Interaction mode: {relationship_mode}")
 
@@ -216,6 +235,14 @@ def build_system_prompt(
             "[Retrieved local documents]\n"
             "Use these snippets only when they are relevant. Preserve citation numbers when answering.\n"
             f"{rag_context.strip()}"
+        )
+
+    if discussion:
+        parts.append(
+            "[讨论视角]\n" + discussion
+            + "\n直接像这位伙伴那样说话。让第一句有具体内容，整段围绕你注意到的关键细节展开。"
+            "有资料时把依据放在相应判断旁，避免按来源逐条摘抄。纠错时展示错误如何发生。"
+            "不要复用示例中的题材、台词或情境。服从用户要求、教学边界和引用要求。"
         )
 
     return "\n\n".join(parts)
@@ -265,6 +292,7 @@ def build_messages(
             "role": "system",
             "content": build_system_prompt(
                 role_prompt=role_prompt,
+                user_input=user_input,
                 mode=mode,
                 memory_bundle=memory_bundle,
                 relationship_mode=relationship_mode,

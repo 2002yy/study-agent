@@ -111,3 +111,29 @@ def test_connected_client_never_triggers_the_cancel_path(runtime_test_context):
     asyncio.run(_consume(service, research, ConnectedRequest(), "keep-session", "turn-keep-1"))
 
     assert research.cancelled == []
+
+def test_cancelled_stream_during_preparation_releases_session(runtime_test_context):
+    async def scenario():
+        service = _service(runtime_test_context)
+        research = CancelRecordingResearchService()
+        started = asyncio.Event()
+
+        class Request(ConnectedRequest):
+            async def is_disconnected(self):
+                started.set()
+                return False
+
+        task = asyncio.create_task(_consume(service, research, Request(), "gone", "turn-gone"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for _ in range(100):
+            turn = service.repository.get_chat_turn("turn-gone")
+            if turn and turn.status == "interrupted":
+                break
+            await asyncio.sleep(0.02)
+        assert turn and turn.status == "interrupted"
+        assert service.repository.get_chat_thread("gone").active_operation_id is None
+        assert research.cancelled == [("turn-gone", 0.0)]
+
+    asyncio.run(scenario())

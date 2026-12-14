@@ -61,6 +61,14 @@ _LEARN_MARKERS = (
     "教我学习",
 )
 _RESEARCH_PATTERNS = (
+    # Explicit search composer command. Keep bare topics like 搜索算法 local.
+    re.compile(r"^(?:请|帮我)?(?:搜索|搜一下|查找|检索)\s*[:：]\s*\S"),
+    # A named public source plus a lookup verb, including "去 B 站找…".
+    re.compile(
+        r"^(?:请|帮我)?\s*(?:跨平台查\s*\S|"
+        r"(?:(?:找|查|搜|对照)(?:一下|一段|一个)?\s*|(?:去|在)\s*(?=.{1,16}(?:找|搜|查)))"
+        r"(?:b\s*站|哔哩哔哩|(?:v2ex|linux\.do)(?![a-z0-9_.])|官方文档))"
+    ),
     re.compile(r"联网(?:看|查|搜|检索|了解)"),
     re.compile(
         r"(?:请|帮我|需要|想要?|做个|进行)?\s*(?:联网)?\s*"

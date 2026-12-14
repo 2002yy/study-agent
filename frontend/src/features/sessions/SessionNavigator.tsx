@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BookOpen, Plus } from "lucide-react";
+import { SquarePen } from "lucide-react";
 import { ReadingLibraryNavigation } from "../reading/ReadingLibraryNavigation";
 
 import type { SessionRow } from "../../types";
@@ -49,8 +49,8 @@ export function SessionNavigator({
       <section className="panel session-navigator panel-mode" id="sessions">
         <div className="panel-header">
           <div>
-            <h2>会话历史</h2>
-            <span>{navigator.semanticSessions.length} 个会话 · 从学习状态继续</span>
+            <h2 className="visually-hidden">会话历史</h2>
+            <div className="workspace-sidebar-brand"><img alt="" src="/study-agent.svg" width="26" height="26"/><strong>Study Agent</strong></div>
           </div>
           {onNewSession ? (
             <button
@@ -58,7 +58,7 @@ export function SessionNavigator({
               onClick={onNewSession}
               type="button"
             >
-              <Plus size={14} /> 新会话
+              <SquarePen size={14} /> 新会话
             </button>
           ) : null}
         </div>
@@ -73,16 +73,16 @@ export function SessionNavigator({
     <aside className="session-sidebar session-navigator">
       <header className="session-sidebar-header">
         <div className="workspace-sidebar-brand">
-          <BookOpen size={20} aria-hidden="true"/>
+          <img src="/study-agent.svg" alt="" width="30" height="30" />
           <strong>Study Agent</strong>
         </div>
         <button
           className="ghost-action compact"
-          aria-label="新会话"
+          aria-label="新会话" title="新对话"
           onClick={onNewSession}
           type="button"
         >
-          <Plus size={17} /> 新对话
+          <SquarePen size={17} /> 新对话
         </button>
       </header>
       <ReadingLibraryNavigation/>

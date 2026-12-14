@@ -1,0 +1,11 @@
+.more-actions { position:relative; }
+.more-actions button.more-trigger { display:grid; place-items:center; width:38px; height:38px; padding:0; border:0; border-radius:50%; background:transparent; color:inherit; cursor:pointer; }
+.more-actions .more-panel { position:absolute; top:calc(100% + 4px); right:0; z-index:10; min-width:172px; padding:6px; background:white; border:1px solid #e5e7eb; border-radius:15px; box-shadow:0 8px 28px #18202b1a; }
+.more-actions .more-panel :is(label,button) { display:flex; align-items:center; gap:10px; width:100%; padding:6px 10px; min-height:40px; color:var(--text); background:transparent; border:0; font-size:14px; border-radius:9px; white-space:nowrap; cursor:pointer; }
+.more-actions .more-panel button:disabled { opacity:.5; cursor:default; }
+.more-actions .more-panel select { margin-left:auto; }
+.more-actions button:hover:not(:disabled), .more-actions button.more-trigger[aria-expanded=true] { background:#f2f4f6; }
+@media (prefers-reduced-motion:no-preference) {
+  .more-actions .more-panel { animation:unfold-actions .14s ease-out; }
+  @keyframes unfold-actions { from { opacity:0; transform:translateY(-4px); } }
+}

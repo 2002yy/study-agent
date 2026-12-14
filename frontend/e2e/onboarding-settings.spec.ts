@@ -29,7 +29,7 @@ test("new session keeps one input with chat and search only", async ({ page }, t
   await expect(disclosure).toHaveCount(0);
   await expect(start.getByRole("heading", {name:"今天想了解什么？"})).toBeVisible();
   await expect(start.getByRole("button")).toHaveCount(0);
-  await expect(page.getByRole("group",{name:"输入方式"}).getByRole("button")).toHaveCount(2);
+  await expect(page.getByRole("group",{name:"输入方式"}).getByRole("button",{name:"搜索"})).toHaveAttribute("aria-pressed","false");
 
   const composer = page.getByLabel("输入学习问题");
   await composer.fill(FIRST_QUESTION);

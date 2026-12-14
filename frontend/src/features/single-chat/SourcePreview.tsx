@@ -1,0 +1,34 @@
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, X } from "lucide-react";
+
+export function SourcePreview({ url, excerpt, close }: {
+  url: string; excerpt?: string; close: () => void;
+}) {
+  const [approved, approve] = useState("");
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    button.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  const site = new URL(url);
+  const canEmbed = site.protocol === "https:" && site.hostname.includes(".") &&
+    !/(?:\.local|\.localhost|\.internal|\.\d+)$/.test(site.hostname);
+  return <aside className="source-preview" aria-label="来源预览"
+    onKeyDown={event => { if (event.key === "Escape") close(); }}>
+    <header><strong>{site.hostname}</strong>
+      <a target="_blank" rel="noopener noreferrer" href={url}>打开原文 <ExternalLink size={14}/></a>
+      <button type="button" ref={button} aria-label="关闭来源预览" onClick={close}><X size={18}/></button>
+    </header>
+    {excerpt && <details open={approved !== url}><summary>已读摘录 · 未独立核实</summary><blockquote>{excerpt}</blockquote></details>}
+    {approved === url && canEmbed ? <>
+      <small>网站可能限制嵌入或需要脚本。若页面空白，请打开原文。</small>
+      <iframe sandbox="" title="来源网页" src={url} referrerPolicy="no-referrer" />
+    </> : <div className="source-preview-intro">
+      <p>{url}</p>
+      {canEmbed ? <><p>加载网页会连接该网站。预览中禁用脚本和表单。</p>
+        <button type="button" onClick={() => approve(url)}>在此加载网页</button></>
+        : <p>该地址仅支持在新标签页打开。</p>}
+    </div>}
+  </aside>;
+}

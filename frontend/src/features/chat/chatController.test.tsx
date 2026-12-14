@@ -337,6 +337,25 @@ describe("continuous research conversation", () => {
     await act(async () => { finish(); await stream!; });
   });
 
+  it("keeps a recovered queue intact while the parent is still streaming or unavailable", async () => {
+    const { result } = controllerHarness(undefined, { activeChatThreadId: "chat-live" });
+    apiMocks.loadSessionDetail.mockResolvedValue({ session_id:"chat-live", messages:[], turns:[] });
+    apiMocks.loadResearchQueue.mockResolvedValue({
+      messages:[{run_id:"run-live", id:"queue-old",content:"follow up",status:"pending"}],
+      progress:[{...progress({status:"completed"}), turn_id:"turn-parent"}],
+    });
+    await act(async () => { await result.current.hydrateSession("chat-live"); });
+    for (const status of ["pending","streaming","unknown","unavailable"]) {
+      apiMocks.getChatTurnStatus.mockRejectedValueOnce(new Error("404 Not Found"));
+      if (status === "unavailable") apiMocks.getChatTurnStatus.mockRejectedValueOnce(new Error("offline"));
+      else apiMocks.getChatTurnStatus.mockResolvedValueOnce({turn_id:"turn-parent",status});
+      await act(async () => { await result.current.sendQueued("queue-old"); });
+      expect(apiMocks.getChatTurnStatus).toHaveBeenLastCalledWith("turn-parent");
+      expect(result.current.messages[result.current.messages.length - 1]?.researchQueued?.id).toBe("queue-old");
+      expect(apiMocks.sendChatStream).not.toHaveBeenCalled();
+    }
+  });
+
   it("restores queued attachments and sends only that selection in the later turn", async () => {
     const { result } = controllerHarness(undefined, { activeChatThreadId: "chat-live" });
     apiMocks.loadSessionDetail.mockResolvedValue({ session_id: "chat-live", messages: [], turns: [] });

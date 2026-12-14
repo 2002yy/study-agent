@@ -49,6 +49,22 @@ def test_explicit_bounded_research_verbs_route_to_research():
         assert contract.reason == "explicit_external_research"
 
 
+def test_search_composer_prefix_requests_research_without_matching_search_topics():
+    for request in ("帮我搜索：去 B 站找一个《蔚蓝》新手超级冲刺实战教程", "搜索：V2EX 上的使用体验"):
+        assert classify_task_contract(request).task_intent == "research"
+    for request in ("搜索算法怎么写", "解释二分查找", "不要帮我搜索：只用本地资料"):
+        assert classify_task_contract(request).task_intent != "research"
+
+
+def test_named_platform_lookups_request_research():
+    for request in ("找 B 站半翻教程", "找一段 B 站刚体碰撞演示", "去 B 站找一个教程",
+                    "查 Linux.do 和 V2EX 用户评价", "对照 Linux.do 和 V2EX 讨论",
+                    "搜 Linux.do、V2EX 上的体验", "查 V2EX 上的帖子", "跨平台查 Python asyncio"):
+        assert classify_task_contract(request).task_intent == "research"
+    for request in ("解释 V2EX 这个名字", "在 B 站看过一个视频，帮我改写这段文字"):
+        assert classify_task_contract(request).task_intent != "research"
+
+
 def test_explicit_learning_and_execution_intents_are_distinct():
     learning = classify_task_contract("带我系统学习 GPT-5.6")
     explain_back = classify_task_contract("我来解释二分查找，你检查我的理解")

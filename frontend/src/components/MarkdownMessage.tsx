@@ -1,11 +1,27 @@
+import { AnswerTable } from "./AnswerTable";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useMemo } from "react";
+import { isValidElement, useMemo, type ReactNode } from "react";
+import { AnswerIllustration } from "./AnswerIllustration";
 import { AnswerCardView } from "../features/answer-ui/AnswerCardView";
 import { ConsentImage } from "./ConsentImage";
-import { splitAnswerContent } from "../features/answer-ui/answerUiProtocol";
+import { safeLinkUrl, splitAnswerContent } from "../features/answer-ui/answerUiProtocol";
 
-export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId }: {
+// Stable component identities keep consent, image dialogs and sorting across parent renders.
+function InlineImage({ src, alt }: { src?: string; alt?: string }) {
+  return <ConsentImage key={src} src={src} alt={alt} zoomable />;
+}
+
+// Preserve the model's words and formatting. Only explicit, short notes get a tint.
+function AnswerParagraph({ children }: { children?: ReactNode }) {
+  if (typeof children !== "string" || children.length > 400) return <p>{children}</p>;
+  const match = children.match(/(?:^|(?<=[。！？]))(图中[^。！？\n]{1,100}仅作对照。?|(?:计算假设|假设|口径说明|说明)[：:][^\n]{1,160})$/);
+  if (!match) return <p>{children}</p>;
+  return <>{match.index ? <p>{children.slice(0,match.index)}</p> : null}<p className="answer-assumption">{match[1]}</p></>;
+}
+
+export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId, onSource }: {
+  onSource?: (url: string) => void;
   content: string; interactive?: boolean; streaming?: boolean; stopped?: boolean; generation?: unknown; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void;
   onRestoreBase?: (target: { id: string; revision: number; title: string }) => void;
   sessionId?: string;
@@ -39,8 +55,23 @@ export function MarkdownMessage({ content, interactive = false, streaming = fals
         key={part.key}
         remarkPlugins={[remarkGfm]}
         components={{
-          a: ({ ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
-          img: ({ src, alt }) => <ConsentImage src={src} alt={alt} />
+          a: ({ node: _node, ...props }) => {
+            const url = safeLinkUrl(props.href);
+            return <a {...props} target="_blank" rel="noreferrer noopener"
+              onClick={interactive && url && onSource ? event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                onSource(url);
+              } : undefined} />;
+          },
+          pre: ({ children }) => interactive && !streaming && !stopped &&
+            isValidElement<{className?: string; children?: string}>(children) &&
+            children.props.className === "language-svg" && typeof children.props.children === "string"
+              ? <AnswerIllustration source={children.props.children} />
+              : <pre>{children}</pre>,
+          p: interactive && !streaming ? AnswerParagraph : "p",
+          table: interactive && !streaming ? AnswerTable : "table",
+          img: interactive && !streaming && !stopped ? InlineImage : ConsentImage
         }}
       >
         {part.content}

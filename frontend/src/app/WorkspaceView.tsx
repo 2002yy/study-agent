@@ -14,6 +14,7 @@ import { useAuthRequired } from "./useAuthRequired";
 import { useTypographyPreference } from "../features/settings/typographyPreference";
 import { ExternalDataFirstUseNotice } from "../features/settings/ExternalDataFirstUseNotice";
 import { WorkspaceActions } from "../features/single-chat/WorkspaceActions";
+import { useFireflyLessonController } from "../features/learning/FireflyLessonContext";
 import { closureActionLabel, taskContractFromRoute } from "../features/task/taskContract";
 import { ChatPanel } from "../features/single-chat/ChatPanel";
 import { MemoryConsentBadge } from "../features/chat/MemoryConsentBadge";
@@ -184,7 +185,15 @@ export function WorkspaceView({
     });
   };
 
+  const lesson = useFireflyLessonController();
+  const task = taskContractFromRoute(chatController.lastChat?.route);
+  const showLearning = learningView.learningResume?.status === "active" || task?.learning_state_enabled
+    || (!task && (lesson?.state.active || learningView.learningResumeError || learningView.learningResume?.status === "legacy"));
   const workspaceActions=<WorkspaceActions
+    onRefresh={refresh}
+    usage={snapshot.runtimeSettings?.runtime_profile?.process_usage}
+    budget={snapshot.runtimeSettings?.runtime_profile?.budget}
+    serviceOnline={snapshot.health?.status === "ok" && !snapshot.errors?.health}
     onUploadClick={()=>{closeDrawer();requestUpload("upload");}} onOpenDrawer={openDrawer}
     onEndSession={async()=>{if(!learningView.sessionId)return;await memoryController.generateFromSession(learningView.sessionId);openDrawer("memory");}}
     isEndingSession={memoryController.isPreviewing} isSending={learningView.isSending}
@@ -229,7 +238,7 @@ export function WorkspaceView({
       <PanelResizeHandle panel="sidebar" />
       <ReadingLayout>
       <div className="chat-column">
-        {chatController.messages.some(message=>message.role === "user") ? <details className="workspace-learning-state"><summary>学习状态</summary><LearningStrip
+        {showLearning && chatController.messages.some(message=>message.role === "user") ? <details className="workspace-learning-state"><summary>学习状态</summary><LearningStrip
           resume={learningView.learningResume}
           resumeError={learningView.learningResumeError}
           sessionId={learningView.sessionId ?? undefined}

@@ -171,6 +171,10 @@ test("two supplements and one queued task stay in one continuous research conver
     await page.route(/\/chat\/turns\/turn_queue_[^/]+\/status$/, route => route.fulfill({
       status: 404, contentType: "application/json", body: JSON.stringify({ detail: "not found" }),
     }));
+    let parentSaved = false;
+    await page.route(/\/chat\/turns\/turn_(?!queue_)[^/]+\/status$/, route => route.fulfill({
+      json: { turn_id: turnId, status: parentSaved ? "completed" : "streaming" },
+    }));
     await page.goto("/");
     const input = page.getByRole("textbox", { name: "输入学习问题" });
     // Slice C/D: a first multimodal question attaches before any empty send;
@@ -183,7 +187,11 @@ test("two supplements and one queued task stay in one continuous research conver
 
     await input.fill("比较 Photoshop 和开源替代品，重点考虑自动化编辑");
     await input.press("Enter");
-    // The research plan opening lives in the conversation, not a floating bar.
+    // Routine details stay collapsed, but the plan must be readable before the answer.
+    const plan = page.getByText("我会先比较功能与 PSD 兼容性，再核对哪些操作能由 Agent 完成。");
+    await expect(plan).toHaveCount(1);
+    await expect(plan).toBeHidden();
+    await page.getByText("查看搜索过程与失败原因", {exact:true}).click();
     await expect(page.getByText("我会先比较功能与 PSD 兼容性，再核对哪些操作能由 Agent 完成。")).toBeVisible();
     // Only this message's selection travels with the request...
     expect(firstChatBody?.attachment_ids).toEqual(["att1"]);
@@ -209,8 +217,11 @@ test("two supplements and one queued task stay in one continuous research conver
     await expect(page.getByRole("button", { name: "添加附件", exact: true })).toBeFocused();
     await page.getByRole("textbox", { name: "输入学习问题" }).focus();
     await page.screenshot({ path: testInfo.outputPath("research-opening.png"), fullPage: true });
-    // The first read-backed content is visible before any answer token or done.
+    // Users can inspect the first read before any answer token or done.
     await expect(page.getByRole("region", { name: "已读资料摘录" })).toBeVisible();
+    const extracts = page.getByRole("region", { name: "已读资料摘录" });
+    await expect(extracts.locator("details")).toHaveJSProperty("open",false);
+    await extracts.locator("summary").click();
     await expect(page.getByText("Photoshop 自动化接口", { exact: true })).toBeVisible();
     await expect(page.getByText("暂无正文：开源替代品的兼容范围", { exact: true })).toBeVisible();
     await expect(page.getByText("该工具的脚本接口支持批量重命名图层、导出 PNG，并保留 PSD 图层样式。", { exact: true })).toBeVisible();
@@ -369,6 +380,12 @@ test("two supplements and one queued task stay in one continuous research conver
     await process.click();
     await expect(page.getByText(/研究过程已结束 · 阶段性判断/)).toBeVisible();
     await expect(page.getByText("已纳入补充：再考虑 Agent 自动编辑")).toBeVisible();
+    // The research run has ended, but the previous chat turn may still be writing.
+    await page.getByRole("button", { name: "发送排队问题", exact: true }).click();
+    await expect(page.getByRole("alert").filter({hasText:"上一轮回答还未保存完成"})).toBeVisible();
+    expect(chatRequests).toHaveLength(1);
+    await expect(page.getByText("已保存，待发送")).toBeVisible();
+    parentSaved = true;
     await page.getByRole("button", { name: "发送排队问题", exact: true }).click();
     await expect(page.getByText("按给定示例，B 比 A 少用 2.7 秒。", { exact: true })).toBeVisible();
     // Slice B: the bound computation renders in the same conversation, with
