@@ -592,6 +592,9 @@ export function ChatPanel(props: ChatPanelProps) {
                         <p className="research-queue-note">附带 {message.researchQueued.attachmentIds.length} 个附件，将用于这条问题。</p>
                       ) : null}
                       <p className="research-queue-note">不会修改当前研究的搜索条件；研究完成后需手动发送。</p>
+                      {message.researchQueued.deliveryNotice && <p className="research-queue-note" role="alert">
+                        {message.researchQueued.deliveryNotice}
+                      </p>}
                       {!isSending && props.onSendQueued ? (
                         <button
                           className="ghost-action compact"

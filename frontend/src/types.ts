@@ -184,7 +184,7 @@ export type ChatMessage = {
       sources?: Array<{ title: string; url: string }>;
     };
   };
-  researchQueued?: { runId: string; id: string; status: "pending" | "executing" | "completed"; attachmentIds?: string[] };
+  researchQueued?: { runId: string; parentTurnId?: string; deliveryNotice?: string; id: string; status: "pending" | "executing" | "completed"; attachmentIds?: string[] };
   // Server-validated, evidence-bound computation result (Slice B). Never a
   // model-authored chart payload; rendering is refused unless it validates.
   computation?: ComputationPayload;
