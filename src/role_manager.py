@@ -137,4 +137,38 @@ def build_role_prompt(
     if atmosphere:
         parts.append(atmosphere)
 
+    if actual_scene == "single" and sections.get("12. 讨论视角"):
+        parts.append(sections["12. 讨论视角"])
+
     return "\n\n".join(part for part in parts if part).strip() or raw
+
+
+def split_discussion_prompt(
+    role_prompt: str, *, mode: str, question: str, has_evidence: bool, move: str = "",
+) -> tuple[str, str]:
+    """Pick an expression example, never a teaching action or a tool policy."""
+    core, marker, examples = role_prompt.partition("\n\n## 12. 讨论视角\n")
+    if not marker:
+        return role_prompt, ""
+    if has_evidence:
+        focus = "研究"
+    elif move in {"minimal_repair", "identify_main_gap", "surface_contradiction"} or re.search(
+        r"理解对吗|这样对吗|哪里错|不对吧|纠正|说错了|错在哪", question
+    ):
+        focus = "纠错"
+    elif mode == "项目" or move in {"define_acceptance", "inspect_artifact", "run_validation", "apply_patch"}:
+        focus = "项目"
+    elif mode in {"费曼", "苏格拉底"} or re.search(r"教我|讲解|原理|怎么理解|为什么", question):
+        focus = "教学"
+    elif re.search(r"聊两句|聊聊天|随便聊|只想聊|心情|好累|^晚安|^你好[呀啊！!。]*$|^早安|终于跑通", question):
+        focus = "闲聊"
+    else:
+        focus = ""
+    lines = [line for line in examples.splitlines() if line.strip()]
+    guidance = [line for line in lines if "｜" not in line or line.startswith(focus + "｜")]
+    if focus == "闲聊":
+        guidance.append("对方只是分享时，回应他实际说出的细节，不补写未提到的经历、症状或周围环境。无需诊断或布置任务。")
+    elif focus == "研究":
+        guidance.append("把资料用于回答用户的取舍，保留原文数值、单位、上限和适用条件。逐项核对最终建议是否越过这些限制。"
+                        "单个案例不能推成常态，推测不能当成事实。先从你最关心的矛盾切入，不用逐条概括资料。")
+    return core, "\n".join(guidance)

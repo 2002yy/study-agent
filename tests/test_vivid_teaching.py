@@ -249,3 +249,46 @@ def test_early_disclosure_still_fails_when_the_learner_asked_to_think():
         before=before, planned=planned, evaluation=evaluation
     )
     assert committed.turn_count == before.turn_count
+
+@pytest.mark.parametrize("role", ["nahida", "keqing", "march7", "firefly"])
+@pytest.mark.parametrize(
+    "mode,question,evidence,expected",
+    [
+        ("普通", "今天就聊两句", "", "闲聊"),
+        ("普通", "我这样理解对吗", "", "纠错"),
+        ("费曼", "帮我理解传参", "", "教学"),
+        ("项目", "怎么办", "", "项目"),
+        ("普通", "判断这份数据", "[Evidence allowed for user disclosure]\n[1] 数据", "研究"),
+        ("项目", "核对时间", "【联网检索结果】\n[1] 数据", "研究"),
+    ],
+)
+def test_single_turn_selects_one_discussion_lens_without_inventing_history(role, mode, question, evidence, expected):
+    messages = build_messages(
+        question, build_role_prompt(role), mode, {}, runtime_modes=RuntimeModes(),
+        rag_context=evidence, conversation_instruction="只返回一行，不要追问",
+    )
+    system = messages[0]["content"]
+    assert system.count("｜") == 1
+    assert expected + "｜" in system
+    assert "只返回一行，不要追问" in system
+    assert "不虚构共同经历" in system
+    assert "[Memory:" not in system
+    assert "## 3. 教学风格" not in system
+    assert "## 4. 项目推进风格" not in system
+    if expected == "闲聊":
+        assert "不补写未提到的经历、症状或周围环境" in system
+    if evidence:
+        assert "保留原文数值、单位、上限和适用条件" in system
+        assert system.index(evidence) < system.index("[讨论视角]")
+    assert messages[-1] == {"role": "user", "content": question}
+
+
+def test_group_and_unrelated_context_do_not_force_research_persona():
+    group = build_messages("聊聊", build_role_prompt("march7", scene="group"), "普通", {},
+                           scene="group", runtime_modes=RuntimeModes())
+    assert "[讨论视角]" not in group[0]["content"]
+    assert "微信群风格" in group[0]["content"]
+    turn = build_messages("修改代码", build_role_prompt("keqing"), "项目", {},
+                          rag_context="本轮没有执行联网检索", runtime_modes=RuntimeModes())
+    assert "项目｜" in turn[0]["content"]
+    assert "研究｜" not in turn[0]["content"]
