@@ -149,6 +149,35 @@ def test_the_transcript_stops_at_the_character_cap():
     assert [len(row["text"]) for row in kept] == [6]
 
 
+def test_punctuation_only_asr_is_not_evidence_even_from_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(returncode=0, stdout="{}"))
+    monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {"path": tmp_path / "v"})
+    monkeypatch.setattr(video_read, "_transcribe_media", lambda *a: {
+        "rows": [{"start": t, "end": t + 20, "text": "。"} for t in (0, 20, 40)],
+    })
+    for _ in range(2):
+        result = video_read.read_video(URL)
+        assert not result["ok"] and result["error_code"] == "video_no_transcript"
+        monkeypatch.setattr(video_read, "_run", lambda *a: None)
+    monkeypatch.setattr(video_read, "_ocr_media", lambda *a: {
+        "ok": True, "segments": [{"start": 1, "text": "按下 A"}],
+    })
+    assert "按下 A" in video_read.read_video(URL, include_ocr=True)["content"]
+
+
+def test_video_errors_do_not_publish_downloader_stderr(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
+        returncode=1, stdout="", stderr="signed URL ?buvid=private",
+    ))
+    result = video_read.read_video(URL)
+    assert result["error_code"] == "video_unavailable"
+    assert "private" not in str(result)
+    download = video_read._download_section(URL, tmp_path, 0, 60, video=True, deadline=float("inf"))
+    assert "private" not in str(download)
+
+
 def test_ocr_is_returned_as_a_separate_source(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
     monkeypatch.setattr(

@@ -115,7 +115,7 @@ def _read_youtube(
         return _failure(url, "video_timeout", "metadata lookup timed out")
     if done.returncode != 0 or not (done.stdout or "").strip():
         return _failure(url, "video_unavailable",
-                        (done.stderr or "yt-dlp could not read the video")[-300:])
+                        f"yt-dlp could not read the video (exit {done.returncode})")
     try:
         meta = json.loads(done.stdout)
     except ValueError:
@@ -147,7 +147,7 @@ def _read_youtube(
         path = next(iter(work.glob("sub*.vtt")), None)
         if path is None:
             return _failure(url, "video_no_subtitles",
-                            (done.stderr or "subtitle download produced no file")[-300:])
+                            f"subtitle download produced no file (exit {done.returncode})")
         rows = _parse_vtt(path.read_text(encoding="utf-8", errors="replace"))
         window_end = start + seconds
         rows = [row for row in rows if start <= float(row.get("start") or 0) < window_end]
@@ -315,7 +315,7 @@ def _download_section(
     files = [path for path in work.glob(pattern) if path.suffix not in {".part"}]
     if not files:
         return {"error_code": "video_no_audio" if not video else "video_no_media",
-                "error": (done.stderr or "no media track")[-300:]}
+                "error": f"no media track (exit {done.returncode})"}
     return {"path": files[0]}
 
 
@@ -345,7 +345,7 @@ def _transcribe_media(
     transcript = work / "asr" / "transcript-asr.json"
     if not transcript.exists():
         return {"error_code": "video_asr_failed",
-                "error": (done.stderr or "SenseVoice produced no transcript")[-300:]}
+                "error": f"SenseVoice produced no transcript (exit {done.returncode})"}
     rows = json.loads(transcript.read_text(encoding="utf-8"))
     # The clip starts at 0; citations must point at the real video time.
     shifted = []
@@ -444,6 +444,19 @@ def _meta_timeout(remaining: float) -> float:
     return min(remaining, max(10.0, min(90.0, remaining * 0.4)))
 
 
+def _checked_video(result: dict[str, Any]) -> dict[str, Any]:
+    # Check the raw rows, never the rendered timestamps (which contain digits).
+    if result.get("method") == "sensevoice":
+        rows = result.get("transcript") or []
+        ocr = result.get("ocr") or {}
+        if ocr.get("ok"):
+            rows = [*rows, *(ocr.get("segments") or [])]
+        if not any(c.isalnum() for row in rows if isinstance(row, dict)
+                   for c in str(row.get("text") or "")):
+            return _failure(result["url"], "video_no_transcript", "no usable speech or OCR text")
+    return result
+
+
 def _apply_ocr(result: dict[str, Any], ocr: dict[str, Any]) -> dict[str, Any]:
     ok = bool(ocr.get("ok"))
     result["ocr"] = ocr if ok else None
@@ -458,7 +471,7 @@ def _apply_ocr(result: dict[str, Any], ocr: dict[str, Any]) -> dict[str, Any]:
     transcript = result.get("transcript")
     if isinstance(transcript, list):
         result["content"] = _content(transcript, ocr)
-    return result
+    return _checked_video(result)
 
 
 def _store_ocr(cache: Path, ocr: dict[str, Any]) -> None:
@@ -533,7 +546,7 @@ def read_video(
     cached = _read_cache(cache, max_chars)
     if cached is not None:
         if not include_ocr or cached.get("ocr"):
-            return cached
+            return _checked_video(cached)
         # Speech is already cached. Only the video track and OCR are needed;
         # do not re-download audio or re-run transcription.
         deadline = time.monotonic() + float(timeout)
@@ -572,7 +585,7 @@ def read_video(
             return _failure(target, "video_timeout", "metadata lookup timed out")
         if done.returncode != 0 or not (done.stdout or "").strip():
             return _failure(target, "video_unavailable",
-                            (done.stderr or "yt-dlp could not read the video")[-300:])
+                            f"yt-dlp could not read the video (exit {done.returncode})")
         try:
             meta = json.loads(done.stdout)
         except ValueError:
@@ -686,7 +699,7 @@ def read_video(
             cache.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
         except OSError:
             pass
-        return result
+        return _checked_video(result)
     finally:
         # Keep the JSON cache, not the downloaded audio.
         shutil.rmtree(work, ignore_errors=True)

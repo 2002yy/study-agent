@@ -435,7 +435,14 @@ WEB_TOOLS = [
             },
             "include_ocr": {
                 "type": "boolean",
-                "description": "Video only: also read burned-in captions with the local OCR pipeline (useful for names, models and numbers). Returned as a separate source, not merged into the speech transcript.",
+                "description": (
+                    "Video only. For interviews start with speech; use OCR to check quotes and numbers. "
+                    "For gameplay or software tutorials request OCR in a short relevant window to read "
+                    "labels. OCR is text only. Verify inputs and UI changes against before/after frames, "
+                    "and physics against a timed frame sequence. This reader returns no frames. "
+                    "If visual evidence is missing, say which actions or motion remain unverified; "
+                    "do not keep transcribing more speech to prove them."
+                ),
             },
             "comment_page": {
                 "type": "integer",
