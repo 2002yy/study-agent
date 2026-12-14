@@ -19,6 +19,9 @@ from src.tools.web_agent import (
     _TOOL_SYSTEM_PROMPT,
     _env_flag,
     _env_int,
+    _parallel_read_limit,
+    _parallel_host_limit,
+    _parallel_resource_key,
     build_research_state,
     research_completion_gap,
 )
@@ -236,6 +239,10 @@ Rules:
 - Prefer primary/official sources, then independent sources that corroborate each other.
 - Keep entity anchors (work, character, model, product, version) and task focus
   (build, comparison, auto-battle, release notes) in search queries.
+- Make each search query a standalone expression, not a grammar fragment
+  or a stack of generic source suffixes. Resolve references using the user's
+  authorized context; if the subject is unknown, state the missing anchor
+  instead of inventing one.
 - Scope to an official domain only for questions that publisher can answer;
   use community and independent sources for experience or comparisons when needed.
 - Continue until the question is answered or a concrete blocker is named. A plan,
@@ -702,38 +709,6 @@ class PersistentWebToolAgent(WebToolAgent):
                 persistence_error = (
                     f"ResearchRun create failed: {type(exc).__name__}: {exc}"
                 )
-        query_context = normalize_web_query(user_input)
-        research_instruction = (
-            "This is an explicit bounded-research request. Search results are "
-            "candidates only. Use web_read on discovered pages before declaring "
-            "research complete; if reading fails, leave the result candidate-only "
-            "and do not infer facts from snippets."
-            if research_intent
-            else ""
-        )
-        system_prompt = (
-            f"{_TOOL_SYSTEM_PROMPT}\n"
-            f"{research_instruction}\n"
-            f"{platform_map_instruction()}\n"
-            "Use github_pr_review_context when the user asks for an integrated PR review, "
-            "review risk context, unresolved-review mapping, or CI-to-change evidence. "
-            "Prefer it over manually combining github_pr and github_change_impact. "
-            "It is an evidence pack, not an approval, rejection, correctness, or bug verdict.\n"
-            f"Current UTC date: {query_context.as_of_date}.\n"
-            f"Canonical user query: {query_context.canonical_query}.\n"
-            f"Candidate search variants: "
-            f"{json.dumps(query_context.query_variants, ensure_ascii=False)}."
-        )
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"Conversation context:\n{conversation_context[-3000:]}\n\n"
-                    f"User request:\n{user_input}"
-                ),
-            },
-        ]
         try:
             if (
                 not _requires_planned_tools(user_input)
@@ -760,6 +735,38 @@ class PersistentWebToolAgent(WebToolAgent):
                     answer_deadline=answer_deadline, recovery=True,
                 )
 
+            query_context = normalize_web_query(user_input)
+            research_instruction = (
+                "This is an explicit bounded-research request. Search results are "
+                "candidates only. Use web_read on discovered pages before declaring "
+                "research complete; if reading fails, leave the result candidate-only "
+                "and do not infer facts from snippets."
+                if research_intent
+                else ""
+            )
+            system_prompt = (
+                f"{_TOOL_SYSTEM_PROMPT}\n"
+                f"{research_instruction}\n"
+                f"{platform_map_instruction()}\n"
+                "Use github_pr_review_context when the user asks for an integrated PR review, "
+                "review risk context, unresolved-review mapping, or CI-to-change evidence. "
+                "Prefer it over manually combining github_pr and github_change_impact. "
+                "It is an evidence pack, not an approval, rejection, correctness, or bug verdict.\n"
+                f"Current UTC date: {query_context.as_of_date}.\n"
+                f"Canonical user query: {query_context.canonical_query}.\n"
+                f"Candidate search variants: "
+                f"{json.dumps(query_context.query_variants, ensure_ascii=False)}."
+            )
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Conversation context:\n{conversation_context[-3000:]}\n\n"
+                        f"User request:\n{user_input}"
+                    ),
+                },
+            ]
             total_budget = _web_tool_total_budget()
             deadline = time.monotonic() + total_budget
             executor = None
@@ -787,13 +794,10 @@ class PersistentWebToolAgent(WebToolAgent):
                 model_profile=model_profile,
                 task_name="web_tool_planner",
                 max_rounds=tool_rounds,
-                max_parallel_tools=_env_int(
-                    "WEB_TOOL_MAX_PARALLEL_READS",
-                    3,
-                    minimum=1,
-                    maximum=3,
-                ),
+                max_parallel_tools=_parallel_read_limit("WEB_TOOL_MAX_PARALLEL_READS"),
                 parallel_safe=self._parallel_read_safe,
+                parallel_key=_parallel_resource_key,
+                max_parallel_per_key=_parallel_host_limit(),
                 state_provider=lambda evidence, next_round: build_research_state(
                     evidence,
                     next_round=next_round,
@@ -1037,13 +1041,10 @@ class PersistentWebToolAgent(WebToolAgent):
                     task_name="autonomous_research",
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
-                    max_parallel_tools=_env_int(
-                        "WEB_AUTONOMOUS_MAX_PARALLEL_READS",
-                        3,
-                        minimum=1,
-                        maximum=3,
-                    ),
+                    max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
                     parallel_safe=self._autonomous_parallel_safe,
+                    parallel_key=_parallel_resource_key,
+                    max_parallel_per_key=_parallel_host_limit(),
                     state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),
                     should_cancel=execution.should_cancel,
@@ -1175,15 +1176,13 @@ class PersistentWebToolAgent(WebToolAgent):
     ) -> bool:
         """True when a new/continued deep request belongs to the autonomous path.
 
-        A resume of a run created by the frozen RQCE pipeline stays on that
-        pipeline: its plan/notes/memo are in a different shape and must not be
-        replayed by the autonomous loop.
+        Old RQCE runs have incompatible plan/notes/memo and cannot resume.
+        The caller returns the explicit retirement error instead.
         """
 
         if self.run_loop is None or self.research_service is None:
             return False
-        # The autonomous loop persists its own tool trace; a service without
-        # that surface cannot run it and must fall back to the frozen path.
+        # The autonomous loop requires its own durable tool trace.
         if not hasattr(self.research_service, "begin_tool_trace"):
             return False
         if not autonomous_deep_enabled():

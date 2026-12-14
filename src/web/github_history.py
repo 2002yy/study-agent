@@ -21,6 +21,7 @@ from src.web.github_reader import (
     _api,
     _headers,
     _request_json,
+    _target_or_failure,
     _token,
     parse_github_url,
 )
@@ -114,16 +115,7 @@ class GitHubHistoryService:
         self.request_graphql = request_graphql or _request_graphql
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
-    def _target(self, repo_url: str) -> tuple[GitHubTarget | None, dict[str, Any] | None]:
-        target = parse_github_url(repo_url)
-        if target is None:
-            return None, {
-                "ok": False,
-                "status": "invalid",
-                "error": "unsupported_github_url",
-                "url": str(repo_url or ""),
-            }
-        return target, None
+    _target = staticmethod(_target_or_failure)
 
     def _cache_get(self, key: str) -> dict[str, Any] | None:
         ttl = _env_int(

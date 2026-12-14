@@ -125,6 +125,18 @@ def parse_github_url(url: str) -> GitHubTarget | None:
     return GitHubTarget(owner=owner, repo=repo, url=value)
 
 
+def _target_or_failure(repo_url: str) -> tuple[GitHubTarget | None, dict[str, Any] | None]:
+    target = parse_github_url(repo_url)
+    if target is None:
+        return None, {
+            "ok": False,
+            "status": "invalid",
+            "error": "unsupported_github_url",
+            "url": str(repo_url or ""),
+        }
+    return target, None
+
+
 def _token() -> str:
     return (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
 

@@ -18,6 +18,7 @@ from src.web.research.steering_replies import (
     acknowledgement_reply,
     apply_analysis,
     apply_evidence,
+    bump_version,
     attribute_analysis,
     close_replies,
     content_fingerprint,
@@ -456,6 +457,24 @@ def test_research_reply_identity_is_stable_per_run():
     assert research_reply_id(RUN) == f"{RUN}:research"
     assert next_content_version(None) == 1
     assert next_content_version({"content_version": 4}) == 5
+    for value in (None, "", "bad", "4", -1):
+        reply = {"content_version": value}
+        assert next_content_version(reply) == bump_version(reply)
+
+
+def test_initial_reply_scopes_keep_distinct_fields_and_independent_state():
+    acknowledgement = reply_for()
+    initial = research_reply(run_id=RUN, turn_id="turn1", now=NOW)
+    assert acknowledgement == initial | {
+        "reply_id": reply_id_for_steering(RUN, "s1"),
+        "scope": "steering", "steering_id": "s1", "content_version": 1,
+        "text": ACKNOWLEDGEMENT_TEXT, "timing": {"acknowledged_at": NOW},
+    }
+    acknowledgement["content_state"]["round"] = 9
+    acknowledgement["questions"].append("question")
+    acknowledgement["citations"].append({"url": "https://example.test/"})
+    assert initial["content_state"] == {"round": 0, "notes": 0, "revision": ""}
+    assert initial["questions"] == initial["citations"] == []
 
 
 def test_state_ordering_ignores_the_interim_revision_hash():

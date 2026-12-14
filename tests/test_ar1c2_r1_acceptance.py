@@ -1,14 +1,14 @@
-"""AR-1C-2-R1 acceptance: the five scenarios the review asked for.
+"""AR-1C-2-R1 acceptance for retained reply transitions and evidence checks.
 
-Each test names the invariant, not the implementation: what must hold for a
-revision to be called done.
+The retired coordinator's event-consumption and audit-envelope assertions
+are not claims about current execution. Test the retained transition helpers
+directly, and keep revision and evidence-binding checks unchanged.
 """
 
 import hashlib
 
 import pytest
 
-from src.web.research.answer_coordinator import SUPERSEDE, coordinate
 from src.web.research.answer_revision import (
     REPLACE,
     RevisionProposal,
@@ -16,16 +16,15 @@ from src.web.research.answer_revision import (
     apply_decision,
     evaluate,
 )
-from src.web.research.motion_events import (
-    CONDITION_ADDED,
-    CONDITION_CORRECTED,
-    MotionEvent,
-)
 from src.web.research.read_evidence import (
     read_evidence_from_records,
     verify_bindings,
 )
-from src.web.research.steering_replies import STALE_TEXT_SUFFIX
+from src.web.research.steering_replies import (
+    STALE_TEXT_SUFFIX,
+    mark_additions_stale,
+    supersede_affected,
+)
 
 NOW = "2026-10-20T00:00:00+00:00"
 STALE_TEXT = f"版本 A 更适合所有用户。{STALE_TEXT_SUFFIX}"
@@ -82,25 +81,20 @@ def _binding(quote=PAGE[:20], url="https://example.com/a", *, hash_of=None, read
     }
 
 
-# 1 - a correction is audited as supersede, never as a retract proposal
-def test_a_correction_is_recorded_as_supersede_not_as_a_retracted_judgment():
-    replies = [_stale_reply(text="自动编辑改变了比较标准。")]
-    event = MotionEvent(
-        kind=CONDITION_CORRECTED,
-        at=NOW,
-        round=2,
-        notes=3,
-        revision="rev-2",
-        detail={"old_terms": ["自动编辑"]},
+# 1 - a correction supersedes only the affected judgment
+def test_a_correction_supersedes_only_the_replaced_condition():
+    affected = _stale_reply(text="自动编辑改变了比较标准。")
+    unaffected = _stale_reply(
+        reply_id="run1:steer:s2", steering_id="s2", text="价格不变。", focus="价格",
     )
-    result = coordinate(replies, event, now=NOW, run_id="run1", turn_id="turn1")
+    replies = [affected, unaffected]
+    updated = supersede_affected(replies, old_terms=["自动编辑"], now=NOW)
 
-    assert result.decisions == ()  # no invented retract proposal
-    assert result.delegated and result.delegated[0]["action"] == SUPERSEDE
-    assert result.delegated[0]["delegated"] is True
-    assert result.audit["applied"][0]["action"] == SUPERSEDE
-    assert "proposal_action" not in result.audit["applied"][0]
-    assert result.replies[0]["lifecycle"] == "superseded"
+    assert updated[0]["lifecycle"] == "superseded"
+    assert updated[0]["content_version"] == 4
+    assert updated[1] == unaffected
+    assert affected["lifecycle"] == "open"
+    assert supersede_affected(updated, old_terms=["自动编辑"], now=NOW) == updated
 
 
 # 2 - a replacement that is backed by a read owns its new static state
@@ -213,64 +207,31 @@ def test_a_failure_during_coordination_leaves_the_input_untouched():
     assert replies[0]["content_version"] == 3
 
 
-def test_replaying_after_a_lost_trace_converges_to_the_same_state():
-    replies = [_stale_reply(content_state={"round": 1, "notes": 2, "revision": "rev-1"})]
-    event = MotionEvent(
-        kind=CONDITION_ADDED,
-        at=NOW,
-        round=2,
-        notes=3,
-        revision="rev-2",
-        detail={"keep_reply_id": "run1:steer:s2"},
+def test_replaying_an_addition_does_not_advance_content_twice():
+    replies = [_stale_reply(stale=False, text="版本 A 更适合所有用户。")]
+    first = mark_additions_stale(
+        replies, keep_reply_id="run1:steer:s2", added_round=2, now=NOW,
     )
-    first = coordinate(replies, event, now=NOW, run_id="run1", turn_id="turn1")
-    # The write landed but the trace did not: the event is replayed from scratch.
-    replay = coordinate(list(first.replies), event, now=NOW, run_id="run1", turn_id="turn1")
-
-    assert replay.replies == first.replies
-    assert replay.audit["applied"] == []  # already_stale: nothing left to change
-    assert replay.snapshot.content_version == first.snapshot.content_version
-
-
-# 5 - a consumed event never bumps a version twice
-def test_a_consumed_event_is_skipped_and_does_not_pretend_to_be_a_revision():
-    replies = [_stale_reply(content_state={"round": 1, "notes": 2, "revision": "rev-1"})]
-    event = MotionEvent(
-        kind=CONDITION_ADDED,
-        at=NOW,
-        round=2,
-        notes=3,
-        revision="rev-2",
-        detail={"keep_reply_id": "run1:steer:s2"},
-    )
-    first = coordinate(replies, event, now=NOW, run_id="run1", turn_id="turn1")
-    second = coordinate(
-        list(first.replies),
-        event,
-        now=NOW,
-        run_id="run1",
-        turn_id="turn1",
-        consumed_event_ids=[event.identity()],
+    replay = mark_additions_stale(
+        first, keep_reply_id="run1:steer:s2", added_round=2, now=NOW,
     )
 
-    assert second.replies == first.replies
-    assert second.audit["skipped"] == "duplicate_event"
-    assert second.audit["applied"] == []
-    assert second.replies[0]["content_version"] == first.replies[0]["content_version"]
+    assert first[0]["stale"] is True
+    assert first[0]["content_version"] == 4
+    assert replay == first
+    assert replies[0]["stale"] is False
 
 
-# the round semantics are the legacy ones (the fix that made pairing exact)
 def test_the_condition_guard_still_compares_round_only():
-    same_round = _stale_reply(content_state={"round": 2, "notes": 1, "revision": "rev-1"})
-    result = coordinate(
-        [same_round],
-        MotionEvent(kind=CONDITION_ADDED, at=NOW, round=2, notes=9, revision="rev-2"),
-        now=NOW,
-        run_id="run1",
-        turn_id="turn1",
+    same_round = _stale_reply(
+        stale=False, text="当前判断。",
+        content_state={"round": 2, "notes": 1, "revision": "rev-1"},
     )
-    assert result.audit["applied"] == []
-    assert result.replies[0]["stale"] is True
+    result = mark_additions_stale(
+        [same_round], keep_reply_id="", added_round=2, now=NOW,
+    )
+    assert result == [same_round]
+    assert result[0]["stale"] is False
 
 
 def test_read_evidence_ignores_records_that_were_not_read():

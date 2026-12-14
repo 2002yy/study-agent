@@ -31,28 +31,7 @@ from src.web.research.motion_events import (
 )
 from src.web.research.answer_state import snapshot_from_replies
 
-NOW = "2026-10-20T00:00:00+00:00"
-
-
-def _reply(**overrides):
-    base = {
-        "schema": "steering-reply-v1",
-        "reply_id": "run1:research",
-        "scope": "research",
-        "steering_id": "",
-        "turn_id": "turn1",
-        "lifecycle": "open",
-        "stage": "evidence_update",
-        "content_version": 3,
-        "stale": False,
-        "analysis_state": "ready",
-        "text": "GIMP 的批量导出依赖命令行。",
-        "citations": [{"url": "https://gimp.org/", "quote": "batch"}],
-        "content_state": {"round": 2, "notes": 4, "revision": "rev-1"},
-        "updated_at": NOW,
-    }
-    base.update(overrides)
-    return base
+from tests.support.answer_contracts import NOW, reply as _reply
 
 
 def _event(kind, **overrides):

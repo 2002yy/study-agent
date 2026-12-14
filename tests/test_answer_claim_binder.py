@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 from src.application.answer_claim_binder import (
     ANSWER_CLAIM_BINDER_PRODUCER,
     _MAX_TOTAL_SEGMENTS,
+    _segment_answer,
     AnswerClaimBindingRequest,
     AnswerClaimBindingRow,
     bind_answer_claims,
@@ -797,3 +798,37 @@ def test_markdown_structure_and_table_content_survive_segmentation() -> None:
     # The separator row carries no claim; it stays in the published answer
     # because withholding only removes segments, never structural lines.
     assert "|---|---|" not in joined
+
+
+def _sentence(index: int) -> str:
+    return f"结论{index}：这是一条足够长的中文句子，用来占用分段预算。"
+
+
+def test_segment_stats_report_batching_instead_of_zero() -> None:
+    answer = "".join(_sentence(index) for index in range(20))
+    segments, stats = segment_answer_with_stats(answer)
+    assert len(segments) == 20
+    assert stats["raw_nonempty_segment_count"] == 20
+    assert stats["segment_limit"] == 16
+    assert stats["segment_overflow"] is False
+    assert stats["overflow_reason"] == ""
+    assert stats["accepted"] is True
+    assert stats["batch_count"] == 2
+
+
+def test_segment_stats_report_accepted_segments() -> None:
+    answer = "".join(_sentence(index) for index in range(12))
+    segments, stats = segment_answer_with_stats(answer)
+    assert len(segments) == 12
+    assert _segment_answer(answer) == segments
+    assert stats["raw_nonempty_segment_count"] == 12
+    assert stats["segment_overflow"] is False
+    assert stats["accepted"] is True
+
+
+def test_segment_chars_overflow_is_reported() -> None:
+    answer = "甲" * 1300 + "。"
+    segments, stats = segment_answer_with_stats(answer)
+    assert segments == ()
+    assert stats["segment_overflow"] is True
+    assert stats["overflow_reason"] == "segment_chars"

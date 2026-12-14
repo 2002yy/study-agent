@@ -22,12 +22,16 @@ from queue import Empty, Queue
 import re
 import shutil
 import subprocess
-from threading import Thread
+from threading import Lock, Thread
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from src.web.tool_evidence import _public_url
+
+# One paired-browser command at a time across all research runs in this process.
+# Keep ownership through the MCP relay cleanup, even if its caller timed out.
+_BROWSER_SLOT = Lock()
 
 #: An engine choice, not an engine cascade: the gateway owns fallback. Each
 #: entry is (search endpoint, result selector, label). The selectors were
@@ -228,6 +232,29 @@ def _run_mcp(command: list[str], *, input: str, timeout: float) -> str:
 
 
 def _execute(
+    script: str, url: str, timeout: float, *, selector: str = "",
+    origins: tuple[str, ...] = (), wait_for: str = "",
+    urls: tuple[str, ...] = (), deadline: float = 0.0,
+) -> tuple[dict[str, Any] | None, str]:
+    """Admit all browser commands against one process-wide slot and deadline."""
+    now = time.monotonic()
+    deadline = min(deadline, now + timeout) if deadline else now + timeout
+    remaining = deadline - now
+    if remaining < 1 or not _BROWSER_SLOT.acquire(timeout=remaining):
+        return None, "browse:timeout"
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            return None, "browse:timeout"
+        return _execute_admitted(
+            script, url, remaining, selector=selector, origins=origins,
+            wait_for=wait_for, urls=urls, deadline=deadline,
+        )
+    finally:
+        _BROWSER_SLOT.release()
+
+
+def _execute_admitted(
     script: str, url: str, timeout: float, *, selector: str = "",
     origins: tuple[str, ...] = (), wait_for: str = "",
     urls: tuple[str, ...] = (), deadline: float = 0.0,

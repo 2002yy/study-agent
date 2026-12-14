@@ -13,7 +13,7 @@ def test_browser_query_is_data_and_only_public_results_survive(monkeypatch):
     def run(command, **kwargs):
         script = execute_request(kwargs["input"])["code"]
         assert command == ["browse", "mcp"]
-        assert execute_request(kwargs["input"])["timeoutMs"] == 3000
+        assert 0 < execute_request(kwargs["input"])["timeoutMs"] <= 3000
         assert "await page.close()" in script
         assert "evil();" not in script
         assert "evil%28%29%3B" in script

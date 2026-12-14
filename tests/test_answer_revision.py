@@ -146,7 +146,8 @@ def test_a_withdrawn_reply_is_terminal_for_late_writers():
     assert replies[0]["lifecycle"] == LIFECYCLE_RETRACTED
 
 
-def test_replacing_with_an_unbacked_claim_is_refused():
+@pytest.mark.parametrize("source_refs", [(), ("https://example.test/",)])
+def test_replacing_with_an_unbacked_claim_is_refused(source_refs):
     replies, decisions = apply_proposals(
         [_reply()],
         [
@@ -154,6 +155,7 @@ def test_replacing_with_an_unbacked_claim_is_refused():
                 action=REPLACE,
                 reason="重写",
                 replacement="新版本性能提升 35%，官方已经确认。",
+                source_refs=source_refs,
             )
         ],
         now=NOW,

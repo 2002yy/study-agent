@@ -119,23 +119,6 @@ from src.web.research.visual_read_budget import (
     visual_audit_record,
     visual_read_budget,
 )
-from src.web.research.gap_planner import (
-    DEFAULT_QUERIES_PER_GAP,
-    GapQueryBatch,
-    GapSearchIntent,
-    PlannedGapQuery,
-    focus_claim_surface,
-    plan_gap_queries,
-)
-from src.web.research.candidate_pool import (
-    CandidatePoolBatchResult,
-    CandidatePoolCancelled,
-    CandidatePoolItem,
-    CandidatePoolProgress,
-    QuerySearchOutcome,
-    execute_candidate_pool_batch,
-    merge_candidate_pool,
-)
 from src.web.research.failure_contracts import (
     RESEARCH_FAILURE_CATALOG_VERSION,
     RESEARCH_FAILURE_CODES,
@@ -235,19 +218,6 @@ __all__ = [
     "record_visual_audit",
     "visual_audit_record",
     "visual_read_budget",
-    "DEFAULT_QUERIES_PER_GAP",
-    "GapQueryBatch",
-    "GapSearchIntent",
-    "PlannedGapQuery",
-    "focus_claim_surface",
-    "plan_gap_queries",
-    "CandidatePoolBatchResult",
-    "CandidatePoolCancelled",
-    "CandidatePoolItem",
-    "CandidatePoolProgress",
-    "QuerySearchOutcome",
-    "execute_candidate_pool_batch",
-    "merge_candidate_pool",
     "RESEARCH_FAILURE_CATALOG_VERSION",
     "RESEARCH_FAILURE_CODES",
     "RESEARCH_STOP_REASON_CATALOG_VERSION",

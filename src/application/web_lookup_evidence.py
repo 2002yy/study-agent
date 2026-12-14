@@ -1,7 +1,7 @@
 """Pure source-evidence projections and bounded read policy for web research.
 
 Separated from the durable service to keep URL normalization, inherited notes,
-read limits, and synthesis formatting testable without runtime orchestration.
+read limits, and source projections testable without runtime orchestration.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from src.env_config import env_int as _env_int
 from src.domain.runtime_entities import WebLookupRun
-from src.news.digest import format_news_source_block
 
 
 _INHERITED_ITEM_FIELDS = (
@@ -253,42 +252,6 @@ def _read_excerpt(record: dict[str, Any], *, max_chars: int = 3000) -> str:
         ]
         return "\n".join(path for path in paths if path)[:max_chars]
     return ""
-
-
-def _format_research_source_block(
-    query: str,
-    items: list[dict[str, Any]],
-    selected_sources: list[dict[str, Any]],
-) -> str:
-    del items  # Candidate metadata alone must never enter synthesis context.
-    read_items: list[dict[str, Any]] = []
-    read_blocks: list[str] = []
-    for index, record in enumerate(selected_sources, start=1):
-        excerpt = _read_excerpt(record)
-        if not excerpt:
-            continue
-        raw_item = record.get("item")
-        item = raw_item if isinstance(raw_item, dict) else {}
-        read_items.append(item)
-        raw_assessment = record.get("assessment")
-        assessment = raw_assessment if isinstance(raw_assessment, dict) else {}
-        title = str(item.get("title") or assessment.get("title") or f"来源 {index}")
-        url = str(assessment.get("url") or item.get("url") or item.get("link") or "")
-        inherited_note = ""
-        if record.get("evidence_state") == "revalidated":
-            raw_note = record.get("inherited_note")
-            if isinstance(raw_note, dict):
-                facts = str(raw_note.get("facts") or "").strip()[:1000]
-                if facts:
-                    inherited_note = f"\n经重新验证的既有笔记：{facts}"
-        read_blocks.append(
-            f"【已读取 {index}】{title}\n{url}\n{excerpt}{inherited_note}"
-        )
-    if not read_blocks:
-        return ""
-    base = format_news_source_block(query, read_items)
-    combined = "\n\n".join(part for part in (base, *read_blocks) if part.strip())
-    return combined[:24000]
 
 
 def _dedupe(values: list[str]) -> list[str]:

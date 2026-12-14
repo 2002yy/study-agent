@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from types import SimpleNamespace
+
+import pytest
 
 from src.tools.persistent_web_agent import (
     AUTONOMOUS_DEEP_FLAG,
@@ -726,3 +730,96 @@ def test_a_short_shell_is_not_a_source_and_cannot_be_recalled():
     assert adequate["source_id"] == "S01"
     assert adequate["read_id"] == "R01"
     assert gate.snapshot()["reads"] == 2
+
+
+@pytest.mark.parametrize("name,args,duplicate,reason", [
+    ("web_search", {"query": "Godot Jolt"}, {"query": " godot  jolt "}, "search_in_flight"),
+    ("web_read", {"url": "https://example.org/a/"}, {"url": "https://example.org/a"}, "read_in_flight"),
+])
+@pytest.mark.parametrize("failure", ["none", "returned", "raised"])
+def test_in_flight_duplicates_do_not_spend_quota_and_release_on_exit(name, args, duplicate, reason, failure):
+    entered, release = Event(), Event()
+    executed = []
+
+    def execute(_name, arguments):
+        executed.append(arguments)
+        entered.set()
+        assert release.wait(5)
+        if len(executed) == 1 and failure == "raised":
+            raise RuntimeError("provider failed")
+        if len(executed) == 1 and failure == "returned":
+            return {"ok": False, "error": "provider failed", "provider_errors": ["failed"]}
+        if name == "web_search":
+            return {"ok": True, "status": "ok", "results": []}
+        return {"ok": True, "url": arguments["url"], "content": "body " * 300}
+
+    gate = _budget_for(execute)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(gate, name, args)
+        try:
+            assert entered.wait(5)
+            refused = gate(name, duplicate)
+            assert refused["status"] == "duplicate" and refused["reason"] == reason
+            assert refused["ok"] is False
+            assert gate.snapshot()["tool_calls"] == 1
+        finally:
+            release.set()
+        if failure == "raised":
+            with pytest.raises(RuntimeError, match="provider failed"):
+                first.result(timeout=5)
+        else:
+            assert first.result(timeout=5)["ok"] is (failure == "none")
+
+    again = gate(name, duplicate)
+    if failure != "none":
+        assert again["ok"] is True and len(executed) == 2
+    elif name == "web_search":
+        assert again["reason"] == "duplicate_query" and len(executed) == 1
+    else:
+        assert again["cached"] is True and len(executed) == 1
+    assert gate.snapshot()["searches" if name == "web_search" else "reads"] == len(executed)
+
+
+def test_late_shallow_read_does_not_replace_deep_cache():
+    entered, release = Event(), Event()
+
+    def execute(_name, arguments):
+        if arguments["max_chars"] == 2000:
+            entered.set()
+            assert release.wait(5)
+        return {"ok": True, "url": arguments["url"], "content": "body " * 300}
+
+    gate = _budget_for(execute)
+    url = "https://example.org/a"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        shallow = pool.submit(gate, "web_read", {"url": url, "max_chars": 2000})
+        try:
+            assert entered.wait(5)
+            deep = gate("web_read", {"url": url, "max_chars": 8000})
+        finally:
+            release.set()
+        assert shallow.result(timeout=5)["read_id"] != deep["read_id"]
+    cached = gate("web_read", {"url": url, "max_chars": 8000})
+    assert cached["cached"] is True and cached["read_id"] == deep["read_id"]
+    assert gate.snapshot()["reads"] == 2
+
+
+@pytest.mark.parametrize("name,quota", [("web_read", "read_quota"), ("web_search", "search_quota")])
+def test_parallel_admission_never_overspends_kind_quota(name, quota):
+    barrier = Barrier(16, timeout=5)
+    gate = AutonomousToolBudget(
+        lambda _name, _args: {"ok": True, "status": "ok"},
+        AutonomousBudget(30, 3, 3, 30, 50, 600),
+        time.monotonic() + 300,
+    )
+
+    def invoke(index):
+        barrier.wait()
+        return gate(name, {"url": f"https://example.org/{index}", "query": f"query {index}"})
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(invoke, range(16)))
+    assert sum(row["ok"] is True for row in results) == 3
+    assert sum(row.get("reason") == quota for row in results) == 13
+    assert gate.snapshot()["tool_calls"] == 3
+    assert gate.snapshot()["reads" if name == "web_read" else "searches"] == 3

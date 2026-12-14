@@ -12,7 +12,7 @@ import json
 import time
 from typing import Any
 
-from src.domain.runtime_entities import WebLookupRun, new_id, utc_now
+from src.domain.runtime_entities import WebLookupRun, new_id, parse_utc_timestamp as _parse_timestamp, utc_now
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.web.research.failure_contracts import require_research_stop_reason
 from src.web.research.steering import (
@@ -171,18 +171,6 @@ def _terminal_operation_context(
         cancel_requested_at=None,
         max_items=max_items,
     )
-
-
-def _parse_timestamp(value: Any) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _operation_is_stale(context: dict[str, Any], seconds: int) -> bool:

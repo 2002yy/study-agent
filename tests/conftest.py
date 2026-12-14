@@ -134,15 +134,9 @@ def default_chat_dependencies() -> ChatDependencies:
 
 @pytest.fixture(autouse=True)
 def _hermetic_deployment_env(monkeypatch):
-    """A developer/deployment .env must never change test behaviour.
-
-    The incremental steering budget is an acceptance-run deployment policy; if a
-    local .env enables it, Deep rounds extend and unrelated expectations break.
-    Cases that need it set the env explicitly.
-    """
+    """A developer/deployment .env must never change test behaviour."""
 
     for name in (
-        "WEB_RESEARCH_STEERING_BUDGET_POLICY",
         "WEB_DEEP_MODEL_PLANNER",
         # Provider egress belongs to the deployment, not to the suite: the DDG
         # cases monkeypatch urlopen, and a configured proxy takes a different

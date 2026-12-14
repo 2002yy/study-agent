@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
-import re
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -20,12 +19,12 @@ from src.web.github_history import GitHubHistoryService
 from src.web.github_reader import (
     GitHubTarget,
     _api,
+    _query_tokens as _tokens,
     _request_json,
     _text_path,
     parse_github_url,
 )
 
-_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_.-]+|[\u3400-\u9fff]+")
 _EXCLUDED_PARTS = {
     ".git",
     ".next",
@@ -116,16 +115,6 @@ class SnapshotCandidate:
     sha: str
     size: int
     score: int
-
-
-def _tokens(value: str) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            token.casefold()
-            for token in _TOKEN_PATTERN.findall(value or "")
-            if token.strip()
-        )
-    )
 
 
 def _is_excluded(path: str) -> bool:

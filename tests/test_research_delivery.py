@@ -98,3 +98,20 @@ def test_output_limit_note_keeps_the_answer() -> None:
     assert "达到输出上限" in text
     assert record["outcome"] == "partial"
     assert record["reason_class"] == "truncation"
+
+
+def test_source_display_and_audit_keep_independent_limits() -> None:
+    sources = [{"title": "   ", "url": " https://docs.example/0 "}]
+    sources += [{"title": "duplicate", "url": "https://docs.example/0"}]
+    sources += [{"title": f"Page {i}", "url": f"https://docs.example/{i}"} for i in range(1, 10)]
+    text, record = compose_degraded_delivery(
+        "Already cited https://docs.example/0",
+        reason_code="producer_unavailable",
+        sources=sources,
+    )
+    assert text.count("https://docs.example/0") == 1
+    assert "[Page 8](https://docs.example/8)" in text
+    assert "https://docs.example/9" not in text
+    assert record["source_count"] == 8
+    assert record["sources"][0] == {"title": "   ", "url": "https://docs.example/0"}
+    assert record["sources"][-1]["url"] == "https://docs.example/7"

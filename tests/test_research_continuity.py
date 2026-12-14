@@ -137,3 +137,15 @@ def test_prior_web_trace_carries_the_original_question():
 
     assert trace is not None
     assert trace["query"] == "the original question"
+
+
+def test_resume_kwargs_prefers_trace_over_flag_for_variadic_resolvers():
+    def flag_only(*, resume_requested=False):
+        return None
+
+    def variadic(*, resume_requested=False, **kwargs):
+        return None
+
+    trace = {"calls": [{"name": "web_read"}]}
+    assert resume_kwargs(flag_only, trace) == {"resume_requested": True}
+    assert resume_kwargs(variadic, trace) == {"resume_trace": trace}

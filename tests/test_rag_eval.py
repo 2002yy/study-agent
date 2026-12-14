@@ -185,3 +185,15 @@ def test_evaluate_retrieval_profiles_compares_same_quality_corpus():
     assert all(summary.answerable_cases == 26 for summary in summaries.values())
     assert all("stale_revision" in summary.scenario_summaries for summary in summaries.values())
     assert summaries["hybrid"].to_dict()["mean_ndcg_at_k"] == summaries["hybrid"].mean_ndcg_at_k
+
+
+def test_rag_evaluators_preserve_first_source_and_metric_rounding():
+    from src.rag import answer_eval, eval as retrieval_eval
+
+    for evaluator in (retrieval_eval, answer_eval):
+        assert evaluator._unique_sources(("docs\\a.md", "docs/a.md", "docs/b.md")) == (
+            "docs\\a.md", "docs/b.md",
+        )
+        assert evaluator._mean(iter([1.0, 0.0, 0.0])) == 0.333333
+        assert evaluator._mean_bool(iter([True, False, False])) == 0.333333
+        assert evaluator._mean(iter(())) == evaluator._mean_bool(iter(())) == 0.0

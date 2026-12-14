@@ -247,3 +247,14 @@ def test_github_search_falls_back_to_snapshot_when_primary_search_fails():
     assert result["mode"] == "snapshot_fallback"
     assert result["results"][0]["path"] == "src/router.py"
     assert "github_http_403" in result["warning"]
+
+
+def test_github_snapshot_and_reader_use_same_query_tokens():
+    from src.application.github_snapshot_service import _tokens as followup_tokens
+    from src.web.github_reader import _query_tokens
+
+    for tokenize in (_query_tokens, github_snapshot._tokens, followup_tokens):
+        assert tokenize("API api src/main.py C++ 中文 中文 v1.2") == (
+            "api", "src", "main.py", "c", "中文", "v1.2",
+        )
+        assert tokenize("  ") == ()

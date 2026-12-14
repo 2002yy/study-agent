@@ -11,9 +11,11 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import time
 from typing import NoReturn
 from urllib.parse import urljoin, urlsplit
 
+from src.web.http_admission import HTTP_ADMISSION
 from src.web.tool_evidence import _public_url
 
 MAX_BYTES = 512 * 1024              # small probe / feed cap (512 KiB)
@@ -183,6 +185,17 @@ def resolve_public_ips(host: str, *, deadline: float | None = None) -> list[str]
 
 def http_get_raw(url: str, host: str, ip: str, *, timeout: float,
                  max_bytes: int = MAX_BYTES) -> tuple[int, dict[str, str], bytes, bool]:
+    """Hold a transport slot until the pinned connection has been closed."""
+    with HTTP_ADMISSION.acquire(host, time.monotonic() + timeout) as remaining:
+        if remaining <= 0:
+            _raise_safe("deadline_exhausted")
+        return _http_get_raw_admitted(
+            url, host, ip, timeout=remaining, max_bytes=max_bytes,
+        )
+
+
+def _http_get_raw_admitted(url: str, host: str, ip: str, *, timeout: float,
+                 max_bytes: int = MAX_BYTES) -> tuple[int, dict[str, str], bytes, bool]:
     """GET ``url`` connecting to the validated ``ip`` (no re-resolution); return
     (status, lowercased headers, raw bytes, truncated). The real host is kept for
     the Host header and TLS SNI/certificate checks."""
@@ -195,7 +208,12 @@ def http_get_raw(url: str, host: str, ip: str, *, timeout: float,
         context = ssl.create_default_context()
         sock = socket.create_connection((ip, port), timeout=timeout)
         conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout)
-        conn.sock = context.wrap_socket(sock, server_hostname=host)
+        try:
+            conn.sock = context.wrap_socket(sock, server_hostname=host)
+        except BaseException:
+            sock.close()
+            conn.close()
+            raise
     else:
         conn = http.client.HTTPConnection(ip, port, timeout=timeout)
     try:
@@ -238,6 +256,10 @@ def safe_fetch(url: str, *, timeout: float, max_hops: int = MAX_HOPS,
         if not _public_url(current):
             raise ValueError("unsafe_target")
         ips = resolve_public_ips(parts.hostname, deadline=deadline)
+        if deadline is not None:
+            hop_timeout = min(timeout, deadline - time.monotonic())
+            if hop_timeout <= 0:
+                raise ValueError("deadline_exhausted")
         status, headers, body = http_get_pinned(
             current, parts.hostname, ips[0], timeout=hop_timeout, max_bytes=max_bytes
         )
@@ -326,6 +348,10 @@ def safe_fetch_result(url: str, *, timeout: float, max_hops: int = MAX_HOPS,
             raise
         except Exception as exc:  # noqa: BLE001
             _raise_safe(str(exc) or "dns_failed")
+        if deadline is not None:
+            hop_timeout = min(timeout, deadline - time.monotonic())
+            if hop_timeout <= 0:
+                _raise_safe("deadline_exhausted")
         try:
             status, headers, raw, truncated = http_get_raw(
                 current, host, ips[0], timeout=hop_timeout, max_bytes=max_bytes

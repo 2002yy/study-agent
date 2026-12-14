@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from src.web.read_budget import read_budget_seconds
+import pytest
+
+from src.web.read_budget import looks_like_media_url, read_budget_seconds
 
 
 def test_a_page_keeps_the_short_budget():
@@ -45,3 +47,16 @@ def test_audio_gets_media_room_capped_by_the_remaining_window():
 def test_an_exhausted_window_gets_no_budget():
     assert read_budget_seconds("https://example.com/a.mp3", remaining=0) == 0
     assert read_budget_seconds("https://example.com/a.mp3", remaining=-3) == 0
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://cdn.example.org/a.MP3?token=1", True),
+    ("https://cdn.example.org/a.opus#part", True),
+    ("https://cdn.example.org/a.mp3.html", False),
+    ("https://[invalid/a.mp3", False),
+])
+def test_media_detection_matches_audio_adapter(url, expected):
+    from src.web.audio_read import looks_like_audio_url
+
+    assert looks_like_media_url(url) is expected
+    assert looks_like_audio_url(url) is expected

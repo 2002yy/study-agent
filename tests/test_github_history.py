@@ -242,3 +242,19 @@ def test_blame_clips_graphql_ranges_to_requested_lines(monkeypatch):
     assert result["ranges"][0]["end_line"] == 8
     assert result["ranges"][0]["commit_sha"] == COMMIT_B
     assert result["ranges"][0]["evidence"]["commit_sha"] == COMMIT_A
+
+
+def test_history_and_work_items_share_target_failure_contract():
+    from src.web.github_work_items import GitHubWorkItemPrimitives
+
+    for parse in (GitHubHistoryService._target, GitHubWorkItemPrimitives._target):
+        target, failure = parse(REPO + "/tree/main")
+        assert failure is None and target is not None
+        assert target.repository == "openai/example" and target.ref == "main"
+        for value in ("https://example.org/repo", " https://example.org/repo ", ""):
+            target, failure = parse(value)
+            assert target is None
+            assert failure == {
+                "ok": False, "status": "invalid",
+                "error": "unsupported_github_url", "url": value,
+            }

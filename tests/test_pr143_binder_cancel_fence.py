@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import replace
 from typing import Any, AsyncIterator, Mapping, Sequence
 
@@ -20,6 +19,9 @@ from src.mode_manager import RuntimeModes
 from src.router import route_request
 
 
+from tests.support.answer_contracts import FakeRagResult as _FakeRagResult, binder_payload, binder_row
+
+
 CANDIDATE = "该版本已正式发布。"
 EVIDENCE_ID = "evidence_cancel_fence"
 CLAIM_ID = "claim_cancel_fence"
@@ -30,50 +32,9 @@ def _legacy_strict_publication_contract(monkeypatch):
     monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "strict")
 
 
-class _FakeRagResult:
-    context = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"status": "skipped", "context": "", "result_count": 0}
-
-
 class _ConnectedRequest:
     async def is_disconnected(self) -> bool:
         return False
-
-
-def _row() -> dict[str, Any]:
-    return {
-        "evidence_id": EVIDENCE_ID,
-        "claim_id": CLAIM_ID,
-        "title": "Official release",
-        "url": "https://official.example/release",
-        "source_role": "official_statement",
-        "source_cluster_id": "cluster_cancel_fence",
-        "relation": "supports",
-        "strength": "strong",
-        "locator": "paragraph 1",
-        "anchored_spans": ("official confirmation",),
-        "caveats": (),
-    }
-
-
-def _binder_payload() -> str:
-    return json.dumps(
-        {
-            "refused": False,
-            "segments": [
-                {
-                    "segment_ref": "s1",
-                    "kind": "factual",
-                    "research_claim_id": CLAIM_ID,
-                    "status": "asserted",
-                    "evidence_support": [EVIDENCE_ID],
-                }
-            ],
-        },
-        ensure_ascii=False,
-    )
 
 
 def test_before_model_call_control_flow_is_not_swallowed_or_retried() -> None:
@@ -91,7 +52,7 @@ def test_before_model_call_control_flow_is_not_swallowed_or_retried() -> None:
     def model_fn(_messages: Sequence[Mapping[str, Any]]) -> str:
         nonlocal model_calls
         model_calls += 1
-        return _binder_payload()
+        return binder_payload(EVIDENCE_ID, CLAIM_ID)
 
     with pytest.raises(StopBinder):
         bind_answer_claims(
@@ -128,7 +89,7 @@ def test_sse_cancel_after_worker_precheck_blocks_binder_provider_call(
         nonlocal binder_calls
         if kwargs.get("task_name") == "answer_claim_binding":
             binder_calls += 1
-            return _binder_payload()
+            return binder_payload(EVIDENCE_ID, CLAIM_ID)
         return CANDIDATE
 
     service = runtime_test_context.override_chat(
@@ -152,7 +113,7 @@ def test_sse_cancel_after_worker_precheck_blocks_binder_provider_call(
         prepared = original_start_turn(command)
         return replace(
             prepared,
-            answer_validation={"evidence_rows": [_row()], "allowed_attempts": 1},
+            answer_validation={"evidence_rows": [binder_row(EVIDENCE_ID, CLAIM_ID, "cluster_cancel_fence")], "allowed_attempts": 1},
         )
 
     service.start_turn = gated_start_turn
