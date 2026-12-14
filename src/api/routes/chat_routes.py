@@ -143,8 +143,7 @@ async def chat_stream_endpoint(
     command_request = chat_request
     if effective_turn_id is None:
         # Brand-new turn: pre-generate the identity so its research opening can be
-        # streamed during preparation.  The request object itself is left
-        # untouched so disconnect/cancel semantics for a new turn are unchanged.
+        # streamed during preparation. Use the same identity for cancellation.
         effective_turn_id = f"turn_{uuid.uuid4().hex}"
         command_request = chat_request.model_copy(update={"turn_id": effective_turn_id})
     try:
@@ -163,57 +162,62 @@ async def chat_stream_endpoint(
         # run can never be surfaced as the current question's opening, and two
         # concurrent requests cannot cross-attribute.
 
-        while not prepare_task.done():
-            if chat_request.turn_id and await http_request.is_disconnected():
-                await asyncio.to_thread(
-                    research_service.cancel_owned_by_turn,
-                    chat_request.turn_id,
-                    wait_seconds=0.0,
+        try:
+            while not prepare_task.done():
+                if chat_request.turn_id and await http_request.is_disconnected():
+                    raise _ClientDisconnected
+                run = await asyncio.to_thread(
+                    research_service.latest_owned_by_turn,
+                    effective_turn_id,
                 )
-                _settle_disconnected_preparation(prepare_task, service)
+                if run is not None and observed_research_version != (run.id, run.version):
+                    observed_research_version = (run.id, run.version)
+                    yield sse_event("research", _research_progress(run))
+                    computation = _latest_computation(run)
+                    if computation and computation["tool_run_id"] != observed_computation:
+                        observed_computation = str(computation["tool_run_id"])
+                        yield sse_event("computation", computation)
+                await asyncio.wait({prepare_task}, timeout=0.05)
+
+            try:
+                prepared = prepare_task.result()
+            except TurnCancelled as exc:
+                yield sse_event(
+                    "cancelled",
+                    {
+                        "turn_id": exc.turn_id,
+                        "operation_id": exc.operation_id,
+                        "stage": exc.stage,
+                    },
+                )
                 return
+            except Exception as exc:
+                yield sse_event(
+                    "error",
+                    {"message": str(exc), "error_type": type(exc).__name__},
+                )
+                return
+
             run = await asyncio.to_thread(
                 research_service.latest_owned_by_turn,
-                effective_turn_id,
+                prepared.turn.id,
             )
             if run is not None and observed_research_version != (run.id, run.version):
-                observed_research_version = (run.id, run.version)
                 yield sse_event("research", _research_progress(run))
                 computation = _latest_computation(run)
                 if computation and computation["tool_run_id"] != observed_computation:
                     observed_computation = str(computation["tool_run_id"])
                     yield sse_event("computation", computation)
-            await asyncio.wait({prepare_task}, timeout=0.05)
-
-        try:
-            prepared = prepare_task.result()
-        except TurnCancelled as exc:
-            yield sse_event(
-                "cancelled",
-                {
-                    "turn_id": exc.turn_id,
-                    "operation_id": exc.operation_id,
-                    "stage": exc.stage,
-                },
+        except (_ClientDisconnected, asyncio.CancelledError, GeneratorExit) as disconnect:
+            # ASGI can close the stream between polls. The worker thread still
+            # owns the turn, so settle it when preparation finishes.
+            _settle_disconnected_preparation(prepare_task, service)
+            await asyncio.to_thread(
+                research_service.cancel_owned_by_turn, effective_turn_id, wait_seconds=0.0,
             )
-            return
-        except Exception as exc:
-            yield sse_event(
-                "error",
-                {"message": str(exc), "error_type": type(exc).__name__},
-            )
-            return
-
-        run = await asyncio.to_thread(
-            research_service.latest_owned_by_turn,
-            prepared.turn.id,
-        )
-        if run is not None and observed_research_version != (run.id, run.version):
-            yield sse_event("research", _research_progress(run))
-            computation = _latest_computation(run)
-            if computation and computation["tool_run_id"] != observed_computation:
-                observed_computation = str(computation["tool_run_id"])
-                yield sse_event("computation", computation)
+            if isinstance(disconnect, _ClientDisconnected):
+                return
+            raise
 
         reply_parts: list[str] = []
         stream = service.stream_async(prepared)
