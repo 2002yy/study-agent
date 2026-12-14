@@ -768,3 +768,14 @@ describe("unpublished interactive drafts", () => {
     expect(screen.queryByRole("region", {name:"Unpublished", exact:true})).not.toBeInTheDocument();
   });
 });
+
+it("labels the budget as reservations and never substitutes a balance for missing data",()=>{
+  const props={onUploadClick:vi.fn(),onOpenDrawer:vi.fn(),onEndSession:vi.fn(),isSending:false,canClose:false,closureLabel:null};
+  const view=render(<WorkspaceActions {...props} budget={{scope:"experiment",cap_micros:10000000,reserved_micros:6032161,remaining_micros:3967839,calls:28}} serviceOnline/>);
+  fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
+  expect(screen.getByLabelText("用量与预算")).toHaveTextContent("剩余 ¥3.97");
+  expect(screen.getByLabelText("用量与预算")).toHaveTextContent("28 次调用预留");
+  view.rerender(<WorkspaceActions {...props}/>);
+  expect(screen.getByLabelText("用量与预算")).toHaveTextContent("预算数据暂不可用");
+  expect(view.container.textContent).not.toContain("¥");
+});

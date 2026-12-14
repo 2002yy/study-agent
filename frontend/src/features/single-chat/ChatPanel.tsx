@@ -17,6 +17,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -28,7 +29,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { AnswerProgress } from "../answer-ui/AnswerProgress";
 import { InteractiveComputation } from "../answer-ui/InteractiveComputation";
-import { answerCopyText, safeLinkUrl } from "../answer-ui/answerUiProtocol";
+import { answerCopyText, safeLinkUrl, splitAnswerContent } from "../answer-ui/answerUiProtocol";
 import {
   clearPendingRestoreTarget,
   setPendingRestoreTarget,
@@ -313,6 +314,20 @@ export function ChatPanel(props: ChatPanelProps) {
             !message.turnId
           ),
       );
+  const firstQuestion = displayMessages.find(item => item.role === "user" && !item.transient)?.content;
+  const firstAnswer = displayMessages.find(item => item.role === "assistant" && !item.transient)?.content;
+  const savedTitle = sessionNavigation?.title?.trim() || sessionNavigation?.name?.trim();
+  const shortTopic = useMemo(() => {
+    if (!firstAnswer || sessionNavigation?.title_source === "manual" || sessionNavigation?.manual_title
+      || (savedTitle || firstQuestion || "").length < 25 || !firstAnswer.includes("study-ui")) return "";
+    const card = splitAnswerContent(firstAnswer).find(part => part.kind === "card" && part.card.type === "chart");
+    return card?.kind === "card" ? card.card.title : "";
+  }, [firstAnswer, firstQuestion, savedTitle, sessionNavigation?.title_source, sessionNavigation?.manual_title]);
+  const topic = (shortTopic || savedTitle || firstQuestion?.trim() || "").replace(/^帮我搜索[：:]\s*/, "").replace(/\s+/g, " ").slice(0, 70);
+  const profile = lastChat?.route?.model_profile;
+  const modeLabel = researchProgress?.run_id || lastChat?.rag?.web_tools?.run_id
+    ? "联网研究" : composerMode === "search" ? "已开启搜索" : "";
+  const contextLabel = [profile === "flash" ? "Flash" : profile === "pro" ? "Pro" : "", modeLabel].filter(Boolean).join(" · ");
   const hasTranscript = canExportChatTranscript(displayMessages, streamRecovery);
   const exportConversation = () => {
     const transcript = buildChatTranscript(displayMessages, streamRecovery);
@@ -528,7 +543,9 @@ export function ChatPanel(props: ChatPanelProps) {
       </span>
       <header className="topbar">
           <div className="topbar-copy">
-            <h1>{reading?.target ? "伴读对话" : displayMessages.length ? "对话" : "新对话"}</h1>
+            <h1 title={topic || undefined}>{reading?.target ? "伴读对话" : !displayMessages.length ? "新对话"
+              : topic ? <><span className="visually-hidden">对话 · </span>{topic}</> : "对话"}</h1>
+            {contextLabel && <small className="chat-context-label">{contextLabel}</small>}
           </div>
           <div className="topbar-actions">
             <MoreActions label="更多对话操作">
@@ -698,9 +715,9 @@ export function ChatPanel(props: ChatPanelProps) {
         </section>
         {source && <SourcePreview key={source.url} {...source} close={() => setSource(null)} />}
         {!isAtBottom ? (
-          <button className="back-to-latest" onClick={scrollToLatest} type="button">
+          <button className="back-to-latest" onClick={scrollToLatest} title="回到最新" type="button">
             <ArrowDown size={14} />
-            {isSending ? "正在生成 · 回到最新" : "回到最新"}
+            <span className="visually-hidden">{isSending ? "正在生成 · 回到最新" : "回到最新"}</span>
           </button>
         ) : null}
       </div>

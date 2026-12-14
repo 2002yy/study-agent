@@ -1,7 +1,7 @@
 import { AnswerTable } from "./AnswerTable";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { isValidElement, useMemo } from "react";
+import { isValidElement, useMemo, type ReactNode } from "react";
 import { AnswerIllustration } from "./AnswerIllustration";
 import { AnswerCardView } from "../features/answer-ui/AnswerCardView";
 import { ConsentImage } from "./ConsentImage";
@@ -10,6 +10,14 @@ import { safeLinkUrl, splitAnswerContent } from "../features/answer-ui/answerUiP
 // Stable component identities keep consent, image dialogs and sorting across parent renders.
 function InlineImage({ src, alt }: { src?: string; alt?: string }) {
   return <ConsentImage key={src} src={src} alt={alt} zoomable />;
+}
+
+// Preserve the model's words and formatting. Only explicit, short notes get a tint.
+function AnswerParagraph({ children }: { children?: ReactNode }) {
+  if (typeof children !== "string" || children.length > 400) return <p>{children}</p>;
+  const match = children.match(/(?:^|(?<=[。！？]))(图中[^。！？\n]{1,100}仅作对照。?|(?:计算假设|假设|口径说明|说明)[：:][^\n]{1,160})$/);
+  if (!match) return <p>{children}</p>;
+  return <>{match.index ? <p>{children.slice(0,match.index)}</p> : null}<p className="answer-assumption">{match[1]}</p></>;
 }
 
 export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId, onSource }: {
@@ -61,6 +69,7 @@ export function MarkdownMessage({ content, interactive = false, streaming = fals
             children.props.className === "language-svg" && typeof children.props.children === "string"
               ? <AnswerIllustration source={children.props.children} />
               : <pre>{children}</pre>,
+          p: interactive && !streaming ? AnswerParagraph : "p",
           table: interactive && !streaming ? AnswerTable : "table",
           img: interactive && !streaming && !stopped ? InlineImage : ConsentImage
         }}

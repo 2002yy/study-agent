@@ -179,3 +179,12 @@ describe("comparisons, tables and source media", () => {
     expect(screen.getByRole("status")).toHaveTextContent("无法加载");
   });
 });
+
+it("separates an explicit assumption from the conclusion, preserving the original text",()=>{
+  const content="月费相差 10.8 元。图中原方案仅作对照。";
+  const view=render(<MarkdownMessage interactive content={content}/>);
+  expect(view.container.querySelector(".answer-assumption")).toHaveTextContent("图中原方案仅作对照。");
+  expect(view.container.textContent).toBe(content);
+  view.rerender(<MarkdownMessage content={content}/>);
+  expect(view.container.querySelector(".answer-assumption")).toBeNull();
+});

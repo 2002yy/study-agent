@@ -33,6 +33,7 @@ export function AnswerChart({ card, onDraft }: Props) {
   const { comparison, points } = card;
   const current = points[index];
   const rows = chartRows(card);
+  const delta = current.baseline === undefined ? null : chartDelta(current.value, current.baseline);
   const unit = card.unit ?? "";
   const values = points.flatMap(p => p.baseline === undefined ? [p.value] : [p.value, p.baseline]);
   const scaled = mode === "line" && Math.min(...values) !== Math.max(...values);
@@ -131,8 +132,13 @@ export function AnswerChart({ card, onDraft }: Props) {
       </div>
     </div>}
     {mode === "line" && <div className="answer-inspect">
-      <output>{comparison ? rows[index] : `${current.label} · ${current.value}${unit}`}</output>
-      <input aria-label="选择数据点" type="range" min={0} max={points.length-1} value={index}
+      <output>{comparison && delta !== null ? <>
+        <b>{current.label}</b>
+        <span>{comparison.current} <b>{current.value}{unit}</b></span>
+        <span>{comparison.baseline} <b>{current.baseline}{unit}</b></span>
+        <strong>差额 {delta}{unit}</strong>
+      </> : `${current.label} · ${current.value}${unit}`}</output>
+      <input aria-label="选择数据点" style={{backgroundSize: (index * 100 / (points.length - 1)) + "% 4px"}} type="range" min={0} max={points.length-1} value={index}
         aria-valuetext={rows[index]} onChange={e => { preview(null); select(Number(e.target.value)); }}/>
       {onDraft && <button type="button" onClick={() => { if (expanded) { asking.current = true; dialog.current?.close(); } onDraft(prompt); }}><MessageCirclePlus aria-hidden="true" size={16}/>追问这个点</button>}
     </div>}

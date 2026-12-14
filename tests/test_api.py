@@ -1219,3 +1219,33 @@ def test_legacy_tool_invocation_routes_are_retired():
 
     assert preview.status_code == 410
     assert call.status_code == 410
+
+def test_runtime_budget_reports_only_aggregate_reservations(monkeypatch):
+    from src.api.routes import settings_routes as routes
+
+    monkeypatch.setattr(routes.spend, "experiment_id", lambda: "private-name")
+    monkeypatch.setattr(routes.spend, "experiment_spend", lambda: {
+        "cap_micros": 10000000, "reserved_micros": 6032161, "remaining_micros": 3967839,
+        "calls": 28, "private": "must not leave the server",
+    })
+    result = TestClient(app).get("/runtime/settings")
+    assert result.status_code == 200
+    assert result.json()["runtime_profile"]["budget"] == {
+        "scope": "experiment", "cap_micros": 10000000, "reserved_micros": 6032161,
+        "remaining_micros": 3967839, "calls": 28,
+    }
+
+    def busy():
+        raise RuntimeError("private ledger path")
+
+    monkeypatch.setattr(routes.spend, "experiment_spend", busy)
+    assert routes._budget_snapshot() == {"scope": "unavailable"}
+    monkeypatch.setattr(routes.spend, "experiment_id", lambda: "")
+    monkeypatch.setattr(routes.spend, "spend_cap_cny", lambda: None)
+    assert routes._budget_snapshot() == {"scope": "unconfigured"}
+    monkeypatch.setattr(routes.spend, "spend_cap_cny", lambda: 3)
+    monkeypatch.setattr(routes.spend, "spent_cny", lambda: 0.4)
+    assert routes._budget_snapshot() == {
+        "scope": "process", "cap_micros": 3000000, "reserved_micros": 400000,
+        "remaining_micros": 2600000,
+    }
