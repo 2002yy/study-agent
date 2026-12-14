@@ -502,8 +502,44 @@ describe("ChatPanel learning product boundary", () => {
     expect(container.querySelector('.chat-role-settings')).toBeNull();
     // The composer only offers the two continuous-conversation semantics.
     expect(Array.from(container.querySelectorAll('.composer-research-mode option')).map(option=>option.textContent))
-      .toEqual(["调整当前研究","完成后再做"]);
+      .toEqual(["调整当前研究","暂存到下一轮"]);
     expect(select).not.toHaveBeenCalled();
+  });
+  it("opens an attributed source only after consent and resets on another URL",()=>{
+    const {container}=renderPanel({messages:[{role:"assistant", content:"[甲](https://example.org/a) [乙](https://example.org/b)"}]});
+    fireEvent.click(screen.getByText("甲"));
+    expect(container.querySelector("iframe")).toBeNull();
+    fireEvent.click(screen.getByText("在此加载网页"));
+    expect(screen.getByTitle("来源网页")).toHaveAttribute("sandbox","");
+    expect(screen.getByTitle("来源网页")).toHaveAttribute("src","https://example.org/a");
+    fireEvent.click(screen.getByText("乙"));
+    expect(container.querySelector("iframe")).toBeNull();
+    fireEvent.click(screen.getByLabelText("关闭来源预览"));
+    expect(screen.queryByLabelText("来源预览")).toBeNull();
+  });
+  it("renders a static SVG as an image and leaves active markup as code",()=>{
+    const diagram=(body:string) => '```svg\n<svg viewBox="0 0 40 40"><title>对照图</title>'+body+'</svg>\n```';
+    const {container}=renderPanel({messages:[{role:"assistant",content:[diagram('<circle r="2"/>'),diagram('<script>bad()</script>'),diagram('<image href="https://example.org/a"/>')].join("\n\n")}]});
+    expect(screen.getAllByAltText("对照图")).toHaveLength(1);
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelectorAll("pre")).toHaveLength(3);
+  });
+  it("remembers the answer size across mounts and restores responsive defaults",()=>{
+    const first=renderPanel({});
+    fireEvent.change(screen.getByLabelText("回答字号"),{target:{value:"22"}});
+    expect(first.container.querySelector(".conversation-shell")).toHaveStyle("--answer-size: 22px");
+    cleanup();
+    const next=renderPanel({});
+    expect(screen.getByLabelText("回答字号")).toHaveValue("22");
+    fireEvent.change(screen.getByLabelText("回答字号"),{target:{value:""}});
+    expect(next.container.querySelector(".conversation-shell")?.getAttribute("style") ?? "").not.toContain("--answer-size");
+  });
+  it("shows the manual send requirement before queueing an autonomous follow-up",()=>{
+    const {container}=renderPanel({isSending:true,canSteer:false,canQueue:true});
+    expect(container.querySelector('option[value="steer"]')).toBeDisabled();
+    const hint=container.querySelector("#research-composer-hint");
+    expect(hint).toHaveTextContent("不改变当前研究，结束后需手动发送");
+    expect(hint).not.toHaveClass("visually-hidden");
   });
   it("hides role settings when switching to search mode",()=>{
     const select=vi.fn();const {container}=renderPanel({selectedRole:"march7",onSelectRole:select});

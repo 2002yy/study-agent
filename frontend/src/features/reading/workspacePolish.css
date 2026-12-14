@@ -38,6 +38,22 @@
 .reading-layout .topbar h1 { font: 600 17px var(--font-interface); letter-spacing: 0; }
 .reading-layout .topbar-copy { flex: 1; min-width: 0; }
 .reading-layout .topbar-actions { display: flex; flex-shrink: 0; width: auto; gap: 8px; }
+.reading-layout .answer-font-size { align-self: center; min-height: 38px; padding: 0 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: inherit; font: 14px var(--font-interface); cursor: pointer; }
+.reading-layout .message.assistant .markdown-message { font-size: var(--answer-size, var(--default-answer-size, 17px)); }
+.reading-layout.has-document { --default-answer-size: 16px; }
+.reading-layout .chat-panel > .memory-note.warn {
+  width: min(calc(100% - 48px), var(--content-width));
+  align-self: center;
+  max-height: min(22vh, 160px);
+  overflow: auto;
+  align-items: flex-start;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+.reading-layout .chat-panel > .memory-note.warn > div { min-width: 0; max-width: 100%; }
+.reading-layout .research-warning-line { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-layout .research-warning-line + .research-warning-line { margin-top: 6px; }
+.reading-layout .composer-main > .research-composer-hint { grid-column: 1 / -1; grid-row: 4; }
 .reading-layout .topbar-actions .icon-button { width: 44px; height: 44px; border-color: transparent; background: var(--surface); border-radius: 9px; }
 .reading-layout .sources-dock-button[aria-expanded="true"] { background: var(--surface-strong); }
 .reading-layout .conversation { gap: 32px; scroll-behavior: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
@@ -113,6 +129,9 @@
   .reading-mobile-tabs { background: #fff; }
 }
 @media (max-width: 600px) {
+  .reading-layout { --default-answer-size: 16px; }
+  .reading-layout .topbar-actions { gap: 2px; }
+  .reading-layout .chat-panel > .memory-note.warn { width: calc(100% - 24px); }
   .reading-layout .message.assistant { grid-template-columns: 72px minmax(0, 1fr); gap: 12px; }
   .reading-layout .message.assistant > .avatar { width: 72px; height: 72px; border-radius: 16px; }
   .reading-layout:not(.has-document) .conversation { padding: 24px 16px; }
@@ -178,4 +197,25 @@
 .reading-layout .composer-attachment-error { flex: 1 1 100%; color: #8a1d1d; font-size: 12px; }
 @media (max-width: 600px) {
   .reading-layout .composer-attach-button { width: 44px; height: 44px; min-height: 44px; }
+}
+
+.reading-layout .conversation-shell { container-type: inline-size; }
+.conversation-shell.with-source { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 42%); grid-template-rows: minmax(0, 1fr); }
+.with-source > .conversation { min-width: 0; }
+.source-preview { display: flex; flex-direction: column; min-height: 0; gap: 12px; padding: 16px; background: var(--surface, white); border-left: 1px solid var(--border); overflow: auto; overflow-wrap: anywhere; font-size: 14px; }
+.source-preview header { display: flex; align-items: center; gap: 10px; }
+.source-preview header strong { flex: 1; }
+.source-preview header a { white-space: nowrap; }
+.source-preview button { display: inline-flex; align-items: center; justify-content: center; padding: 9px; border-radius: 8px; background: #f1f4f8; color: #234363; border: 1px solid #d7e0ea; cursor: pointer; }
+.source-preview iframe { width: 100%; flex: 1; min-height: 240px; border: 0; background: white; }
+.source-preview blockquote { margin: 8px 0; max-height: 160px; overflow: auto; }
+.source-preview-intro { color: var(--muted); line-height: 1.6; }
+.answer-illustration { margin: 1em 0; }
+.answer-illustration img, .markdown-message img { max-width: 100%; height: auto; }
+.answer-illustration img { display: block; width: 100%; max-height: 55vh; object-fit: contain; }
+.answer-illustration summary, .research-findings summary, .memory-note summary { font-size: 13px; cursor: pointer; }
+.reading-layout .chat-panel > aside.memory-note { max-height: 20vh; overflow: auto; min-width: 0; overflow-wrap: anywhere; }
+@container (max-width: 760px) {
+  .with-source > .source-preview { position: absolute; inset: 0; z-index: 8; border: none; }
+  .with-source > .conversation { grid-column: 1 / -1; }
 }

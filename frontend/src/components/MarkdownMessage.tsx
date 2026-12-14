@@ -1,11 +1,13 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useMemo } from "react";
+import { isValidElement, useMemo } from "react";
+import { AnswerIllustration } from "./AnswerIllustration";
 import { AnswerCardView } from "../features/answer-ui/AnswerCardView";
 import { ConsentImage } from "./ConsentImage";
-import { splitAnswerContent } from "../features/answer-ui/answerUiProtocol";
+import { safeLinkUrl, splitAnswerContent } from "../features/answer-ui/answerUiProtocol";
 
-export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId }: {
+export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId, onSource }: {
+  onSource?: (url: string) => void;
   content: string; interactive?: boolean; streaming?: boolean; stopped?: boolean; generation?: unknown; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void;
   onRestoreBase?: (target: { id: string; revision: number; title: string }) => void;
   sessionId?: string;
@@ -39,7 +41,20 @@ export function MarkdownMessage({ content, interactive = false, streaming = fals
         key={part.key}
         remarkPlugins={[remarkGfm]}
         components={{
-          a: ({ ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
+          a: ({ node: _node, ...props }) => {
+            const url = safeLinkUrl(props.href);
+            return <a {...props} target="_blank" rel="noreferrer noopener"
+              onClick={interactive && url && onSource ? event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                onSource(url);
+              } : undefined} />;
+          },
+          pre: ({ children }) => interactive && !streaming && !stopped &&
+            isValidElement<{className?: string; children?: string}>(children) &&
+            children.props.className === "language-svg" && typeof children.props.children === "string"
+              ? <AnswerIllustration source={children.props.children} />
+              : <pre>{children}</pre>,
           img: ({ src, alt }) => <ConsentImage src={src} alt={alt} />
         }}
       >

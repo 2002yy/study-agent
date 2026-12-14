@@ -56,8 +56,6 @@ export function AnswerProgress({ hasContent, progress }: { hasContent: boolean; 
   return <div className="answer-progress" role="status" aria-live="polite">
     {/* Terminal states must not keep spinning. */}
     {/* Research opening: display-only, never part of the answer text. */}
-    {!analysis && summary ? <span className="answer-progress-approach">{summary}</span> : null}
-    {!analysis && focus.length ? <span className="answer-progress-focus">{focus.join(" · ")}</span> : null}
     {!analysis ? <div className="research-status-line">
       {researching ? <Loader2 className="spin" size={13} /> : null}
       <span className="answer-progress-status">{statusText}</span>
@@ -81,7 +79,7 @@ export function AnswerProgress({ hasContent, progress }: { hasContent: boolean; 
       </details>
     </section> : null}
     {!analysis && (findings.length || (gaps.length && (read > 0 || !researching))) ? <section className="research-findings" aria-label="已读资料摘录">
-      <div className="research-findings-heading"><span>已读资料</span><span className="research-findings-note">原文摘录，尚非结论</span></div>
+      <details><summary>已读资料 · 原文摘录，尚非结论</summary>
       {Array.from(groups, ([question, excerpts]) => <div className="research-finding-group" key={question}>
         {question ? <p className="research-finding-question">{question}</p> : null}
         <ul>{excerpts.map(finding => <li key={finding.id}>
@@ -90,12 +88,15 @@ export function AnswerProgress({ hasContent, progress }: { hasContent: boolean; 
         </li>)}</ul>
       </div>)}
       {gaps.length ? <p className="research-reading-gaps">暂无正文：{gaps.join("；")}</p> : null}
+      </details>
     </section> : null}
-    {!analysis && progress?.narration?.length ? <details className="research-narration">
-      <summary>查看搜索过程与失败原因</summary>
-      <ol aria-label="研究过程">
+    {!analysis && (summary || focus.length || progress?.narration?.length) ? <details className="research-narration">
+      <summary>{progress?.narration?.length ? "查看搜索过程与失败原因" : "查看研究计划"}</summary>
+      {summary ? <p className="answer-progress-approach">{summary}</p> : null}
+      {focus.length ? <p className="answer-progress-focus">{focus.join(" · ")}</p> : null}
+      {progress?.narration?.length ? <ol aria-label="研究过程">
         {progress.narration.map(block => <li key={block.block_id}>{block.text}</li>)}
-      </ol>
+      </ol> : null}
     </details> : null}
   </div>;
 }

@@ -8,6 +8,24 @@ import { AnswerProgress } from "./AnswerProgress";
 afterEach(cleanup);
 const block = (card: unknown) => "```study-ui\n" + JSON.stringify(card) + "\n```";
 describe("inline learning interactions", () => {
+  it("carries a selected observation or starting point into a draft without sending it", () => {
+    const onDraft = vi.fn();
+    const content = block({ type:"chart", title:"月费", unit:"元", view:"line",
+      points:[{label:"0%",value:144},{label:"90%",value:122.4}] });
+    const view = render(<MarkdownMessage interactive onDraft={onDraft} content={content}/>);
+    fireEvent.change(screen.getByLabelText("选择数据点"), {target:{value:"1"}});
+    expect(screen.getByText("90% · 122.4元")).toBeVisible();
+    expect(onDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("追问这个点"));
+    expect(onDraft).toHaveBeenCalledWith(expect.stringMatching(/月费.*90%.*122\.4元/));
+    view.rerender(<MarkdownMessage interactive onDraft={onDraft} content={block({
+      type:"map",title:"步行",points:[{label:"甲",lat:30,lon:120},{label:"乙",lat:31,lon:121}]
+    })}/>);
+    fireEvent.click(screen.getByText("乙"));
+    fireEvent.click(screen.getByText("从这里出发"));
+    expect(onDraft).toHaveBeenLastCalledWith(expect.stringMatching(/乙.*起点.*甲/));
+    expect(view.container.querySelector("iframe")).toBeNull();
+  });
   it("changes the curve and its numeric samples, resets it, and keeps controls across streamed text", () => {
     const content = block({ type: "plot", title: "二次函数", fn: "quadratic", a: 1, b: 0 });
     const view = render(<MarkdownMessage content={content} interactive streaming />);
