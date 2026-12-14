@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from src import llm_spend_guard as spend
+from src.llm_usage import process_usage
 from src.api.models.common import RoleListResponse, RoleResponse
 from src.api.models.settings import RuntimeSettingsPatch, RuntimeSettingsResponse
 from src.constants import (
@@ -87,7 +88,11 @@ def _runtime_settings_with_external_policy() -> RuntimeSettingsResponse:
     return RuntimeSettingsResponse(
         settings=settings,
         options=options,
-        runtime_profile={**response.runtime_profile, "budget": _budget_snapshot()},
+        runtime_profile={
+            **response.runtime_profile,
+            "budget": _budget_snapshot(),
+            "process_usage": process_usage(),
+        },
         warnings=response.warnings,
     )
 

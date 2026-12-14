@@ -597,6 +597,7 @@ def stream_chat(
             usage_obj,
             task_name=task_name or "",
             model=str(request_kwargs.get("model") or ""),
+            base_url=str(getattr(request_client, "base_url", "")),
             seconds=time.monotonic() - started,
             run_id=usage_run_id,
         )
@@ -680,6 +681,7 @@ async def async_stream_chat(
             usage_obj,
             task_name=task_name or "",
             model=str(request_kwargs.get("model") or ""),
+            base_url=str(getattr(request_client, "base_url", "")),
             seconds=time.monotonic() - started,
             run_id=usage_run_id,
         )
@@ -740,6 +742,7 @@ def chat(
             getattr(response, "usage", None),
             task_name=task_name or "",
             model=str(request_kwargs.get("model") or ""),
+            base_url=str(getattr(request_client, "base_url", "")),
             seconds=time.monotonic() - started,
         )
         if on_completion is not None:
@@ -1117,6 +1120,7 @@ def run_tool_loop(
                 getattr(response, "usage", None),
                 task_name=task_name or "",
                 model=str(request_kwargs.get("model") or ""),
+                base_url=str(getattr(request_client, "base_url", "")),
                 seconds=time.monotonic() - request_started,
             )
         except Exception as exc:

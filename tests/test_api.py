@@ -1230,6 +1230,11 @@ def test_runtime_budget_reports_only_aggregate_reservations(monkeypatch):
     })
     result = TestClient(app).get("/runtime/settings")
     assert result.status_code == 200
+    aggregate = result.json()["runtime_profile"]["process_usage"]
+    assert set(aggregate) == {
+        "calls", "usage_calls", "priced_calls", "estimated_cost_cny",
+        "prompt_tokens", "completion_tokens", "cached_tokens",
+    }
     assert result.json()["runtime_profile"]["budget"] == {
         "scope": "experiment", "cap_micros": 10000000, "reserved_micros": 6032161,
         "remaining_micros": 3967839, "calls": 28,

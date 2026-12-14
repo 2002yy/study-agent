@@ -13,10 +13,12 @@ from __future__ import annotations
 import base64
 import mimetypes
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 from src.llm_spend_guard import SpendConfigurationError, SpendLimitExceeded
+from src.llm_usage import record_usage
 
 #: ``deepseek-flash`` (DeepSeek-V4.1-Flash-1017) understands images natively.
 #: The old ``deepseek-v4-flash-vision-exp`` id is retired: it is only forwarded
@@ -107,11 +109,20 @@ def describe_image_with_deepseek(
                 ],
             }
         ]
+        model = vision_model_name()
+        started = time.monotonic()
         response = api.chat.completions.create(
-            model=vision_model_name(),
+            model=model,
             messages=messages,  # type: ignore[arg-type]
             max_tokens=_VISION_MAX_TOKENS,
             extra_body={"thinking": {"type": "disabled"}},
+        )
+        record_usage(
+            getattr(response, "usage", None),
+            task_name="image_description",
+            model=model,
+            base_url=str(getattr(api, "base_url", "")),
+            seconds=time.monotonic() - started,
         )
         description = (response.choices[0].message.content or "").strip()
     except (SpendConfigurationError, SpendLimitExceeded):
