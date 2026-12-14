@@ -1,3 +1,4 @@
+import { AnswerTable } from "./AnswerTable";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isValidElement, useMemo } from "react";
@@ -5,6 +6,11 @@ import { AnswerIllustration } from "./AnswerIllustration";
 import { AnswerCardView } from "../features/answer-ui/AnswerCardView";
 import { ConsentImage } from "./ConsentImage";
 import { safeLinkUrl, splitAnswerContent } from "../features/answer-ui/answerUiProtocol";
+
+// Stable component identities keep consent, image dialogs and sorting across parent renders.
+function InlineImage({ src, alt }: { src?: string; alt?: string }) {
+  return <ConsentImage key={src} src={src} alt={alt} zoomable />;
+}
 
 export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId, onSource }: {
   onSource?: (url: string) => void;
@@ -55,7 +61,8 @@ export function MarkdownMessage({ content, interactive = false, streaming = fals
             children.props.className === "language-svg" && typeof children.props.children === "string"
               ? <AnswerIllustration source={children.props.children} />
               : <pre>{children}</pre>,
-          img: ({ src, alt }) => <ConsentImage src={src} alt={alt} />
+          table: interactive && !streaming ? AnswerTable : "table",
+          img: interactive && !streaming && !stopped ? InlineImage : ConsentImage
         }}
       >
         {part.content}

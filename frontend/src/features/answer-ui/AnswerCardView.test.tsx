@@ -44,12 +44,14 @@ describe("inline learning interactions", () => {
     const bars = container.querySelectorAll<HTMLElement>(".answer-bar-fill");
     expect(Array.from(bars, bar => [bar.style.left, bar.style.width])).toEqual([["0%", "50%"], ["50%", "0%"], ["50%", "50%"]]);
     expect(screen.getByText("单位：秒")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("图表类型"));
     fireEvent.click(screen.getByRole("button", { name: "折线图" }));
     expect(screen.getByRole("img")).toHaveAccessibleName(/折线图/);
     expect(screen.getByRole("table")).toHaveTextContent("-3");
   });
   it("starts ordered data in the requested line view and keeps the units when switching", () => {
     render(<MarkdownMessage interactive content={block({ type: "chart", title: "月度样例", view: "line", unit: "次", points: [{ label: "一月", value: 0 }, { label: "二月", value: 0 }] })} />);
+    fireEvent.click(screen.getByLabelText("图表类型"));
     expect(screen.getByRole("button", { name: "折线图" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("img")).toHaveAccessibleName(/折线图/);
     fireEvent.click(screen.getByRole("button", { name: "条形图" }));
@@ -113,5 +115,67 @@ describe("inline learning interactions", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在组织回答");
     view.rerender(<AnswerProgress hasContent />);
     expect(screen.getByRole("status")).toHaveTextContent("回答正在补充，可以先阅读");
+  });
+});
+
+describe("comparisons, tables and source media", () => {
+  it("previews aligned observations and drafts the signed change at the selected point", () => {
+    const onDraft = vi.fn();
+    const {container} = render(<MarkdownMessage interactive onDraft={onDraft} content={block({
+      type:"chart", title:"月费", unit:"元", view:"line", comparison:{current:"修正",baseline:"原方案"},
+      points:[{label:"0%",value:144,baseline:144},{label:"90%",value:122.4,baseline:111.6}]
+    })}/>);
+    expect(container.querySelectorAll(".chart-plot polyline")).toHaveLength(2);
+    const target=container.querySelectorAll(".chart-plot rect")[1];
+    fireEvent.click(target);
+    expect(screen.getByLabelText("选择数据点")).toHaveAttribute("aria-valuetext","90%：修正 122.4 元，原方案 111.6 元，差额 +10.8 元");
+    expect(onDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("追问这个点"));
+    expect(onDraft).toHaveBeenCalledWith(expect.stringContaining("差额 +10.8 元"));
+  });
+
+  it("sorts signed decimals and restores the original order without losing links", () => {
+    const {container}=render(<MarkdownMessage interactive content={"|来源|值|\n|---|---|\n|[甲](https://example.org)|10|\n|乙|-2|\n|丙|1.5|"}/>);
+    const values=()=>Array.from(container.querySelectorAll("tbody tr"),r=>r.textContent);
+    fireEvent.click(screen.getByLabelText("值升序"));
+    expect(values()).toEqual(["乙-2","丙1.5","甲10"]);
+    fireEvent.click(screen.getByLabelText("值降序"));
+    expect(values()).toEqual(["甲10","丙1.5","乙-2"]);
+    fireEvent.click(screen.getByLabelText("值恢复原顺序"));
+    expect(values()).toEqual(["甲10","乙-2","丙1.5"]);
+    expect(screen.getByRole("link")).toHaveAttribute("href","https://example.org");
+    fireEvent.change(screen.getByLabelText("选择表格列绘图"), {target:{value:"1"}});
+    expect(screen.getByRole("list")).toHaveTextContent("甲10乙-2丙1.5");
+    fireEvent.change(screen.getByLabelText("选择表格列绘图"), {target:{value:"0"}});
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+  it("does not offer a chart for mixed units or repeated labels",()=>{
+    const view=render(<MarkdownMessage interactive content={"|类|数|\n|---|---|\n|甲|5%|\n|乙|6|\n|丙|7|"} />);
+    expect(screen.queryByLabelText("选择表格列绘图")).toBeNull();
+    view.rerender(<MarkdownMessage interactive content={"|类|数|\n|---|---|\n|甲|5|\n|甲|6|\n|丙|7|"} />);
+    expect(screen.queryByLabelText("选择表格列绘图")).toBeNull();
+  });
+
+  it.each([["audio","mp3","音频"],["video","mp4","视频"]])("requires URL-specific consent for %s, seeks and drafts without autoplay", (kind,ext,label)=>{
+    const content=(id:string)=>block({type:"media",title:"核对",kind,src:"https://example.org/"+id+"."+ext,
+      cues:[{label:"操作",seconds:3.25},{label:"越界",seconds:99}]});
+    const onDraft=vi.fn();
+    const view=render(<MarkdownMessage interactive content={content("a")} onDraft={onDraft}/>);
+    expect(view.container.querySelector(kind)).toBeNull();
+    fireEvent.click(screen.getByText("加载"+label));
+    const media=view.container.querySelector(kind) as HTMLMediaElement;
+    expect(media.autoplay).toBe(false);
+    Object.defineProperty(media,"duration",{value:10});
+    fireEvent.loadedMetadata(media);
+    fireEvent.click(screen.getByText(/操作/));
+    expect(media.currentTime).toBe(3.25);
+    expect(screen.getByText(/越界/)).toBeDisabled();
+    fireEvent.click(screen.getByText("追问当前片段"));
+    expect(onDraft).toHaveBeenCalledWith(expect.stringContaining("3.25 秒"));
+    view.rerender(<MarkdownMessage interactive content={content("b")}/>);
+    expect(view.container.querySelector(kind)).toBeNull();
+    fireEvent.click(screen.getByText("加载"+label));
+    fireEvent.error(view.container.querySelector(kind)!);
+    expect(screen.getByRole("status")).toHaveTextContent("无法加载");
   });
 });

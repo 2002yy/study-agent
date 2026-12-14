@@ -6,9 +6,10 @@ export type AnswerCard =
   | { type: "memory_lab"; title: string; initialName: string; updatedName: string }
   | { type: "performance_lab"; title: string; pages: number; concurrency: number; readSeconds: number; summarySeconds: number }
   | { type: "evidence_lab"; title: string; mode: "simulation"; sources: ({ label: string; kind: "measurement"; aSeconds: number; bSeconds: number } | { label: string; kind: "opinion"; text: string })[] }
+  | { type: "media"; title: string; kind: "audio" | "video"; src: string; cues: { seconds: number; label: string }[] }
   | { type: "image"; title: string; src: string; alt: string; caption?: string }
   | { type: "plot"; title: string; fn: "linear" | "quadratic" | "sine"; a: number; b: number }
-  | { type: "chart"; title: string; view?: "bar" | "line"; unit?: string; points: { label: string; value: number }[] }
+  | { type: "chart"; title: string; view?: "bar" | "line"; unit?: string; comparison?: { current: string; baseline: string }; points: { label: string; value: number; baseline?: number }[] }
   | { type: "actions"; title: string; items: { label: string; prompt: string }[] }
   | { type: "map"; title: string; points: { label: string; lat: number; lon: number }[] };
 
@@ -61,6 +62,14 @@ export function parseAnswerCard(raw: string): AnswerCard | null {
         : p.kind === "measurement" && number(p.aSeconds) && p.aSeconds > 0 && number(p.bSeconds) && p.bSeconds > 0)))
       return { type: "evidence_lab", title, mode: "simulation", sources: c.sources.map(p => p.kind === "opinion"
         ? { kind: "opinion", label: p.label, text: p.text } : { kind: "measurement", label: p.label, aSeconds: p.aSeconds, bSeconds: p.bSeconds }) };
+    if (c.type === "media" && (c.kind === "audio" || c.kind === "video")
+      && safeImageUrl(c.src) && c.src.startsWith("https://")
+      && Array.isArray(c.cues) && c.cues.length <= 12
+      && c.cues.every(p => record(p) && text(p.label, 60) && number(p.seconds) && p.seconds >= 0 && p.seconds <= 86400)) {
+      const path = new URL(c.src).pathname;
+      if (!(c.kind === "audio" ? /\.(mp3|m4a|wav|ogg|opus)$/i : /\.(mp4|webm|ogv)$/i).test(path)) return null;
+      return { type: "media", kind: c.kind, title, src: c.src, cues: c.cues.map(p => ({ seconds: p.seconds, label: p.label })) };
+    }
     if (c.type === "image" && safeImageUrl(c.src) && text(c.alt, 300)
       && (c.caption === undefined || text(c.caption, 600))) return { type: "image", title, src: c.src, alt: c.alt, caption: c.caption };
     if (c.type === "plot" && ["linear", "quadratic", "sine"].includes(String(c.fn))
@@ -69,8 +78,20 @@ export function parseAnswerCard(raw: string): AnswerCard | null {
     if (c.type === "chart" && Array.isArray(c.points) && c.points.length >= 2 && c.points.length <= 40
       && (c.view === undefined || c.view === "bar" || c.view === "line")
       && (c.unit === undefined || text(c.unit, 20))
-      && c.points.every(p => record(p) && text(p.label, 60) && number(p.value)))
+      && c.points.every(p => record(p) && text(p.label, 60) && number(p.value))) {
+      const comparison = c.comparison;
+      if (comparison !== undefined) {
+        if (!record(comparison) || c.view !== "line" || !text(comparison.current, 24)
+          || !text(comparison.baseline, 24) || comparison.current.trim() === comparison.baseline.trim()
+          || !c.points.every(p => number(p.baseline))
+          || new Set(c.points.map(p => p.label.trim())).size !== c.points.length) return null;
+        return { type: "chart", title, view: "line", unit: c.unit,
+          comparison: { current: comparison.current, baseline: comparison.baseline },
+          points: c.points.map(p => ({ label: p.label, value: p.value, baseline: p.baseline })) };
+      }
+      if (c.points.some(p => p.baseline !== undefined)) return null;
       return { type: "chart", title, view: c.view, unit: c.unit, points: c.points.map(p => ({ label: p.label, value: p.value })) };
+    }
     if (c.type === "actions" && Array.isArray(c.items) && c.items.length >= 1 && c.items.length <= 4
       && c.items.every(p => record(p) && text(p.label, 40) && text(p.prompt, 600)))
       return { type: "actions", title, items: c.items.map(p => ({ label: p.label, prompt: p.prompt })) };
@@ -150,6 +171,9 @@ export const ANSWER_UI_CONTEXT = `【回答中的学习交互组件 v1；仅本�
 {"type":"chart","title":"示意：两种方案的耗时","view":"bar","unit":"秒","points":[{"label":"方案甲","value":2},{"label":"方案乙","value":3}]}：2到40项；view可选bar/line，省略默认bar；unit可选，最多20字。只用有依据的数据；示例必须在标题和正文标注。原有引用写在相邻正文中。
 {"type":"image","title":"示意图","src":"https://...","alt":"图像描述","caption":"来源与说明"}：仅用已知可访问的真实图片URL或/assets/路径，不编造URL、不使用代码或data URL。
 {"type":"actions","title":"继续探索","items":[{"label":"练习一下","prompt":"给我一道相关练习题"}]}：1到4个按钮，仅将问题放入输入框由用户决定发送，不执行外部操作。
+追问修改假设或对比两条有序趋势时，若两组数值均有依据且横轴、单位一致，优先同图显示并在正文点明关键差额。标题简短，不重复整张表。格式示例：
+{"type":"chart","title":"示意：调整前后耗时","view":"line","unit":"秒","comparison":{"current":"调整后","baseline":"原方案"},"points":[{"label":"一月","value":3,"baseline":4},{"label":"二月","value":2,"baseline":3}]}。两名称须不同且各限24字，横轴标签唯一。每点必须含同口径原值 baseline，缺失时只给已知数据，禁止猜测或补零。
+需要听原话、音色或观察连续动作时，用已核实的 HTTPS 媒体文件直链，禁止猜链接或时间。格式示例 {"type":"media","title":"采访片段","kind":"audio","src":"https://example.org/interview.mp3","cues":[{"seconds":12,"label":"主持人提问"}]}。audio 支持 mp3/m4a/wav/ogg/opus，video 支持 mp4/webm/ogv。cues 最多12条，无时间依据用空数组。B站等网页只给原链接和已核实的时间点。能播放不代表已分析。
 {"type":"map","title":"地点","points":[{"label":"地点名","lat":30,"lon":120}]}：只用有依据的坐标，lat在[-85,85]、lon在[-180,180]；地点选择可打开OpenStreetMap底图，没有坐标时改用文字。
 还支持同一状态驱动的小型实验应用：
 {"type":"memory_lab","title":"Java引用实验","initialName":"甲","updatedName":"乙"}：操作引用与对象，可连续执行修改属性/重新赋值/置空/重置。仅概念模拟，不执行Java。
@@ -176,11 +200,27 @@ export function answerCopyText(content: string): string {
       : c.type === "memory_lab" ? `Java概念实验：初始 a、b 指向 name=${c.initialName} 的同一对象；修改值=${c.updatedName}。`
       : c.type === "performance_lab" ? `模拟参数：${c.pages}页，并发${c.concurrency}，每页${c.readSeconds}秒，总结${c.summarySeconds}秒。不是实测。`
       : c.type === "evidence_lab" ? `虚构证据实验：${c.sources.map(p => p.label).join("、")}；本地选择不改变正式研究结论。`
-      : c.type === "chart" ? c.points.map(p => `${p.label}：${p.value}${c.unit ? ` ${c.unit}` : ""}`).join("\n")
+      : c.type === "chart" ? chartRows(c).join("\n")
+      : c.type === "media" ? [c.src, ...c.cues.map(p => `${p.seconds} 秒 · ${p.label}`)].join("\n")
       : c.type === "image" ? [c.alt, c.caption, c.src].filter(Boolean).join("\n")
       : c.type === "map" ? c.points.map(p => `${p.label}：${p.lat}°, ${p.lon}°`).join("\n")
       : c.type === "actions" ? c.items.map(p => `${p.label}：${p.prompt}`).join("\n")
       : `y = ${c.a}${c.fn === "quadratic" ? "x²" : c.fn === "sine" ? "sin(x)" : "x"} + (${c.b})（数学示意，可调参数）`;
     return `${c.title}\n${detail}`;
   }).join("\n\n").trim();
+}
+
+export type ChartCard = Extract<AnswerCard, { type: "chart" }>;
+
+export function chartDelta(value: number, baseline: number) {
+  const delta = Number((value - baseline).toPrecision(12));
+  return delta > 0 ? "+" + delta : String(delta);
+}
+
+export function chartRows(card: ChartCard) {
+  const unit = card.unit ? " " + card.unit : "";
+  const names = card.comparison;
+  return card.points.map(p => names && p.baseline !== undefined
+    ? `${p.label}：${names.current} ${p.value}${unit}，${names.baseline} ${p.baseline}${unit}，差额 ${chartDelta(p.value, p.baseline)}${unit}`
+    : `${p.label}：${p.value}${unit}`);
 }

@@ -58,6 +58,7 @@ describe("ChatPanel copy feedback", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     try {
       const { rerender } = view();
+      fireEvent.click(screen.getByLabelText("更多对话操作"));
       const button = screen.getByRole("button", { name: "导出当前对话 Markdown" });
       expect(button).toBeEnabled();
       expect(createUrl).not.toHaveBeenCalled();
@@ -71,6 +72,7 @@ describe("ChatPanel copy feedback", () => {
     }
     cleanup();
     view(vi.fn(), null, "", []);
+    fireEvent.click(screen.getByLabelText("更多对话操作"));
     expect(screen.getByRole("button", { name: "导出当前对话 Markdown" })).toBeDisabled();
   });
 });

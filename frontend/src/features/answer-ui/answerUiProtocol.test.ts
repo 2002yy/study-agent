@@ -80,3 +80,20 @@ it("defers even closed executable documents until final publication", () => {
   expect(splitAnswerContent(rejected).every(part => part.kind === "markdown")).toBe(true);
   expect(splitAnswerContent(block(plot), true)[0].kind).toBe("card");
 });
+
+it("rejects ambiguous and incomplete comparisons and copies both series", () => {
+  const points=[{label:"甲",value:1,baseline:0},{label:"乙",value:0.1,baseline:0.3}];
+  const chart={type:"chart",title:"费用",view:"line",comparison:{current:"新",baseline:"旧"},points};
+  expect(answerCopyText(block(JSON.stringify(chart)))).toContain("乙：新 0.1，旧 0.3，差额 -0.2");
+  for (const invalid of [{view:"bar"},{comparison:undefined},{points:[points[0],points[0]]},
+    {points:[points[0],{label:"乙",value:0}]},{comparison:{current:" 新",baseline:"新"}}]) {
+    expect(parseAnswerCard(JSON.stringify({...chart,...invalid}))).toBeNull();
+  }
+});
+it("rejects non-media pages, credentials and invalid cue positions",()=>{
+  const card={type:"media",kind:"video",title:"演示",src:"https://example.org/a.mp4",cues:[]};
+  for (const src of ["https://www.bilibili.com/video/BV123","javascript:alert(1)","http://example.org/a.mp4","https://a:b@example.org/a.mp4","https://example.org/a.mp3"]) {
+    expect(parseAnswerCard(JSON.stringify({...card,src}))).toBeNull();
+  }
+  expect(parseAnswerCard(JSON.stringify({...card,cues:[{label:"回退",seconds:-1}]}))).toBeNull();
+});

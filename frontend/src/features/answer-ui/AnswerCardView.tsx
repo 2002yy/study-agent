@@ -1,3 +1,5 @@
+import { AnswerMedia } from "./AnswerMedia";
+import { AnswerChart } from "./AnswerChart";
 import { useId, useState } from "react";
 import { ArrowUpRight, Image, MapPin, RotateCcw } from "lucide-react";
 import type { AnswerCard } from "./answerUiProtocol";
@@ -31,60 +33,6 @@ function Plot({ card }: { card: Extract<AnswerCard, { type: "plot" }> }) {
 }
 
 type Draft = { onDraft?: (prompt: string) => void };
-function Chart({ card, onDraft }: Draft & { card: Extract<AnswerCard, { type: "chart" }> }) {
-  const [mode, setMode] = useState<"bar" | "line">(card.view ?? "bar");
-  const [index, select] = useState(0);
-  const current = card.points[index];
-  const unit = card.unit ?? "";
-  const values = card.points.map(p => p.value);
-  const scaled = mode === "line" && Math.min(...values) !== Math.max(...values);
-  const min = scaled ? Math.min(...values) : Math.min(0, ...values);
-  const max = scaled ? Math.max(...values) : Math.max(0, ...values);
-  const range = max - min || 1;
-  const axisLabel = (v: number) => {
-    const label = String(v);
-    return label.length > 8 ? v.toExponential(1) : label;
-  };
-  const y = (value: number) => 195 - (value - min) / range * 165;
-  const x = (i: number) => 55 + i / (card.points.length - 1) * 360;
-  const position = (value: number) => (value - min) / range * 100;
-  return <>
-    <div className="answer-view-toggle" aria-label={`${card.title} 图表类型`}>
-      <button type="button" aria-pressed={mode === "bar"} onClick={() => setMode("bar")}>条形图</button>
-      <button type="button" aria-pressed={mode === "line"} onClick={() => setMode("line")}>折线图</button>
-    </div>
-    {card.unit ? <p className="answer-chart-unit">单位：{card.unit}</p> : null}
-    {mode === "bar" ? <ul className="answer-bars" aria-label={`${card.title}，条形图`}>
-      {card.points.map((point, index) => <li key={index}>
-        <span className="answer-bar-label">{point.label}</span>
-        <span className="answer-bar-track" aria-hidden="true">
-          <span className="answer-bar-zero" style={{ left: `${position(0)}%` }} />
-          <span className="answer-bar-fill" style={{ left: `${Math.min(position(0), position(point.value))}%`, width: `${Math.abs(point.value) / range * 100}%` }} />
-        </span>
-        <span className="answer-bar-value">{point.value.toLocaleString()}</span>
-      </li>)}
-    </ul> : <div className="answer-chart-scroll" role="region" aria-label="折线图画布，可横向滚动" tabIndex={0}><svg viewBox="0 0 480 252" role="img" aria-label={`${card.title}，折线图，${card.points.length} 项；完整数值在下方表格`}>
-      {[min,max].map((value,i) => <line key={i} x1="55" x2="415" y1={y(value)} y2={y(value)} className="answer-grid" />)}
-      {min < 0 && max > 0 && <line x1="55" x2="415" y1={y(0)} y2={y(0)} className="answer-grid" />}
-      <text x="55" y="16">{axisLabel(max)}</text>
-      <text x="55" y="217">{axisLabel(min)}</text>
-      <polyline points={card.points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ")} stroke="currentColor" strokeWidth="3" fill="none" />
-      {card.points.map((p, i) => <g key={i} onClick={() => select(i)} style={{cursor:"pointer"}}>
-        <circle cx={x(i)} cy={y(p.value)} r={index === i ? 7 : 4} fill={index === i ? "#087665" : "currentColor"}/>
-        <circle cx={x(i)} cy={y(p.value)} r="10" fill="transparent"><title>{p.label}：{p.value}{unit}</title></circle>
-      </g>)}
-      <text x="55" y="242" textAnchor="start">{card.points[0].label.slice(0, 10)}</text><text x="415" y="242" textAnchor="end">{card.points[card.points.length - 1].label.slice(0, 10)}</text>
-    </svg></div>}
-    {mode === "line" && <div className="answer-inspect">
-      <output>{current.label} · {current.value}{unit}</output>
-      <input aria-label="选择数据点" type="range" min={0} max={card.points.length-1} value={index}
-        aria-valuetext={`${current.label}，${current.value}${unit}`} onChange={e => select(Number(e.target.value))}/>
-      {onDraft && <button type="button" onClick={() => onDraft(`请解释「${card.title}」中「${current.label}」的 ${current.value}${unit} 是怎么得到的，列出依据和假设。`)}>追问这个点</button>}
-    </div>}
-    <details className="answer-data"><summary>查看完整数据</summary><table><thead><tr><th scope="col">项目</th><th scope="col">数值{card.unit ? `（${card.unit}）` : ""}</th></tr></thead><tbody>{card.points.map((p, i) => <tr key={i}><td>{p.label}</td><td>{p.value.toLocaleString()}</td></tr>)}</tbody></table></details>
-  </>;
-}
-
 function Picture({ card }: { card: Extract<AnswerCard, { type: "image" }> }) {
   const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -117,9 +65,9 @@ function Places({ card, onDraft }: Draft & { card: Extract<AnswerCard, { type: "
 
 export function AnswerCardView({ card, onDraft, onRestoreBase, sessionId }: { card: AnswerCard; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void; onRestoreBase?: (target: { id: string; revision: number; title: string }) => void; sessionId?: string }) {
   return <section className={`answer-card answer-card-${card.type}`} aria-label={card.title}>
-    <h3>{card.title}</h3>
+    {card.type !== "chart" && <h3>{card.title}</h3>}
     {card.type === "interactive" ? <InteractiveDocument card={card} onDraft={onDraft} onRestoreBase={onRestoreBase} sessionId={sessionId} /> : card.type === "memory_lab" ? <MemoryLab card={card} /> : card.type === "performance_lab" ? <PerformanceLab card={card} /> : card.type === "evidence_lab" ? <EvidenceLab card={card} />
-      : card.type === "plot" ? <Plot card={card} /> : card.type === "chart" ? <Chart card={card} onDraft={onDraft} /> : card.type === "image" ? <Picture card={card} /> : card.type === "map" ? <Places card={card} onDraft={onDraft} />
+      : card.type === "plot" ? <Plot card={card} /> : card.type === "chart" ? <AnswerChart key={JSON.stringify(card)} card={card} onDraft={onDraft} /> : card.type === "media" ? <AnswerMedia key={card.src} card={card} onDraft={onDraft} /> : card.type === "image" ? <Picture card={card} /> : card.type === "map" ? <Places card={card} onDraft={onDraft} />
       : <><div className="answer-followups">{card.items.map((item, i) => <button type="button" key={i} disabled={!onDraft} onClick={() => onDraft?.(item.prompt)}>{item.label}<ArrowUpRight size={14} /></button>)}</div><small>选择后放入输入框，由你决定发送。</small></>}
   </section>;
 }

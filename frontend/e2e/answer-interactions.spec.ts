@@ -56,6 +56,7 @@ test("useful text and an interactive curve arrive before completion and draft ac
   await page.evaluate(() => (window as unknown as { advanceAnswer: () => void }).advanceAnswer());
   await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
   await expect(slider).toHaveValue("2");
+  await page.getByRole("button", { name: "图表类型" }).click();
   await page.getByRole("button", { name: "折线图", exact: true }).click();
   await expect(page.getByRole("img", { name: /教学样例数据，折线图/ })).toBeVisible();
   await input.fill("我的原有草稿");

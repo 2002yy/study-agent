@@ -8,7 +8,7 @@ import {
   Download,
   Leaf,
   Search,
-  MessageSquare,
+  Ellipsis,
   PanelRight,
   Settings2,
   Square,
@@ -53,6 +53,7 @@ import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
 import { RestoreCard } from "./RestoreCard";
 import { ChatRoleSettings } from "./ChatRoleSettings";
+import { MoreActions } from "../../components/MoreActions";
 import { SourcePreview } from "./SourcePreview";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { buildChatTranscript, canExportChatTranscript, downloadChatTranscript } from "./chatTranscriptExport";
@@ -530,19 +531,21 @@ export function ChatPanel(props: ChatPanelProps) {
             <h1>{reading?.target ? "伴读对话" : displayMessages.length ? "对话" : "新对话"}</h1>
           </div>
           <div className="topbar-actions">
-            <select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
-              onChange={event => {
-                const size = event.target.value;
-                setAnswerSize(size);
-                try {
-                  if (size) localStorage.setItem(sizeKey, size);
-                  else localStorage.removeItem(sizeKey);
-                } catch { /* Keep the selection for this tab when storage is blocked. */ }
-              }}>
-              <option value="">字号</option>
-              {answerSizes.map(size => <option key={size} value={size}>{size} px</option>)}
-            </select>
-            <button aria-label="导出当前对话 Markdown" className="icon-button" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={18} /></button>
+            <MoreActions label="更多对话操作">
+              <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
+                onChange={event => {
+                  const size = event.target.value;
+                  setAnswerSize(size);
+                  try {
+                    if (size) localStorage.setItem(sizeKey, size);
+                    else localStorage.removeItem(sizeKey);
+                  } catch { /* Keep the selection for this tab when storage is blocked. */ }
+                }}>
+                <option value="">默认</option>
+                {answerSizes.map(size => <option key={size} value={size}>{size} px</option>)}
+              </select></label>
+              <button aria-label="导出当前对话 Markdown" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={17} />导出 Markdown</button>
+            </MoreActions>
             <button aria-label="打开会话历史" className="icon-button session-dock-button" onClick={()=>onOpenDrawer("sessions")} title="会话历史" type="button"><BookOpen size={18}/></button>
             <button aria-label={props.sourcesOpen ? "收起资料与来源" : "打开资料与来源"}
               aria-expanded={props.sourcesOpen ?? false} aria-haspopup="dialog" className="icon-button sources-dock-button"
@@ -734,7 +737,7 @@ export function ChatPanel(props: ChatPanelProps) {
             <button type="button" onClick={cancelRestoreBase}>取消</button>
           </div>
         ) : null}
-        <div className="composer-main">
+        <div className={isSending ? "composer-main" : "composer-main composer-ready"}>
           <textarea
             ref={composerRef}
             rows={1}
@@ -761,8 +764,12 @@ export function ChatPanel(props: ChatPanelProps) {
             onSelectionChange={props.onAttachmentSelectionChange}
           />
           {!isSending ? <div className="composer-modes" role="group" aria-label="输入方式">
-            <button type="button" aria-pressed={composerMode === "chat"} onClick={()=>setComposerMode("chat")}><MessageSquare size={15}/>对话</button>
-            <button type="button" aria-pressed={composerMode === "search"} onClick={()=>{setComposerMode("search");setRoleSettingsOpen(false);}}><Search size={15}/>搜索</button>
+            <button type="button" aria-label="搜索" title={composerMode === "search" ? "关闭联网搜索" : "联网搜索"}
+              aria-pressed={composerMode === "search"} onClick={() => {
+                setComposerMode(composerMode === "chat" ? "search" : "chat");
+                setRoleSettingsOpen(false);
+                composerRef.current?.focus();
+              }}><Search size={19}/>{composerMode === "search" && <span>搜索</span>}</button>
           </div> : null}
           {isSending && (props.canSteer || props.canQueue) ? <select
             className="composer-research-mode" aria-label="追加方式" value={busyInputMode}
@@ -772,8 +779,9 @@ export function ChatPanel(props: ChatPanelProps) {
             <option value="queue" disabled={!props.canQueue}>暂存到下一轮</option>
           </select> : null}
           {!isSending && composerMode === "chat" && props.onSelectRole ? <button className="chat-role-settings-toggle" type="button"
-            aria-label="对话设置" title="对话设置" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
-            ref={roleSettingsButtonRef} onClick={()=>setRoleSettingsOpen(open=>!open)}><Settings2 size={16}/><span>{!props.selectedRole || props.selectedRole === "auto" ? "选角色" : roleLabel(props.selectedRole)}</span></button> : null}
+            aria-label="对话设置" title="对话设置 · 选择角色" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
+            ref={roleSettingsButtonRef} onClick={()=>setRoleSettingsOpen(open=>!open)}>{!props.selectedRole || props.selectedRole === "auto"
+              ? <Ellipsis size={20}/> : <><Settings2 size={16}/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}
@@ -793,9 +801,9 @@ export function ChatPanel(props: ChatPanelProps) {
                 <span className="visually-hidden">停止</span>
               </button>
             ) : (
-              <button className="send-button" disabled={!input.trim()} title={composerMode === "search" ? "搜索" : "发送"} type="submit">
-                {composerMode === "search" ? <Search size={20}/> : <ArrowUp size={20}/> }
-                <span className="visually-hidden">{composerMode === "search" ? "搜索" : "发送"}</span>
+              <button className="send-button" disabled={!input.trim()} title={composerMode === "search" ? "发送搜索请求" : "发送"} type="submit">
+                <ArrowUp size={20}/>
+                <span className="visually-hidden">{composerMode === "search" ? "发送搜索请求" : "发送"}</span>
               </button>
             )}
           </div>

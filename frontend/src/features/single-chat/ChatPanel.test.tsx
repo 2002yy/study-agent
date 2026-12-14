@@ -436,7 +436,14 @@ describe("ChatPanel learning product boundary", () => {
 
   it("keeps only chat and search modes and moves utilities out of the conversation", () => {
     const {container}=renderPanel();
-    expect(Array.from(container.querySelectorAll('.composer-modes button')).map(button=>button.textContent)).toEqual(["对话","搜索"]);
+    const toggle=container.querySelector('.composer-modes button')!;
+    expect(toggle).toHaveAccessibleName("搜索");
+    expect(toggle).toHaveAttribute("aria-pressed","false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed","true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed","false");
+    expect(container.querySelector("textarea")).toHaveFocus();
     expect(container.querySelector('.workspace-menu')).toBeNull();
     expect(container.textContent).not.toContain("系统学习");
     expect(container.textContent).toContain("今天想了解什么？");
@@ -453,7 +460,7 @@ describe("ChatPanel learning product boundary", () => {
   });
   it("submits search through the same chat callback with an explicit natural-language request",async()=>{
     const submit=vi.fn();const {container}=renderPanel({input:"  注意力机制  ",onSubmit:submit});
-    fireEvent.click(container.querySelectorAll('.composer-modes button')[1]);
+    fireEvent.click(container.querySelector('.composer-modes button')!);
     await act(async()=>fireEvent.submit(container.querySelector('.composer')!));
     expect(submit).toHaveBeenCalledWith(expect.anything(),"帮我搜索：注意力机制");
     expect(searchMessage("帮我搜索：注意力机制")).toBe("帮我搜索：注意力机制");
@@ -466,7 +473,7 @@ describe("ChatPanel learning product boundary", () => {
   it("keeps interrupted-turn retry independent of the input mode",()=>{
     const retry=vi.fn();
     const {container}=renderPanel({onRetry:retry,streamRecovery:{question:"原问题",reply:"部分回答",reason:"网络中断",turnId:"turn-1"}});
-    fireEvent.click(container.querySelectorAll('.composer-modes button')[1]);
+    fireEvent.click(container.querySelector('.composer-modes button')!);
     fireEvent.click(Array.from(container.querySelectorAll('button')).find(button=>button.textContent?.includes("重新生成"))!);
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -526,12 +533,18 @@ describe("ChatPanel learning product boundary", () => {
   });
   it("remembers the answer size across mounts and restores responsive defaults",()=>{
     const first=renderPanel({});
+    expect(screen.queryByLabelText("回答字号")).toBeNull();
+    fireEvent.click(screen.getByLabelText("更多对话操作"));
     fireEvent.change(screen.getByLabelText("回答字号"),{target:{value:"22"}});
     expect(first.container.querySelector(".conversation-shell")).toHaveStyle("--answer-size: 22px");
     cleanup();
     const next=renderPanel({});
+    const menu=screen.getByLabelText("更多对话操作");
+    fireEvent.click(menu);
     expect(screen.getByLabelText("回答字号")).toHaveValue("22");
     fireEvent.change(screen.getByLabelText("回答字号"),{target:{value:""}});
+    fireEvent.keyDown(screen.getByLabelText("回答字号"),{key:"Escape"});
+    expect(menu).toHaveFocus();
     expect(next.container.querySelector(".conversation-shell")?.getAttribute("style") ?? "").not.toContain("--answer-size");
   });
   it("shows the manual send requirement before queueing an autonomous follow-up",()=>{
@@ -544,7 +557,7 @@ describe("ChatPanel learning product boundary", () => {
   it("hides role settings when switching to search mode",()=>{
     const select=vi.fn();const {container}=renderPanel({selectedRole:"march7",onSelectRole:select});
     fireEvent.click(container.querySelector('[aria-label="对话设置"]')!);
-    fireEvent.click(container.querySelectorAll('.composer-modes button')[1]);
+    fireEvent.click(container.querySelector('.composer-modes button')!);
     expect(container.querySelector('.chat-role-settings')).toBeNull();
     expect(container.querySelector('[aria-label="对话设置"]')).toBeNull();expect(select).not.toHaveBeenCalled();
   });

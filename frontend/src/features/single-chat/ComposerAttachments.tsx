@@ -1,4 +1,4 @@
-import { Loader2, Paperclip, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
@@ -211,7 +211,7 @@ export function ComposerAttachments({
         title={!canAttach ? "开始会话后可添加附件" : overLimit ? "附件数已达上限" : "添加附件"}
         type="button"
       >
-        {isUploading ? <Loader2 className="spin" size={16} /> : <Paperclip size={16} />}
+        {isUploading ? <Loader2 className="spin" size={16} /> : <Plus size={22} />}
         <span className="visually-hidden">添加附件</span>
       </button>
       {attachments.length ? (

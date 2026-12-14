@@ -18,6 +18,9 @@ export default defineConfig({
     "**/conversation-continuous.spec.ts",
     "**/chat-role-settings.spec.ts",
     "**/composer-layout.spec.ts",
+    "**/answer-interactions.spec.ts",
+    "**/chat-search-equivalence.spec.ts",
+    "**/onboarding-settings.spec.ts",
     "**/accessibility-responsive.spec.ts",
   ],
   // This subset does not generate the complete Golden Journey artifact manifest.
