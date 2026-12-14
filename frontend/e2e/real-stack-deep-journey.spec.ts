@@ -80,7 +80,11 @@ test("deep research shows live progress, the answer, and its read sources", asyn
   // The final research turn is evidence-only; its read pages are visible now.
   const findings = page.getByLabel("已读资料摘录");
   await expect(findings).toBeVisible({ timeout: 30_000 });
-  await expect(findings).toContainText("DEEP-OBSERVATION-42");
+  await expect(findings.locator("details")).toHaveJSProperty("open",false);
+  await findings.locator("summary").click();
+  await expect(findings.getByText(/DEEP-OBSERVATION-42/).first()).toBeVisible();
+  await expect(findings.getByRole("link", { name: /Baseline evidence/ }))
+    .toHaveAttribute("href","https://example.test/deep-baseline");
   await expect(
     findings.getByRole("link", { name: /Baseline evidence/ }),
   ).toBeVisible();
@@ -130,6 +134,11 @@ test("deep research shows live progress, the answer, and its read sources", asyn
   await expect(restored).toBeVisible({
     timeout: 20_000,
   });
+  const savedSources = restored.getByLabel("已读资料摘录");
+  await savedSources.locator("summary").click();
+  await expect(savedSources.getByText(/DEEP-OBSERVATION-42/).first()).toBeVisible();
+  await expect(savedSources.getByRole("link", { name: /Baseline evidence/ }))
+    .toHaveAttribute("href","https://example.test/deep-baseline");
   await expect(page.getByText("研究已停止")).toHaveCount(0);
 });
 

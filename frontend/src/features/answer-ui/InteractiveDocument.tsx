@@ -9,6 +9,13 @@ import "./interactiveDocument.css";
 
 export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }: { card: InteractiveCard; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void; onRestoreBase?: (target: { id: string; revision: number; title: string }) => void; sessionId?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const missingCanvasScript = useMemo(() => {
+    const template = window.document.createElement("template");
+    template.innerHTML = card.html;
+    const content = template.content;
+    return content.querySelector("canvas") && content.querySelector("button,input") &&
+      !Array.from(content.querySelectorAll("script")).some(script => script.textContent?.trim());
+  }, [card.html]);
   const instance = useId();
   const [generation, setGeneration] = useState(0);
   const [running, setRunning] = useState(true);
@@ -166,6 +173,13 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
     setRestoreNote("");
     frame.current?.contentWindow?.postMessage({ channel, type: "restore", value: savedState.state }, "*");
   };
+  if (missingCanvasScript) return <div className="interactive-document">
+    <p role="alert">这份模拟器缺少绘图脚本，调整控件不会更新画布。</p>
+    {onDraft && card.revision < 999 && <button type="button" onClick={() =>
+      onDraft(`请修复「${card.title}」第 ${card.revision} 版。补齐内联脚本，完成初始绘图、参数变化重绘、暂停和重置，保留原有假设与控件。请返回完整可运行版本。`,
+        { id: card.id, revision: card.revision })}>补全模拟器草稿</button>}
+    <details><summary>查看原始代码</summary><pre>{card.html}</pre></details>
+  </div>;
   return <div className={`interactive-document${expanded ? " is-expanded" : ""}`}>
     <p className="interactive-summary">{card.summary}</p>
     <div className="interactive-toolbar">

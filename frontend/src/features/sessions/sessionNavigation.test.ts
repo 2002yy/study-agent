@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  displaySessionTitle,
   groupSessions,
   matchesSessionSearch,
   sessionIdFromRow,
@@ -116,4 +117,12 @@ describe("semantic session navigation", () => {
 
     expect(groups.map((group) => group.label)).toEqual(["今天", "更早"]);
   });
+});
+
+it("shortens automatic search titles without changing manual titles or rename values", () => {
+  const title = "帮我搜索：查 Linux.do 的用户评价";
+  const auto = {...base, title, title_source:"auto", manual_title:""};
+  expect(displaySessionTitle(auto)).toBe("查 Linux.do 的用户评价");
+  expect(sessionTitle(auto)).toBe(title);
+  expect(displaySessionTitle({...auto, title_source:"manual"})).toBe(title);
 });

@@ -50,6 +50,20 @@ describe("generated interactive documents", () => {
     expect(answerCopyText(block(card))).not.toContain("<script>");
   });
 
+  it("flags a canvas with controls but no drawing code without flagging static illustrations", () => {
+    const onDraft = vi.fn();
+    const show = (html: string) => <MarkdownMessage interactive onDraft={onDraft} content={block({...card, html})} />;
+    const view = render(show("<input type=range><canvas></canvas><button>暂停</button>"));
+    expect(screen.getByText(/缺少绘图脚本/)).toBeInTheDocument();
+    expect(view.container.querySelector("iframe")).toBeNull();
+    fireEvent.click(screen.getByText("补全模拟器草稿"));
+    expect(onDraft).toHaveBeenCalledWith(expect.stringContaining("初始绘图"), {id:card.id, revision:1});
+    view.rerender(show("<svg></svg>"));
+    expect(screen.queryByText(/缺少绘图脚本/)).toBeNull();
+    view.rerender(show("<button>暂停</button><canvas></canvas><script>draw()</script>"));
+    expect(screen.queryByText(/缺少绘图脚本/)).toBeNull();
+  });
+
   it("never activates a document in user or ordinary Markdown content", () => {
     const { container } = render(<MarkdownMessage content={block(card)} />);
     expect(container.querySelector("iframe")).toBeNull();

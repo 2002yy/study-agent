@@ -757,6 +757,7 @@ export function useChatController(options: ControllerOptions) {
 
   const queue = async (question: string, selectedIds: string[] = []) => {
     const runId = researchProgressRef.current?.run_id;
+    const parentTurnId = activeTurnIdRef.current ?? undefined;
     if (!sendingRef.current || stoppingRef.current || !runId || steeringInFlightRef.current || !question.trim()) return false;
     const epoch = steeringEpochRef.current;
     const previousAttempt = supplementAttemptRef.current;
@@ -772,7 +773,7 @@ export function useChatController(options: ControllerOptions) {
       if (steeringEpochRef.current !== epoch) return false;
       setMessages(current => [...current, {
         role: "user", content: question, avatarRole: "user", transient: true,
-        researchQueued: { runId, id, status: "pending", attachmentIds },
+        researchQueued: { runId, parentTurnId, id, status: "pending", attachmentIds },
       }]);
       options.setInput(current => current.trim() === question.trim() ? "" : current);
       options.setOperationError("");
@@ -790,26 +791,47 @@ export function useChatController(options: ControllerOptions) {
     if (sendingRef.current) return;
     const message = state.chatMessages.find(item => item.researchQueued?.id === id);
     if (!message?.researchQueued) return;
-    const { runId } = message.researchQueued;
+    const { runId, parentTurnId } = message.researchQueued;
     const turnId = `turn_${id}`;
     const epoch = steeringEpochRef.current;
+    function retain(deliveryNotice: string) {
+      if (steeringEpochRef.current !== epoch || sendingRef.current) return;
+      setMessages(current => current.map(item => item.researchQueued?.id === id
+        ? { ...item, researchQueued: { ...item.researchQueued, deliveryNotice } } : item));
+    }
     let existing: Awaited<ReturnType<typeof getChatTurnStatus>> | undefined;
     try { existing = await getChatTurnStatus(turnId); } catch (error) {
       if (!(error instanceof Error && /^404\b/.test(error.message))) {
-        if (steeringEpochRef.current === epoch) options.setOperationError("无法核对排队问题的执行状态，请稍后重试。");
+        if (steeringEpochRef.current === epoch) retain("无法核对排队问题的执行状态，请稍后重试。");
         return;
       }
     }
     if (steeringEpochRef.current !== epoch || sendingRef.current) return;
     if (existing?.status === "completed") {
-      await completeResearchFollowup(runId, id, turnId);
+      try { await completeResearchFollowup(runId, id, turnId); }
+      catch { retain("回答已保存，尚未确认排队记录。再次点击只会核对状态。"); return; }
       if (steeringEpochRef.current !== epoch) return;
       setMessages(current => current.filter(item => item.researchQueued?.id !== id));
       return;
     }
     if (existing && ["pending", "streaming"].includes(existing.status)) {
-      options.setOperationError("这个排队问题已有执行中的回答，请恢复该会话后继续。");
+      retain("这个排队问题已有执行中的回答，请恢复该会话后继续。");
       return;
+    }
+    // A finished lookup or a closed SSE connection does not imply a saved chat turn.
+    // Check only before new delivery. Already completed children can still be acknowledged.
+    if (parentTurnId) {
+      try {
+        const parent = await getChatTurnStatus(parentTurnId);
+        if (steeringEpochRef.current !== epoch || sendingRef.current) return;
+        if (parent.turn_id !== parentTurnId || !["completed", "cancelled", "interrupted", "failed"].includes(parent.status)) {
+          retain("上一轮回答还未保存完成。排队问题已保留，请稍后再发送。");
+          return;
+        }
+      } catch {
+        if (steeringEpochRef.current === epoch) retain("无法确认上一轮回答的状态，排队问题已保留。请稍后再发送。");
+        return;
+      }
     }
     await send(message.content, state.chatMessages.filter(item => item !== message), {
       ...(existing ? { retryOfTurnId: turnId } : { turnId }),
@@ -959,6 +981,7 @@ export function useChatController(options: ControllerOptions) {
       }), ...response.messages.map(item => ({
         role: "user" as const, content: item.content, avatarRole: "user", transient: true,
         researchQueued: {
+          parentTurnId: response.progress?.find(progress => progress.run_id === item.run_id)?.turn_id,
           runId: item.run_id, id: item.id, status: "pending" as const,
           attachmentIds: (item.attachment_refs ?? []).map(ref => ref.attachment_id),
         },

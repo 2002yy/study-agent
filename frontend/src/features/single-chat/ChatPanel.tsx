@@ -6,9 +6,8 @@ import {
   Clipboard,
   Clock,
   Download,
-  Leaf,
-  Search,
-  MessageSquare,
+  Globe,
+  Ellipsis,
   PanelRight,
   Settings2,
   Square,
@@ -17,8 +16,10 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -27,7 +28,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { AnswerProgress } from "../answer-ui/AnswerProgress";
 import { InteractiveComputation } from "../answer-ui/InteractiveComputation";
-import { answerCopyText, safeLinkUrl } from "../answer-ui/answerUiProtocol";
+import { answerCopyText, safeLinkUrl, splitAnswerContent } from "../answer-ui/answerUiProtocol";
 import {
   clearPendingRestoreTarget,
   setPendingRestoreTarget,
@@ -52,8 +53,19 @@ import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
 import { RestoreCard } from "./RestoreCard";
 import { ChatRoleSettings } from "./ChatRoleSettings";
+import { MoreActions } from "../../components/MoreActions";
+import { SourcePreview } from "./SourcePreview";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { buildChatTranscript, canExportChatTranscript, downloadChatTranscript } from "./chatTranscriptExport";
+
+const sizeKey = "study-agent.answer-font-size";
+const answerSizes = ["14", "16", "17", "18", "20", "22", "24"];
+function savedAnswerSize() {
+  try {
+    const saved = localStorage.getItem(sizeKey);
+    return saved && answerSizes.includes(saved) ? saved : "";
+  } catch { return ""; }
+}
 
 // A search is an explicit chat request; no separate retrieval or task override.
 export function searchMessage(input: string): string {
@@ -248,6 +260,9 @@ export function ChatPanel(props: ChatPanelProps) {
     enterToSend = true,
   } = props;
   const [busyInputMode, setBusyInputMode] = useState<"steer" | "queue">("steer");
+  const [answerSize, setAnswerSize] = useState(savedAnswerSize);
+  const [source, setSource] = useState<{url: string; excerpt?: string} | null>(null);
+  useEffect(() => setSource(null), [sessionId]);
   // Autonomous runs do not consume mid-run steering; when only the queue is
   // available, default to it instead of showing a disabled submit.
   useEffect(() => {
@@ -259,6 +274,8 @@ export function ChatPanel(props: ChatPanelProps) {
   const conversationRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
+  const dropFiles = useRef<((files: FileList) => void) | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   useLayoutEffect(() => {
     const textarea = composerRef.current;
     if (!textarea) return;
@@ -298,6 +315,22 @@ export function ChatPanel(props: ChatPanelProps) {
             !message.turnId
           ),
       );
+  const firstQuestion = displayMessages.find(item => item.role === "user" && !item.transient)?.content;
+  const firstAnswer = displayMessages.find(item => item.role === "assistant" && !item.transient)?.content;
+  const savedTitle = sessionNavigation?.title?.trim() || sessionNavigation?.name?.trim();
+  const shortTopic = useMemo(() => {
+    if (!firstAnswer || sessionNavigation?.title_source === "manual" || sessionNavigation?.manual_title
+      || (savedTitle || firstQuestion || "").length < 25 || !firstAnswer.includes("study-ui")) return "";
+    const card = splitAnswerContent(firstAnswer).find(part => part.kind === "card" && part.card.type === "chart");
+    return card?.kind === "card" ? card.card.title : "";
+  }, [firstAnswer, firstQuestion, savedTitle, sessionNavigation?.title_source, sessionNavigation?.manual_title]);
+  const topicText = shortTopic || savedTitle || firstQuestion?.trim() || "";
+  const topic = (sessionNavigation?.manual_title || sessionNavigation?.title_source === "manual"
+    ? topicText : topicText.replace(/^帮我搜索[：:]\s*/, "")).replace(/\s+/g, " ").slice(0, 70);
+  const profile = lastChat?.route?.model_profile;
+  const modeLabel = researchProgress?.run_id || lastChat?.rag?.web_tools?.run_id
+    ? "联网研究" : composerMode === "search" ? "已开启搜索" : "";
+  const contextLabel = [profile === "flash" ? "Flash" : profile === "pro" ? "Pro" : "", modeLabel].filter(Boolean).join(" · ");
   const hasTranscript = canExportChatTranscript(displayMessages, streamRecovery);
   const exportConversation = () => {
     const transcript = buildChatTranscript(displayMessages, streamRecovery);
@@ -513,10 +546,26 @@ export function ChatPanel(props: ChatPanelProps) {
       </span>
       <header className="topbar">
           <div className="topbar-copy">
-            <h1>{reading?.target ? "伴读对话" : displayMessages.length ? "对话" : "新对话"}</h1>
+            <h1 title={topic || undefined}>{reading?.target ? "伴读对话" : !displayMessages.length ? "新对话"
+              : topic ? <><span className="visually-hidden">对话 · </span>{topic}</> : "对话"}</h1>
+            {contextLabel && <small className="chat-context-label">{contextLabel}</small>}
           </div>
           <div className="topbar-actions">
-            <button aria-label="导出当前对话 Markdown" className="icon-button" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={18} /></button>
+            <MoreActions label="更多对话操作">
+              <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
+                onChange={event => {
+                  const size = event.target.value;
+                  setAnswerSize(size);
+                  try {
+                    if (size) localStorage.setItem(sizeKey, size);
+                    else localStorage.removeItem(sizeKey);
+                  } catch { /* Keep the selection for this tab when storage is blocked. */ }
+                }}>
+                <option value="">默认</option>
+                {answerSizes.map(size => <option key={size} value={size}>{size} px</option>)}
+              </select></label>
+              <button aria-label="导出当前对话 Markdown" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={17} />导出 Markdown</button>
+            </MoreActions>
             <button aria-label="打开会话历史" className="icon-button session-dock-button" onClick={()=>onOpenDrawer("sessions")} title="会话历史" type="button"><BookOpen size={18}/></button>
             <button aria-label={props.sourcesOpen ? "收起资料与来源" : "打开资料与来源"}
               aria-expanded={props.sourcesOpen ?? false} aria-haspopup="dialog" className="icon-button sources-dock-button"
@@ -524,10 +573,10 @@ export function ChatPanel(props: ChatPanelProps) {
           </div>
       </header>
 
-      <div className="conversation-shell">
+      <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
-          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务"><Leaf size={52} strokeWidth={1.35} aria-hidden="true"/><h2>今天想了解什么？</h2><p>从一个问题开始，把原理想明白。</p></section> : null}
+          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务"><img src="/study-agent.svg" width="52" height="52" alt="" /><h2>今天想了解什么？</h2><p>从一个问题开始，把原理想明白。</p></section> : null}
           {displayMessages.map((message, index) => {
             const avatarRole = message.avatarRole ?? (message.role === "user" ? "user" : "auto");
             const label = message.role === "user" ? "你" : roleLabel(avatarRole);
@@ -563,6 +612,9 @@ export function ChatPanel(props: ChatPanelProps) {
                         <p className="research-queue-note">附带 {message.researchQueued.attachmentIds.length} 个附件，将用于这条问题。</p>
                       ) : null}
                       <p className="research-queue-note">不会修改当前研究的搜索条件；研究完成后需手动发送。</p>
+                      {message.researchQueued.deliveryNotice && <p className="research-queue-note" role="alert">
+                        {message.researchQueued.deliveryNotice}
+                      </p>}
                       {!isSending && props.onSendQueued ? (
                         <button
                           className="ghost-action compact"
@@ -588,6 +640,12 @@ export function ChatPanel(props: ChatPanelProps) {
                       {message.role === "assistant" && (message.researchProgress || (isSending && !displayMessages.slice(index + 1).some(item => item.role === "assistant")))
                         ? <AnswerProgress hasContent={!!message.content.trim()} progress={message.researchProgress ?? researchProgress} /> : null}
                       <MarkdownMessage content={message.content} interactive={message.role === "assistant"}
+                        onSource={url => {
+                          const progress = message.researchProgress;
+                          const excerpt = progress?.findings?.find(item => safeLinkUrl(item.url) === url)?.text
+                            ?? progress?.interim_analysis?.citations.find(item => safeLinkUrl(item.url) === url)?.quote;
+                          setSource({url, excerpt});
+                        }}
                         generation={message.evidence?.route?.generation}
                         stopped={message.turnStatus === "interrupted" || message.turnStatus === "cancelled"}
                         streaming={message.role === "assistant" && (message.turnStatus === "interrupted" || message.turnStatus === "cancelled" || (isSending && !displayMessages.slice(index + 1).some(item => item.role === "assistant")))}
@@ -658,10 +716,11 @@ export function ChatPanel(props: ChatPanelProps) {
           ) : null}
           <div />
         </section>
+        {source && <SourcePreview key={source.url} {...source} close={() => setSource(null)} />}
         {!isAtBottom ? (
-          <button className="back-to-latest" onClick={scrollToLatest} type="button">
+          <button className="back-to-latest" onClick={scrollToLatest} title="回到最新" type="button">
             <ArrowDown size={14} />
-            {isSending ? "正在生成 · 回到最新" : "回到最新"}
+            <span className="visually-hidden">{isSending ? "正在生成 · 回到最新" : "回到最新"}</span>
           </button>
         ) : null}
       </div>
@@ -681,7 +740,7 @@ export function ChatPanel(props: ChatPanelProps) {
         </div>
       ) : null}
 
-      <ResearchReadPreview run={researchRun} />
+      {!inlineResearchShown && <ResearchReadPreview run={researchRun} />}
       <ChatResearchRecovery
         run={researchRun}
         progress={researchProgress}
@@ -694,14 +753,33 @@ export function ChatPanel(props: ChatPanelProps) {
         onResume={onResumeResearch}
       />
 
-      <form className="composer" onSubmit={handleSubmit}>
+      <form className="composer" onSubmit={handleSubmit} data-dragging={draggingFiles || undefined}
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDraggingFiles(true);
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+            setDraggingFiles(false);
+          }
+        }}
+        onDrop={event => {
+          setDraggingFiles(false);
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          dropFiles.current?.(event.dataTransfer.files);
+        }}
+      >
+        {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
         {restoreTarget ? (
           <div className="restore-target" role="status">
             <span>以「{restoreTarget.title}」版本 {restoreTarget.revision} 为基础{isSending ? "；当前回答结束后可发送" : ""}</span>
             <button type="button" onClick={cancelRestoreBase}>取消</button>
           </div>
         ) : null}
-        <div className="composer-main">
+        <div className={isSending ? "composer-main" : "composer-main composer-ready"}>
           <textarea
             ref={composerRef}
             rows={1}
@@ -722,35 +800,41 @@ export function ChatPanel(props: ChatPanelProps) {
           />
           <div className="composer-toolbar">
           <ComposerAttachments
+            dropRef={dropFiles}
             sessionId={sessionId}
             onEnsureSession={props.onEnsureSession}
             selectedIds={props.attachmentSelection ?? []}
             onSelectionChange={props.onAttachmentSelectionChange}
           />
           {!isSending ? <div className="composer-modes" role="group" aria-label="输入方式">
-            <button type="button" aria-pressed={composerMode === "chat"} onClick={()=>setComposerMode("chat")}><MessageSquare size={15}/>对话</button>
-            <button type="button" aria-pressed={composerMode === "search"} onClick={()=>{setComposerMode("search");setRoleSettingsOpen(false);}}><Search size={15}/>搜索</button>
+            <button type="button" aria-label="搜索" title={composerMode === "search" ? "关闭联网搜索" : "联网搜索"}
+              aria-pressed={composerMode === "search"} onClick={() => {
+                setComposerMode(composerMode === "chat" ? "search" : "chat");
+                setRoleSettingsOpen(false);
+                composerRef.current?.focus();
+              }}><Globe size={19}/>{composerMode === "search" && <span>联网搜索</span>}</button>
           </div> : null}
           {isSending && (props.canSteer || props.canQueue) ? <select
             className="composer-research-mode" aria-label="追加方式" value={busyInputMode}
             disabled={props.isSteering} onChange={event => setBusyInputMode(event.target.value as "steer" | "queue")}
           >
             <option value="steer" disabled={!props.canSteer}>调整当前研究</option>
-            <option value="queue" disabled={!props.canQueue}>完成后再做</option>
+            <option value="queue" disabled={!props.canQueue}>暂存到下一轮</option>
           </select> : null}
           {!isSending && composerMode === "chat" && props.onSelectRole ? <button className="chat-role-settings-toggle" type="button"
-            aria-label="对话设置" title="对话设置" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
-            ref={roleSettingsButtonRef} onClick={()=>setRoleSettingsOpen(open=>!open)}><Settings2 size={16}/><span>{!props.selectedRole || props.selectedRole === "auto" ? "选角色" : roleLabel(props.selectedRole)}</span></button> : null}
+            aria-label="对话设置" title="对话设置 · 选择角色" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
+            ref={roleSettingsButtonRef} onClick={()=>setRoleSettingsOpen(open=>!open)}>{!props.selectedRole || props.selectedRole === "auto"
+              ? <Ellipsis size={20}/> : <><Settings2 size={16}/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}
             onSelect={role=>{props.onSelectRole?.(role);setRoleSettingsOpen(false);composerRef.current?.focus();}}
             onClose={()=>{setRoleSettingsOpen(false);roleSettingsButtonRef.current?.focus();}}
           /> : null}
-          <div className="composer-footer">
-            {isSending ? <span id="research-composer-hint" className={`research-composer-hint${(props.canSteer || props.canQueue) && !props.isSteering ? " visually-hidden" : ""}`}>
-              {props.isSteering ? "正在提交补充…" : busyInputMode === "queue" ? "完成后再做；不会修改当前研究的搜索条件" : props.canSteer ? "追加条件将在后续研究中处理" : "本轮暂不支持中途调整，可以选择完成后再做"}
+          {isSending ? <span id="research-composer-hint" className="research-composer-hint">
+              {props.isSteering ? "正在提交补充…" : busyInputMode === "queue" && props.canQueue ? "不改变当前研究，结束后需手动发送" : props.canSteer ? "追加条件将在后续研究中处理" : "本轮暂不支持中途调整"}
             </span> : null}
+          <div className="composer-footer">
             {isSending && input.trim() && (props.canSteer || props.canQueue) ? <button className="send-button" disabled={!canSubmit} title={busyInputMode === "queue" ? "加入下一轮" : "追加要求"} type="submit">
               <ArrowUp size={20}/><span className="visually-hidden">{busyInputMode === "queue" ? "加入下一轮" : "追加要求"}</span>
             </button> : null}
@@ -760,9 +844,9 @@ export function ChatPanel(props: ChatPanelProps) {
                 <span className="visually-hidden">停止</span>
               </button>
             ) : (
-              <button className="send-button" disabled={!input.trim()} title={composerMode === "search" ? "搜索" : "发送"} type="submit">
-                {composerMode === "search" ? <Search size={20}/> : <ArrowUp size={20}/> }
-                <span className="visually-hidden">{composerMode === "search" ? "搜索" : "发送"}</span>
+              <button className="send-button" disabled={!input.trim()} title={composerMode === "search" ? "发送搜索请求" : "发送"} type="submit">
+                <ArrowUp size={20}/>
+                <span className="visually-hidden">{composerMode === "search" ? "发送搜索请求" : "发送"}</span>
               </button>
             )}
           </div>

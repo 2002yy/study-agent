@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from src import llm_spend_guard as spend
+from src.llm_usage import process_usage
 from src.api.models.common import RoleListResponse, RoleResponse
 from src.api.models.settings import RuntimeSettingsPatch, RuntimeSettingsResponse
 from src.constants import (
@@ -40,6 +42,36 @@ from src.mode_manager import (
 router = APIRouter(tags=["settings"])
 
 
+def _budget_snapshot() -> dict[str, int | str]:
+    """Display only. A reservation is an upper bound, never a provider charge."""
+    try:
+        if spend.experiment_id():
+            totals = spend.experiment_spend()
+            if totals is None:
+                return {"scope": "unavailable"}
+            return {
+                "scope": "experiment",
+                "cap_micros": totals["cap_micros"],
+                "reserved_micros": totals["reserved_micros"],
+                "remaining_micros": totals["remaining_micros"],
+                "calls": totals["calls"],
+            }
+        cap = spend.spend_cap_cny()
+        if cap is None:
+            return {"scope": "unconfigured"}
+        limit = round(cap * 1_000_000)
+        reserved = round(spend.spent_cny() * 1_000_000)
+        return {
+            "scope": "process",
+            "cap_micros": limit,
+            "reserved_micros": reserved,
+            "remaining_micros": max(0, limit - reserved),
+        }
+    except Exception:
+        # Settings must remain usable if a ledger is busy or not initialized.
+        return {"scope": "unavailable"}
+
+
 def _runtime_settings_with_external_policy() -> RuntimeSettingsResponse:
     response = runtime_settings_payload()
     stored = load_frontend_settings()
@@ -56,7 +88,11 @@ def _runtime_settings_with_external_policy() -> RuntimeSettingsResponse:
     return RuntimeSettingsResponse(
         settings=settings,
         options=options,
-        runtime_profile=response.runtime_profile,
+        runtime_profile={
+            **response.runtime_profile,
+            "budget": _budget_snapshot(),
+            "process_usage": process_usage(),
+        },
         warnings=response.warnings,
     )
 

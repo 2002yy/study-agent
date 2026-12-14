@@ -774,13 +774,18 @@ button {
 
 .markdown-message pre {
   overflow-x: auto;
-  border-radius: 8px;
-  background: #111b1f;
-  color: #eef7f6;
-  padding: 10px 12px;
+  max-width: 100%;
+  border-radius: 12px;
+  background: #f5f7fa;
+  border: 1px solid #dfe5ec;
+  color: #26374b;
+  padding: 14px 16px;
+  font: inherit;
+  line-height: 1.6;
 }
 
 .markdown-message pre code {
+  font-family: Consolas, "Cascadia Mono", monospace;
   background: transparent;
   color: inherit;
   padding: 0;
@@ -1702,6 +1707,8 @@ button {
 
 .global-notice-content {
   min-width: 0;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 3px;
 }

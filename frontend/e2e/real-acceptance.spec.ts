@@ -48,7 +48,7 @@ async function newSession(page: Page) {
 
 async function waitIdle(page: Page) {
   // The chat/search mode group only renders when no turn is running.
-  await expect(page.getByRole("button", { name: "对话", exact: true })).toBeVisible({
+  await expect(page.getByRole("group", { name: "输入方式" }).getByRole("button", { name: "搜索", exact: true })).toBeVisible({
     timeout: 290_000,
   });
 }

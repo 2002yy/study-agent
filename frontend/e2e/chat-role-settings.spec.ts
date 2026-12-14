@@ -11,7 +11,7 @@ for (const [role, label] of [["march7", "三月七"], ["keqing", "刻晴"], ["na
     await input.fill("保留的学习问题");
     const toggle = page.getByRole("button", { name: "对话设置", exact: true });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(toggle).toHaveText(/选角色|三月七|刻晴|纳西妲|流萤/);
+    await expect(toggle).toHaveAttribute("title", "对话设置 · 选择角色");
     await toggle.click();
     const settings = page.getByRole("region", { name: "对话角色设置" });
     await expect(settings.getByRole("group", { name: "选择对话角色" }).getByRole("button")).toHaveCount(4);

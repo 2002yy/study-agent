@@ -56,7 +56,7 @@ def ocr_transcript(
     path = out_dir / "transcript-ocr.json"
     if not path.exists():
         return {"ok": False, "error_code": "video_ocr_failed",
-                "error": (done.stderr or "OCR produced no transcript")[-300:]}
+                "error": f"OCR produced no transcript (exit {done.returncode})"}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

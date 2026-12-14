@@ -44,6 +44,17 @@ function deferred<T>() {
 }
 
 describe("ComposerAttachments", () => {
+  it("uses the same session upload and readable selection when files are dropped", async () => {
+    const dropRef = {current: null as ((files:FileList)=>void) | null};
+    const select = vi.fn();
+    const file = new File(["hello"], "notes.pdf", {type:"application/pdf"});
+    uploadSessionAttachment.mockResolvedValue(attachment());
+    render(<ComposerAttachments dropRef={dropRef} sessionId="s1" onSelectionChange={select}/>);
+    await act(async () => dropRef.current?.([file] as unknown as FileList));
+    await waitFor(() => expect(select).toHaveBeenCalledWith(["a1"]));
+    expect(uploadSessionAttachment).toHaveBeenCalledWith("s1", file);
+  });
+
   it("does not replace a new session's files with a late listing from the old session", async () => {
     const oldRequest = deferred<Awaited<ReturnType<typeof import("../../api").listSessionAttachments>>>();
     const fromA = attachment({id: "old", thread_id: "s1", filename: "old.md"});

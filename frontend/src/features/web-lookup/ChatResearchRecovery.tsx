@@ -78,8 +78,8 @@ export function ResearchReadPreview({ run }: { run: ResearchLookupResponse | nul
   if (!excerpts.length) return null;
   return (
     <aside aria-label="已读材料（未经核实）" className="memory-note">
-      <div>
-        <strong>已读取的材料 · 未经核实</strong>
+      <details>
+        <summary>已读取的材料 · 未经核实</summary>
         <span>以下仅是来源原文片段，不是本次问题的核实结论，不授予回答发布权限。</span>
         {excerpts.map(item => (
           <p key={item.url}>
@@ -87,7 +87,7 @@ export function ResearchReadPreview({ run }: { run: ResearchLookupResponse | nul
             {"："}<span>{item.excerpt}</span>
           </p>
         ))}
-      </div>
+      </details>
     </aside>
   );
 }
@@ -118,6 +118,8 @@ export function ChatResearchRecovery({
    */
   inlineStatusShown?: boolean;
 }) {
+  if (inlineStatusShown && progress && ["pending", "running"].includes(progress.status) &&
+      run?.run_id === progress.run_id) return null;
   if (!inlineStatusShown && progress && ["pending", "running"].includes(progress.status)) {
     const isDeep = progress.round != null;
     return (
@@ -170,17 +172,19 @@ export function ChatResearchRecovery({
   }
   const runWarnings = (run?.warnings ?? []).filter(Boolean);
   if (!inlineStatusShown && !progress && runWarnings.length) {
-    // A persisted run warning is the honest surface for "this result does not
-    // cover everything that was accepted". It is shown as-is, never summarised
-    // away, and it is the same text any API consumer sees.
+    const technical = runWarnings.filter(w => /^(web_search|web_read|github_\w+):/.test(w));
     return (
       <div className="memory-note warn" role="status">
         <div>
-          {runWarnings.map(warning => (
+          {runWarnings.filter(w => !technical.includes(w)).map(warning => (
             <span className="research-warning-line" key={warning}>
               {warning}
             </span>
           ))}
+          {technical.length > 0 && <details>
+            <summary>部分来源未能读取 · 查看 {technical.length} 条诊断</summary>
+            {technical.map((warning, index) => <span className="research-warning-line" key={index}>{warning}</span>)}
+          </details>}
         </div>
       </div>
     );

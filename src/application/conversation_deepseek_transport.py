@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+import time
 from typing import Any
 
 from src.application.conversation_answer_runner import ModelAnswerRequest
 from src.application.conversation_decision_runner import ModelDecisionRequest
+from src.llm_usage import record_usage
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,15 @@ class DeepSeekConversationTransport:
         if isinstance(request, ModelDecisionRequest):
             options["response_format"] = {"type": "json_object"}
         # No local retry, repair request, tools, or provider fallback.
+        started = time.monotonic()
         response = await scoped.chat.completions.create(**options)
+        record_usage(
+            getattr(response, "usage", None),
+            task_name="conversation_decision" if isinstance(request, ModelDecisionRequest) else "conversation_answer",
+            model=self.model,
+            base_url=str(getattr(scoped, "base_url", "")),
+            seconds=time.monotonic() - started,
+        )
         choices = getattr(response, "choices", None)
         if not isinstance(choices, list) or len(choices) != 1:
             raise ValueError("invalid DeepSeek response")
