@@ -34,11 +34,11 @@ def _turn_model_call_ceiling() -> int:
 
     import os
 
-    raw = os.getenv("RESEARCH_TURN_MAX_MODEL_CALLS", "64")
+    raw = os.getenv("RESEARCH_TURN_MAX_MODEL_CALLS", "192")
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        value = 64
+        value = 192
     return max(8, min(value, 256))
 
 
