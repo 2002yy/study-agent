@@ -1025,3 +1025,20 @@ def test_structured_archive_json_pointer_escaping_and_paging():
     assert archive.inspect({"result_id": key, "path": "/a~1b~0c/-1"})["ok"] is False
     assert archive.record("github_structure", {}, {"ok": False, "error": "failed"}) == {"ok": False, "error": "failed"}
     assert len(archive.records) == 1
+
+
+def test_browser_views_have_distinct_cached_read_identities():
+    executed = []
+    def execute(_name, arguments):
+        executed.append(arguments.get("browser_view"))
+        return {"ok": True, "url": arguments["url"], "content": "Rendered body " * 100}
+
+    budget = _budget_for(execute)
+    base = {"url": "https://example.org/article", "mode": "browse"}
+    first = budget("web_read", {**base, "browser_view": {"scroll_steps": 1}})
+    second = budget("web_read", {**base, "browser_view": {"scroll_steps": 2}})
+    again = budget("web_read", {**base, "browser_view": {"scroll_steps": 1}})
+    assert first["read_id"] != second["read_id"]
+    assert again["cached"] is True
+    assert executed == [{"scroll_steps": 1}, {"scroll_steps": 2}]
+    assert budget.snapshot()["reads"] == 2
