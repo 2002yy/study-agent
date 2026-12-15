@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.web.tool_evidence import _public_url
+from src.news.url_normalizer import canonicalize_url
+
 
 RESEARCH_CATALOG_TOOL = {
     "type": "function",
@@ -71,6 +74,25 @@ class ResearchCatalog:
         self.candidates: dict[str, dict[str, Any]] = {}
         self.read_attempts: dict[str, dict[str, Any]] = {}
 
+    def _candidate(self, item: dict[str, Any], origin: dict[str, str]) -> None:
+        try:
+            url = _public_url(item.get("url") or item.get("link"))
+        except ValueError:
+            return
+        if not url:
+            return
+        # Keep the actual discovered URL and its provenance, not a fabricated
+        # canonical destination. Canonical keys are only for deduplication.
+        key = canonicalize_url(url) or url
+        candidate = self.candidates.setdefault(key, {
+            "url": url, "title": _text(item.get("title") or item.get("text"), 300),
+            "origins": [],
+        })
+        if not candidate["title"]:
+            candidate["title"] = _text(item.get("title") or item.get("text"), 300)
+        if origin not in candidate["origins"]:
+            candidate["origins"].append(origin)
+
     def record(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
         if result.get("status") in {"duplicate", "budget_exhausted"} or result.get("cached"):
             return
@@ -87,16 +109,7 @@ class ResearchCatalog:
             if row not in self.searches:
                 self.searches.append(row)
             for item in results:
-                url = str(item.get("url") or item.get("link") or "").strip()
-                if not url:
-                    continue
-                # No snippets: discovery is not evidence.
-                candidate = self.candidates.setdefault(url, {
-                    "url": url, "title": _text(item.get("title"), 300),
-                    "query": query, "site_key": site,
-                })
-                if not candidate["title"]:
-                    candidate["title"] = _text(item.get("title"), 300)
+                self._candidate(item, {"kind": "search", "query": query, "site_key": site})
         elif name == "web_read":
             url = str(arguments.get("url") or result.get("url") or "").strip()
             if not url:
@@ -116,6 +129,15 @@ class ResearchCatalog:
                 "comment_page": arguments.get("comment_page"),
                 "reason": _text(result.get("error_code") or result.get("error") or result.get("adequacy_reason"), 300),
             }
+            # Follow only links actually extracted by the existing reader from
+            # a usable body. A challenge page cannot seed new investigation.
+            if usable:
+                for item in result.get("links") or []:
+                    if isinstance(item, dict):
+                        self._candidate(item, {
+                            "kind": "read_link", "url": str(result.get("url") or url),
+                            "read_id": read_id,
+                        })
 
     def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
         view = arguments.get("view")
@@ -128,12 +150,12 @@ class ResearchCatalog:
             # still retains the history and each section/window separately.
             statuses: dict[str, str] = {}
             for read in self.read_attempts.values():
-                url = read["url"]
-                if statuses.get(url) != "usable":
-                    statuses[url] = read["status"]
+                key = canonicalize_url(read["url"]) or read["url"]
+                if statuses.get(key) != "usable":
+                    statuses[key] = read["status"]
             rows = [
-                {**item, "status": statuses.get(url, "unread")}
-                for url, item in self.candidates.items()
+                {**item, "status": statuses.get(key, "unread")}
+                for key, item in self.candidates.items()
             ]
         else:
             return {"ok": False, "error": "view must be searches, candidates or reads"}
