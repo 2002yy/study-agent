@@ -872,7 +872,12 @@ def test_catalog_and_duplicate_suppression_survive_same_question_resume():
         "status": "ok", "results": [{"url": "https://example.org/retry", "title": "Retry succeeded"}],
     })
     gate.seed_catalog(calls, same_question=True)
-    assert gate("web_search", {"query": "old query"})["reason"] == "duplicate_query"
+    cached = gate("web_search", {"query": "old query"})
+    assert cached["status"] == "ok"
+    assert cached["cached"] and cached["resumed"]
+    assert cached["results"][0]["url"] == "https://example.org/old"
+    assert not cached.get("error")
+    assert gate.snapshot()["searches"] == 0
     assert gate("web_search", {"query": "retry query"})["status"] == "ok"
     assert gate("research_catalog", {"view": "candidates"})["total"] == 2
     assert gate("research_catalog", {"view": "searches"})["total"] == 3
