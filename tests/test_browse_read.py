@@ -358,3 +358,71 @@ def test_failed_browser_first_attempt_is_not_repeated_after_http_failure(monkeyp
     assert actual_url == url and chars == 1234
     assert 0 < remaining <= 5
     assert options == {"include_discussion": True, "max_comments": 7}
+
+
+def test_bounded_browser_view_returns_real_links_and_pagination(monkeypatch):
+    calls = []
+    def run(script, url, timeout, **kwargs):
+        calls.append(script)
+        assert '"scroll_steps": 3' in script
+        assert '"expand_details": true' in script
+        assert 'normalized.slice(500, 500 + limit)' in script
+        return {"value": {
+            "url": "https://example.com/thread?page=2",
+            "text": "Rendered body " * 60, "total_text_chars": 3000,
+            "browser_view": {"scroll_steps": 3, "expanded_details": 2, "text_offset": 500},
+            "links": [
+                {"url": "https://example.com/reply", "title": "Read reply"},
+                {"url": "http://127.0.0.1/admin", "title": "Private"},
+            ],
+            "next_url": "https://example.com/thread?page=3",
+        }}, ""
+    monkeypatch.setattr(browse_read, "_execute", run)
+    result = read_browse("https://example.com/thread?page=2", max_chars=500,
+                         include_discussion=True,
+                         browser_view={"scroll_steps": 3, "expand_details": True, "text_offset": 500})
+    assert result["ok"]
+    assert result["browser_view"]["next_text_offset"] == 1000
+    assert result["browser_view"]["expanded_details"] == 2
+    assert result["links"] == [{"url": "https://example.com/reply", "title": "Read reply"}]
+    assert result["discussion_scope"]["page"] == 2
+    assert len(calls) == 1
+
+
+def test_browser_view_rejects_unbounded_or_executable_options(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("invalid view must never execute")
+    monkeypatch.setattr(browse_read, "_execute", refuse)
+    for view in ({"scroll_steps": 13}, {"scroll_steps": True}, {"text_offset": -1},
+                 {"expand_details": "true"}, {"code": "alert(1)"}):
+        assert read_browse("https://example.com/", browser_view=view)["error_code"] == "browse_invalid_view"
+
+
+def test_challenge_never_returns_body_or_links(monkeypatch):
+    monkeypatch.setattr(browse_read, "_execute", lambda *a, **kw: ({
+        "value": {"url": "https://example.com/", "challenge": True,
+                  "text": "challenge " * 100,
+                  "links": [{"url": "https://example.com/other", "title": "Other"}]},
+    }, ""))
+    result = read_browse("https://example.com/", browser_view={"scroll_steps": 1})
+    assert not result["ok"]
+    assert result["error_code"] == "browse_challenge"
+    assert "links" not in result and "content" not in result
+
+
+def test_explicit_browse_view_bypasses_platform_reader(monkeypatch):
+    from src.web import platform_readers
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
+    monkeypatch.setattr(platform_readers, "detect", lambda _: True)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("explicit browser request must not use platform reader")
+    monkeypatch.setattr(platform_readers, "read", unexpected)
+    def browser(url, max_chars, timeout, **kwargs):
+        assert kwargs["browser_view"] == {"scroll_steps": 2}
+        return {"ok": True, "url": url, "method": "browse", "content": "body " * 100}
+    monkeypatch.setattr(tool_gateway, "_browse_read", browser)
+    gateway = GeneralWebGateway()
+    assert gateway.read("https://example.com/article", mode="browse",
+                        browser_view={"scroll_steps": 2})["ok"]
+    assert gateway.read("https://example.com/article", mode="http",
+                        browser_view={"scroll_steps": 2})["error_code"] == "invalid_mode"
