@@ -469,17 +469,30 @@ class AutonomousToolBudget:
         with self._lock:
             return self._coverage.unresolved(known_refs)
 
+    def reviewed_coverage(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.reviewed(known_refs)
+
     def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             result = self._coverage.update(arguments.get("items"))
             if not result.get("ok"):
                 return result
             items = self._coverage.snapshot()
+        try:
+            offset = max(0, int(arguments.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        # Full rows are pageable so long research does not lose older claims.
+        # The compact overview is independent of the page.
+        page = items[offset:offset + 4]
         return {
             "ok": True,
             "kind": "research_coverage",
             "count": len(items),
-            "summary": coverage_summary(items),
+            "summary": coverage_summary(items, max_chars=2000),
+            "items": page,
+            "next_offset": offset + len(page) if offset + len(page) < len(items) else None,
         }
 
     def tasks_snapshot(self) -> list[dict[str, str]]:
