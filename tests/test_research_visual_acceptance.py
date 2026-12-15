@@ -71,6 +71,23 @@ def test_each_delivered_batch_needs_its_own_observation():
     assert research_completion_gap(calls, "The research is complete.", "stop") is None
 
 
+
+def test_replayed_request_supersedes_old_unrecorded_frame():
+    def reader(arguments, deadline):
+        result, images = _reader(arguments, deadline)
+        ident = result["frames"][0]["frame_id"]
+        replacement = "F" + "9" * 20
+        result["frames"][0]["frame_id"] = replacement
+        return result, {replacement: images[ident]}
+
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    older = _sample(workspace, 20)
+    replacement = VisualWorkspace(enabled=True, reader=reader)
+    replay = _sample(replacement, 20)
+    note = _note(replacement, "F" + "9" * 20, "Re-inspected after resume.")
+    assert research_completion_gap([older, replay, note], "Complete.", "stop") is None
+
+
 def test_real_autonomous_loop_retains_both_batches_through_draft(monkeypatch):
     from src.tools import research_budget
 
