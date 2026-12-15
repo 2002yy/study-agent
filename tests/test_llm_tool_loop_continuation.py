@@ -218,7 +218,7 @@ def test_turn_ceiling_is_configurable_and_not_six(monkeypatch) -> None:
     from src.application.chat_research_publication import _turn_model_call_ceiling
 
     monkeypatch.delenv("RESEARCH_TURN_MAX_MODEL_CALLS", raising=False)
-    assert _turn_model_call_ceiling() == 64
+    assert _turn_model_call_ceiling() == 192
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "16")
     assert _turn_model_call_ceiling() == 16
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "1")
@@ -234,10 +234,12 @@ def test_autonomous_budget_leaves_a_wide_answer_window() -> None:
 
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert normal.max_model_calls == 12
-    assert deep.max_model_calls == 30
-    assert normal.max_seconds == 300
-    assert deep.max_seconds == 1800
+    assert normal.max_model_calls == normal.max_rounds == 48
+    assert deep.max_model_calls == deep.max_rounds == 96
+    assert normal.max_seconds == 1200
+    assert deep.max_seconds == 3600
+    assert (normal.max_searches, normal.max_reads, normal.max_tool_calls) == (48, 96, 160)
+    assert (deep.max_searches, deep.max_reads, deep.max_tool_calls) == (96, 192, 320)
     assert ANSWER_GENERATION_RESERVE_SECONDS >= 180
     assert _answer_spend_reserve_cny(deep=True) > _answer_spend_reserve_cny(deep=False)
 
@@ -272,9 +274,10 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
     elif scenario == "declines_hint":
         responses.append(_text_only(first_stop))
     elif scenario == "model_quota":
-        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "4")
+        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "3")
     else:
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
+        responses.append(_text_only("RESEARCH_BLOCKED: search_quota prevents locating an original report"))
     client = _Client(responses)
     _install(monkeypatch, client)
 
@@ -310,6 +313,278 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
         assert "碰撞体创建" in trace.final_text
         assert original in trace.context_block()
     else:
-        assert client.calls == (4 if scenario == "declines_hint" else 3)
-        assert trace.final_text == first_stop
+        assert client.calls == (3 if scenario == "model_quota" else 4)
+        if scenario != "search_quota":
+            assert trace.final_text == first_stop
         assert original not in trace.context_block()
+        if scenario == "model_quota":
+            assert trace.stop_reason == "model_call_budget"
+        elif scenario == "search_quota":
+            assert trace.stop_reason == "search_quota"
+
+
+def test_research_can_follow_many_new_routes_after_unsuccessful_attempts(monkeypatch):
+    """Negative results do not consume a fixed allowance of completion reminders."""
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    source = "https://example.org/original"
+    responses = []
+    for i in range(5):
+        responses.extend([
+            _text_only(f"RESEARCH_NEXT: missing benchmark, try independent route {i}"),
+            _tool_call(arguments=f'{{"query":"benchmark route {i}"}}'),
+        ])
+    responses.extend([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _text_only("The original benchmark reports 20 ms."),
+    ])
+    client = _Client(responses)
+    _install(monkeypatch, client)
+    searches = []
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            searches.append(query)
+            return {
+                "status": "ok" if len(searches) == 5 else "empty",
+                "results": [{"title": "Original benchmark", "url": source}] if len(searches) == 5 else [],
+            }
+
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Original measured latency: 20 ms."}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert len(searches) == 5
+    assert client.calls == 12
+    assert trace.stop_reason == "completed"
+    assert source in trace.context_block()
+
+
+@pytest.mark.parametrize("scenario", ["same_draft", "explicit_blocker", "quota_refusal"])
+def test_research_reports_partial_stop_instead_of_completed(monkeypatch, scenario):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    responses = [_tool_call(arguments='{"query":"first benchmark"}')]
+    if scenario == "same_draft":
+        responses += [
+            _text_only("RESEARCH_NEXT: try an independent benchmark"),
+            _text_only("RESEARCH_NEXT: try an independent benchmark"),
+        ]
+    elif scenario == "explicit_blocker":
+        responses += [_text_only("RESEARCH_BLOCKED: all permitted sources require login")]
+    else:
+        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
+        responses += [
+            _tool_call(arguments='{"query":"independent benchmark"}'),
+            _text_only("RESEARCH_BLOCKED: search quota prevented further investigation"),
+        ]
+    client = _Client(responses)
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "empty", "results": []}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason != "completed"
+    final = service.traces[-1][1]
+    assert final["stop_reason"] == "sources_partially_read"
+    assert final["continuity"]["research_stop"]["reason"] == trace.stop_reason
+    if scenario == "quota_refusal":
+        assert final["continuity"]["research_stop"]["quota_refusals"] == ["search_quota"]
+
+
+def test_turn_ceiling_reserves_generation_capacity(monkeypatch):
+    from src.tools.research_budget import autonomous_budget
+
+    monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "8")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "160")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_ROUNDS", "160")
+    budget = autonomous_budget(False)
+    assert budget.max_model_calls == budget.max_rounds == 4
+
+
+def test_route_signatures_ignore_duplicate_and_irrelevant_query_variations():
+    from src.tools.research_budget import research_route_signatures
+
+    def search(query, result, **kwargs):
+        return {"name": "web_search", "arguments": {"query": query, **kwargs}, "result": result}
+
+    empty = {"status": "empty", "results": []}
+    first = search("benchmark latency", empty)
+    duplicate = search("BENCHMARK   latency", {"status": "duplicate"})
+    equivalent = search("BENCHMARK latency", empty, max_results=10)
+    independent = search("benchmark latency", empty, site_key="github")
+    found = search("benchmark latency", {"status": "ok", "results": [{"url": "https://example.org/report"}]})
+    assert len(research_route_signatures([first, duplicate, equivalent])) == 1
+    assert len(research_route_signatures([first, independent, found])) == 3
+
+
+def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    client = _Client([_tool_call(arguments='{"query":"same route"}') for _ in range(12)])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "empty", "results": []}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert trace.stop_reason == "repeated_routes"
+    assert client.calls == 7
+    assert "Repeated effective retrieval routes" in trace.continuity_gap
+    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
+
+
+def test_long_research_state_retains_latest_read_and_next_action():
+    from src.tools.web_agent import build_research_state
+
+    searches = [
+        {"name": "web_search", "arguments": {"query": "old query " + str(i) + " x" * 60},
+         "result": {"status": "empty", "results": []}}
+        for i in range(48)
+    ]
+    evidence = searches + [
+        {"name": "web_read", "arguments": {"url": "https://example.org/latest"},
+         "result": {"ok": True, "content": "actual benchmark evidence " * 100,
+                    "url": "https://example.org/latest", "source_id": "S99", "read_id": "R99"}}
+    ]
+    state = build_research_state(evidence, next_round=50, max_rounds=96)
+    assert "S99 R99" in state
+    assert "48 searches" in state
+    assert "next:" in state
+
+
+def _coverage_call(*items):
+    import json
+
+    return _tool_call("research_coverage", json.dumps({"items": list(items)}))
+
+
+def _claim(key, status, refs=(), next_route=""):
+    return {
+        "id": key,
+        "question": f"Check {key}",
+        "status": status,
+        "assessment": f"Assessment for {key}",
+        "evidence_refs": list(refs),
+        "next_route": next_route,
+    }
+
+
+def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    docs = "https://example.org/docs"
+    report = "https://example.org/benchmark"
+    client = _Client([
+        _coverage_call(_claim("api", "open", next_route="read docs")),
+        _tool_call("web_read", f'{{"url":"{docs}"}}'),
+        _coverage_call(_claim("api", "supported", ["R01"])),
+        _text_only("RESEARCH_COMPLETE: documented API is understood"),
+        _coverage_call(_claim("performance", "open", next_route="find measured report")),
+        _tool_call("web_read", f'{{"url":"{report}"}}'),
+        _coverage_call(_claim("performance", "supported", ["R02"])),
+        _text_only("RESEARCH_READY: API is documented; measured report says 20 ms."),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {
+                "ok": True, "url": url, "title": "Original source",
+                "content": "Measured latency is 20 ms." if url == report else "The API supports the documented operation.",
+            }
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research the API and benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason == "completed"
+    assert client.calls == 8
+    assert len(service.created) == 1
+    assert len(service.begun) == 1
+    assert trace.synthesis_review["started"] and trace.synthesis_review["ready"]
+    assert "20 ms" in trace.synthesis_review["outline"]
+    assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}
+    assert report in trace.context_block()
+    assert docs in trace.context_block()
+    assert any(
+        "Before publication, act as the answer writer" in message.get("content", "")
+        for message in client.requests[-1]["messages"]
+        if message["role"] == "user"
+    )
+    final = service.traces[-1][1]["continuity"]
+    assert final["research_stop"]["synthesis_ready"]
+    assert len(final["coverage"]) == 2
+
+
+def test_unresolved_coverage_is_not_hidden_by_a_completion_marker(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    source = "https://example.org/docs"
+    client = _Client([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _coverage_call(_claim("benchmark", "supported", ["R99"])),
+        _text_only("RESEARCH_COMPLETE: supposedly done"),
+        _text_only("RESEARCH_BLOCKED: routes_exhausted benchmark source unavailable"),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Documentation describes the API."}
+
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason == "routes_exhausted"
+    assert not trace.synthesis_review["ready"]
+    assert any(
+        "invalid evidence references" in message.get("content", "")
+        for message in client.requests[-1]["messages"] if message["role"] == "user"
+    )
+
+
+def test_draft_review_shares_existing_call_ceiling(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "2")
+    source = "https://example.org/docs"
+    client = _Client([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _text_only("RESEARCH_COMPLETE: preliminary answer"),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Read-backed material."}
+
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    trace = agent.resolve("Research API details", research_intent=True)
+
+    assert trace.stop_reason == "model_call_budget"
+    assert trace.synthesis_review["started"] and not trace.synthesis_review["ready"]
+    assert trace.model_calls == client.calls == 2
+    assert source in trace.context_block()

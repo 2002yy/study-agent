@@ -9,6 +9,7 @@ model calls and publication.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import time
@@ -16,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from src.env_config import research_turn_model_call_ceiling
+from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
@@ -54,31 +57,34 @@ def autonomous_budget(deep: bool) -> AutonomousBudget:
 
     prefix = "WEB_AUTONOMOUS_DEEP" if deep else "WEB_AUTONOMOUS"
     max_model_calls = _env_int(
-        f"{prefix}_MAX_MODEL_CALLS", 30 if deep else 12, minimum=1, maximum=60
+        f"{prefix}_MAX_MODEL_CALLS", 96 if deep else 48, minimum=1, maximum=160
     )
+    # Keep calls available for answer generation under an explicit small
+    # turn-wide ceiling. The spend ledger is unchanged.
+    max_model_calls = min(max_model_calls, research_turn_model_call_ceiling() - 4)
     return AutonomousBudget(
-        max_rounds=_env_int(
+        max_rounds=min(max_model_calls, _env_int(
             f"{prefix}_MAX_ROUNDS",
             max_model_calls,
             minimum=1,
-            maximum=60,
-        ),
+            maximum=160,
+        )),
         max_searches=_env_int(
-            f"{prefix}_MAX_SEARCHES", 30 if deep else 12, minimum=1, maximum=60
+            f"{prefix}_MAX_SEARCHES", 96 if deep else 48, minimum=1, maximum=192
         ),
         max_reads=_env_int(
-            f"{prefix}_MAX_READS", 60 if deep else 20, minimum=1, maximum=80
+            f"{prefix}_MAX_READS", 192 if deep else 96, minimum=1, maximum=320
         ),
         max_model_calls=max_model_calls,
         max_tool_calls=_env_int(
-            f"{prefix}_MAX_TOOL_CALLS", 120 if deep else 40, minimum=1, maximum=200
+            f"{prefix}_MAX_TOOL_CALLS", 320 if deep else 160, minimum=1, maximum=512
         ),
         max_seconds=float(
             _env_int(
                 f"{prefix}_MAX_SECONDS",
-                1800 if deep else 300,
+                3600 if deep else 1200,
                 minimum=30,
-                maximum=3600,
+                maximum=7200,
             )
         ),
     )
@@ -156,6 +162,7 @@ class AutonomousToolBudget:
         self._source_counter = 0
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._read_counter = 0
+        self._coverage = ResearchCoverage()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -449,6 +456,45 @@ class AutonomousToolBudget:
             "summary": summary,
         }
 
+    def seed_coverage(self, items: Any) -> None:
+        if isinstance(items, list):
+            with self._lock:
+                self._coverage.update(items)
+
+    def coverage_snapshot(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.snapshot()
+
+    def coverage_gaps(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.unresolved(known_refs)
+
+    def reviewed_coverage(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.reviewed(known_refs)
+
+    def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            result = self._coverage.update(arguments.get("items"))
+            if not result.get("ok"):
+                return result
+            items = self._coverage.snapshot()
+        try:
+            offset = max(0, int(arguments.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        # Full rows are pageable so long research does not lose older claims.
+        # The compact overview is independent of the page.
+        page = items[offset:offset + 4]
+        return {
+            "ok": True,
+            "kind": "research_coverage",
+            "count": len(items),
+            "summary": coverage_summary(items, max_chars=2000),
+            "items": page,
+            "next_offset": offset + len(page) if offset + len(page) < len(items) else None,
+        }
+
     def tasks_snapshot(self) -> list[dict[str, str]]:
         with self._lock:
             return [dict(task) for task in self._tasks]
@@ -555,6 +601,7 @@ class AutonomousToolBudget:
                 )
             return {
                 "tasks": [dict(task) for task in self._tasks],
+                "coverage": self._coverage.snapshot(),
                 "sources": sources,
                 "read_ids": list(self._reads_by_id)[-60:],
                 "unusable_reads": len(self._skipped_reads),
@@ -676,7 +723,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks"}:
+        if name in {"research_recall", "research_tasks", "research_coverage"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -691,6 +738,8 @@ class AutonomousToolBudget:
                 }
             if name == "research_recall":
                 return self._recall(arguments)
+            if name == "research_coverage":
+                return self._update_coverage(dict(arguments or {}))
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
@@ -817,3 +866,56 @@ class AutonomousToolBudget:
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than
 #: the retrieval loop and never counts against `max_seconds`.
 ANSWER_GENERATION_RESERVE_SECONDS = 180.0
+
+
+def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[str, str, str]]:
+    """Effective attempted routes and outcomes, not raw tool-call counts.
+
+    Failed but genuinely different attempts count as progress in investigation.
+    Duplicate/refused work does not; a changed outcome on a retried route does.
+    Local recall may advance the investigation after context compression.
+    """
+    signatures: set[tuple[str, str, str]] = set()
+    for row in calls:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "")
+        arguments = row.get("arguments")
+        result = row.get("result")
+        if not isinstance(arguments, dict) or not isinstance(result, dict):
+            continue
+        if not (name in {"web_search", "web_read", "research_recall"} or name.startswith("github_")):
+            continue
+        if result.get("status") in {"duplicate", "budget_exhausted"}:
+            continue
+        if name == "web_read" and result.get("cached"):
+            continue
+        if name == "web_search":
+            route = AutonomousToolBudget._query_key(arguments)
+            outcome: Any = sorted({
+                str(item.get("url") or item.get("link") or "")
+                for item in result.get("results") or []
+                if isinstance(item, dict)
+            })
+        elif name == "web_read":
+            try:
+                chars = int(arguments.get("max_chars") or 8000)
+            except (TypeError, ValueError):
+                chars = 8000
+            route = json.dumps((AutonomousToolBudget._read_identity(arguments), chars), default=str)
+            outcome = str(result.get("content") or result.get("readme") or "")
+        else:
+            route = json.dumps(arguments, sort_keys=True, default=str)
+            outcome = (
+                {key: value for key, value in result.items()
+                 if key not in {"seconds", "duration_ms", "usage", "elapsed_seconds"}}
+                if name.startswith("github_")
+                else result.get("content") or result.get("readme") or result.get("read_id") or ""
+            )
+        summary = (
+            result.get("status"), result.get("ok"), result.get("reason"),
+            result.get("error_code"), result.get("error"), outcome,
+        )
+        digest = hashlib.sha256(json.dumps(summary, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        signatures.add((name, route, digest))
+    return frozenset(signatures)

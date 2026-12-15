@@ -209,8 +209,8 @@ def test_checkpoint_error_is_reported(monkeypatch):
 def test_autonomous_max_model_calls_has_a_wide_runaway_ceiling(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "999")
     monkeypatch.setenv("WEB_AUTONOMOUS_DEEP_MAX_MODEL_CALLS", "999")
-    assert autonomous_budget(deep=True).max_model_calls == 60
-    assert autonomous_budget(deep=False).max_model_calls == 60
+    assert autonomous_budget(deep=True).max_model_calls == 160
+    assert autonomous_budget(deep=False).max_model_calls == 160
 
 
 def test_autonomous_admits_successful_public_reads_without_discovery(monkeypatch):

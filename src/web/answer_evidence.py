@@ -234,29 +234,61 @@ def assemble_answer_evidence(
     *,
     query: str = "",
     limit: int = DEFAULT_TOTAL_CHARS,
+    priority_refs: Sequence[str] = (),
 ) -> str:
     """One bounded block per admitted source, or "" when nothing was admitted."""
 
     limit = max(1000, int(limit))
     sources: list[dict[str, Any]] = []
-    seen_digests: dict[str, int] = {}
+    priorities = set(priority_refs)
     for call in calls:
         url, title, text, method = _source_text(call)
         if not text:
             continue
         digest = _digest(text)
+        result = call.get("result") or {}
+        read_id = str(result.get("read_id") or "")
         source: dict[str, Any] = {
             "url": url,
-            "title": title or url,
+            "title": (title or url)[:300],
             "text": text,
-            "method": method,
+            "method": method[:100],
+            "read_id": read_id,
+            "priority": url in priorities or bool(read_id and read_id in priorities),
             "chars": len(text),
             "digest": digest,
         }
         sources.append(source)
-        seen_digests.setdefault(digest, len(sources) - 1)
     if not sources:
         return ""
+
+    total_sources = len(sources)
+    # Reserve real body space; hundreds of headers must not consume the
+    # entire answer context. Prefer ledger-linked sources, then recent reads.
+    def minimum_cost(source: dict[str, Any]) -> int:
+        return (len(source["url"]) + len(source["title"]) + len(source["method"])
+                + len(source["read_id"]) + 100 + min(source["chars"], 320))
+
+    available = max(0, limit - len(HEADING) - len(COMPRESSED_NOTE) - 100)
+    if sum(minimum_cost(source) for source in sources) > available:
+        ranked = [source for source in sources if source["priority"]]
+        ranked.extend(source for source in reversed(sources) if not source["priority"])
+        selected = []
+        remaining = available
+        for source in ranked:
+            cost = minimum_cost(source)
+            if cost <= remaining:
+                selected.append(source)
+                remaining -= cost
+        sources = selected or ranked[:1]
+    seen_digests: dict[str, int] = {}
+    for index, source in enumerate(sources):
+        seen_digests.setdefault(source["digest"], index)
+    omitted = total_sources - len(sources)
+    omission_note = (
+        f"\n另有 {omitted} 条已获准来源未进入本次压缩正文，完整读取仍保留在研究记录。"
+        if omitted else ""
+    )
 
     terms = tuple(sorted(question_terms(query))) if query.strip() else ()
     if not terms:
@@ -264,6 +296,7 @@ def assemble_answer_evidence(
 
     headers: list[str] = []
     unique_sizes: list[int] = []
+    unique_priorities: list[bool] = []
     for index, source in enumerate(sources, start=1):
         if seen_digests[source["digest"]] != index - 1:
             first = seen_digests[source["digest"]] + 1
@@ -274,7 +307,11 @@ def assemble_answer_evidence(
             )
             continue
         unique_sizes.append(source["chars"])
-        headings = [f"来源 {index}/{len(sources)} {source['url']}"]
+        unique_priorities.append(any(
+            item["priority"] and item["digest"] == source["digest"] for item in sources
+        ))
+        read_label = f" [{source['read_id']}]" if source["read_id"] else ""
+        headings = [f"来源 {index}/{len(sources)} {source['url']}{read_label}"]
         if source["title"] and source["title"] != source["url"]:
             headings.append(f"标题：{source['title']}")
         headings.append(
@@ -285,11 +322,21 @@ def assemble_answer_evidence(
     overhead = (
         len(HEADING)
         + len(COMPRESSED_NOTE)
+        + len(omission_note)
         + 2
         + sum(len(header) + 2 for header in headers)
     )
     body_budget = max(0, limit - overhead)
-    allocations = _water_fill(unique_sizes, body_budget)
+    priority_sizes = [
+        size if important else 0 for size, important in zip(unique_sizes, unique_priorities)
+    ]
+    priority_allocations = (
+        _water_fill(priority_sizes, body_budget // 2)
+        if any(unique_priorities) else [0] * len(unique_sizes)
+    )
+    remaining_sizes = [size - value for size, value in zip(unique_sizes, priority_allocations)]
+    shared = _water_fill(remaining_sizes, body_budget - sum(priority_allocations))
+    allocations = [value + extra for value, extra in zip(priority_allocations, shared)]
 
     blocks: list[str] = []
     unique_index = 0
@@ -306,13 +353,13 @@ def assemble_answer_evidence(
         else:
             blocks.append(header)
 
-    text = f"{HEADING}\n\n" + "\n\n".join(blocks) + f"\n\n{COMPRESSED_NOTE}"
+    text = f"{HEADING}\n\n" + "\n\n".join(blocks) + f"\n\n{COMPRESSED_NOTE}{omission_note}"
     if len(text) <= limit:
         return text
     # Only a pathological source header set can land here; keep the cut on a
     # unit boundary instead of slicing a source mid-sentence, and reserve room
     # for the closing note so the result still respects the limit.
-    note = f"\n{COMPRESSED_NOTE}"
+    note = f"\n{COMPRESSED_NOTE}{omission_note}"
     cut = max(0, limit - len(note))
     return text[:cut].rsplit("\n\n", 1)[0] + note
 
