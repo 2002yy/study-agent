@@ -18,6 +18,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from src.env_config import research_turn_model_call_ceiling
+from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
@@ -161,6 +162,7 @@ class AutonomousToolBudget:
         self._source_counter = 0
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._read_counter = 0
+        self._coverage = ResearchCoverage()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -454,6 +456,32 @@ class AutonomousToolBudget:
             "summary": summary,
         }
 
+    def seed_coverage(self, items: Any) -> None:
+        if isinstance(items, list):
+            with self._lock:
+                self._coverage.update(items)
+
+    def coverage_snapshot(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.snapshot()
+
+    def coverage_gaps(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._coverage.unresolved(known_refs)
+
+    def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            result = self._coverage.update(arguments.get("items"))
+            if not result.get("ok"):
+                return result
+            items = self._coverage.snapshot()
+        return {
+            "ok": True,
+            "kind": "research_coverage",
+            "count": len(items),
+            "summary": coverage_summary(items),
+        }
+
     def tasks_snapshot(self) -> list[dict[str, str]]:
         with self._lock:
             return [dict(task) for task in self._tasks]
@@ -560,6 +588,7 @@ class AutonomousToolBudget:
                 )
             return {
                 "tasks": [dict(task) for task in self._tasks],
+                "coverage": self._coverage.snapshot(),
                 "sources": sources,
                 "read_ids": list(self._reads_by_id)[-60:],
                 "unusable_reads": len(self._skipped_reads),
@@ -681,7 +710,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks"}:
+        if name in {"research_recall", "research_tasks", "research_coverage"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -696,6 +725,8 @@ class AutonomousToolBudget:
                 }
             if name == "research_recall":
                 return self._recall(arguments)
+            if name == "research_coverage":
+                return self._update_coverage(dict(arguments or {}))
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
