@@ -744,6 +744,8 @@ class WebToolTrace:
     usage: dict[str, Any] = field(default_factory=dict)
     #: Wall-clock research time, excluding final answer generation.
     research_seconds: float = 0.0
+    research_coverage: tuple[dict[str, Any], ...] = ()
+    synthesis_review: dict[str, Any] = field(default_factory=dict)
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
@@ -898,6 +900,8 @@ class WebToolTrace:
                 dict(call) for call in self.resume_calls if isinstance(call, dict)
             ],
             "continuity_gap": self.continuity_gap,
+            "research_coverage": [dict(item) for item in self.research_coverage],
+            "synthesis_review": dict(self.synthesis_review),
             "usage": dict(self.usage),
             "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),
