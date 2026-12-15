@@ -943,6 +943,7 @@ def run_tool_loop(
     return_partial_on_cancel: bool = False,
     stop_state: dict[str, Any] | None = None,
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
+    round_stop_check: Callable[[], str | None] | None = None,
     completion_check: (
         Callable[[list[dict[str, Any]], str, str], str | None] | None
     ) = None,
@@ -1225,5 +1226,10 @@ def run_tool_loop(
             if return_partial_on_cancel:
                 return evidence
             raise RuntimeError("tool_loop_cancelled")
+        if round_stop_check is not None:
+            reason = round_stop_check()
+            if reason:
+                mark_stop(reason)
+                return evidence
     mark_stop("max_rounds")
     return evidence
