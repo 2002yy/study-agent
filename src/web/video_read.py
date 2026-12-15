@@ -481,7 +481,7 @@ def _content(transcript: list[dict[str, Any]], ocr: dict[str, Any] | None) -> st
     text = "\n".join(lines)[:2000]
     if not text:
         return speech
-    return f"[画面字幕 OCR]\n{text}\n\n[语音转写]\n{speech}"
+    return f"[画面字幕 OCR]\n{text}" + (f"\n\n[语音转写]\n{speech}" if speech else "")
 
 
 def _meta_timeout(remaining: float) -> float:
@@ -537,7 +537,7 @@ def _store_ocr(cache: Path, ocr: dict[str, Any]) -> None:
         pass
 
 
-def _read_cache(cache: Path, max_chars: int) -> dict[str, Any] | None:
+def _read_cache(cache: Path, max_chars: int, *, allow_ocr_only: bool = False) -> dict[str, Any] | None:
     try:
         cached = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -547,7 +547,9 @@ def _read_cache(cache: Path, max_chars: int) -> dict[str, Any] | None:
         return None
     transcript = _trim(rows, max(500, min(int(max_chars), 40_000)))
     if not transcript:
-        return None
+        ocr = cached.get("ocr") or {}
+        if not allow_ocr_only or not ocr.get("ok") or not _content([], ocr):
+            return None
     available = int(cached.get("available_chars") or 0)
     if available <= 0:
         available = sum(len(str(row.get("text") or "").strip())
@@ -597,12 +599,12 @@ def read_video(
     # poison a later, larger read of the same section.
     cache = _cache_root() / f"bili-{video_id}-p{part}-{start}-{seconds}.json"
     deadline = time.monotonic() + float(timeout)
-    cached = _read_cache(cache, max_chars)
+    cached = _read_cache(cache, max_chars, allow_ocr_only=include_ocr)
     if cached is not None and (not include_ocr or cached.get("ocr")):
         return _checked_video(cached)
     with media_section(cache, deadline) as admitted:
         if not admitted:
-            cached = _read_cache(cache, max_chars)
+            cached = _read_cache(cache, max_chars, allow_ocr_only=include_ocr)
             if cached is not None:
                 if not include_ocr or cached.get("ocr"):
                     return _checked_video(cached)
@@ -621,7 +623,7 @@ def _read_bili_section(
     max_chars: int, include_ocr: bool, deadline: float,
 ) -> dict[str, Any]:
     # Another request may have published speech or an OCR upgrade while we waited.
-    cached = _read_cache(cache, max_chars)
+    cached = _read_cache(cache, max_chars, allow_ocr_only=include_ocr)
     if cached is not None:
         if not include_ocr or cached.get("ocr"):
             return _checked_video(cached)
@@ -670,6 +672,7 @@ def _read_bili_section(
 
         rows: list[dict[str, Any]] | None = None
         method = ""
+        speech_error: dict[str, Any] | None = None
         try:
             rows = _transcript_from_subtitles(target, meta, work, deadline)
             if rows:
@@ -694,10 +697,20 @@ def _read_bili_section(
                     target, download["error_code"], download.get("error") or "media download failed"
                 )
             media = download["path"]
-            result = _transcribe_media(media, work, start, deadline)
+            try:
+                result = _transcribe_media(media, work, start, deadline)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                result = {"error_code": "video_asr_failed", "error": type(exc).__name__}
             if "error_code" in result:
-                return _failure(target, result["error_code"], result.get("error") or "audio read failed")
-            rows = result["rows"]
+                speech_error = {
+                    "error_code": result["error_code"],
+                    "error": result.get("error") or "audio read failed",
+                }
+                if not include_ocr:
+                    return _failure(target, speech_error["error_code"], speech_error["error"])
+                rows = []
+            else:
+                rows = result["rows"]
             method = "sensevoice"
         elif include_ocr:
             media = None
@@ -719,7 +732,11 @@ def _read_bili_section(
         full = _trim(rows, 40_000)
         transcript = _trim(full, max(500, min(int(max_chars), 40_000)))
         if not transcript:
-            return _failure(target, "video_no_transcript", "the video produced no speech")
+            speech_error = speech_error or {
+                "error_code": "video_no_transcript", "error": "the section produced no speech",
+            }
+            if not (ocr and ocr.get("ok") and _content([], ocr)):
+                return _failure(target, speech_error["error_code"], speech_error["error"])
         available_chars = sum(
             len(str(row.get("text") or "").strip())
             for row in rows if isinstance(row, dict)
@@ -747,7 +764,7 @@ def _read_bili_section(
             "content": _content(transcript, ocr),
             "chars": kept_chars,
             "sources": {
-                "speech": method,
+                "speech": method if transcript else "",
                 "ocr": "ocr" if (ocr and ocr.get("ok")) else "",
             },
             "scope": {
@@ -755,11 +772,14 @@ def _read_bili_section(
                 "seconds": seconds,
                 "may_be_partial": bool(
                     start > 0 or not duration or duration > start + seconds or chars_truncated
+                    or speech_error is not None
                 ),
                 "chars_truncated": chars_truncated,
             },
             "cached": False,
         }
+        if speech_error is not None:
+            result["speech_error"] = speech_error
         if include_ocr:
             ocr_ok = bool(ocr and ocr.get("ok"))
             result["ocr"] = ocr if ocr_ok else None
