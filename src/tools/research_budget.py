@@ -232,6 +232,7 @@ class AutonomousToolBudget:
             bool(arguments.get("include_discussion", False)),
             integer("max_comments", 0),
             integer("audio_seconds", 240),
+            json.dumps(arguments.get("browser_view"), sort_keys=True, default=str),
         )
 
     def _record_read(
