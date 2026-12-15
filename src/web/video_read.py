@@ -339,23 +339,29 @@ def _transcript_from_subtitles(
 
 def _download_section(
     url: str, work: Path, start: int, seconds: int, *,
-    video: bool, deadline: float,
+    video: bool, deadline: float, visual_height: int | None = None,
 ) -> dict[str, Any]:
-    """One media download for this section; video also serves OCR."""
+    """One bounded media section; pure visual inspection needs no audio."""
 
     remaining = deadline - time.monotonic()
     if remaining < _MIN_BUDGET:
         return {"error_code": "video_no_budget", "error": "no time left for the media"}
     target = work / ("clip.%(ext)s" if video else "audio.%(ext)s")
     fmt = "bv*[height<=480]+ba/b[height<=480]" if video else "ba/b"
+    options: list[str] = []
+    if visual_height is not None:
+        if not video or visual_height not in (480, 1080):
+            raise ValueError("invalid visual section height")
+        fmt = f"bv[height<={visual_height}]/b[height<={visual_height}]"
+        options = ["--no-playlist"]
     done = _run(
-        ["yt-dlp", "--download-sections", f"*{start}-{start + seconds}",
+        ["yt-dlp", *options, "--download-sections", f"*{start}-{start + seconds}",
          "-f", fmt, "-o", str(target), url],
         remaining,
     )
     pattern = "clip.*" if video else "audio.*"
     files = [path for path in work.glob(pattern) if path.suffix not in {".part"}]
-    if not files:
+    if not files or (visual_height is not None and done.returncode):
         return {"error_code": "video_no_audio" if not video else "video_no_media",
                 "error": f"no media track (exit {done.returncode})"}
     return {"path": files[0]}
