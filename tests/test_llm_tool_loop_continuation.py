@@ -319,3 +319,84 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
             assert trace.stop_reason == "model_call_budget"
         elif scenario == "search_quota":
             assert trace.stop_reason == "search_quota"
+
+
+def test_research_can_follow_many_new_routes_after_unsuccessful_attempts(monkeypatch):
+    """Negative results do not consume a fixed allowance of completion reminders."""
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    source = "https://example.org/original"
+    responses = []
+    for i in range(5):
+        responses.extend([
+            _text_only(f"RESEARCH_NEXT: missing benchmark, try independent route {i}"),
+            _tool_call(arguments=f'{{"query":"benchmark route {i}"}}'),
+        ])
+    responses.extend([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _text_only("The original benchmark reports 20 ms."),
+    ])
+    client = _Client(responses)
+    _install(monkeypatch, client)
+    searches = []
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            searches.append(query)
+            return {
+                "status": "ok" if len(searches) == 5 else "empty",
+                "results": [{"title": "Original benchmark", "url": source}] if len(searches) == 5 else [],
+            }
+
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Original measured latency: 20 ms."}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert len(searches) == 5
+    assert client.calls == 12
+    assert trace.stop_reason == "completed"
+    assert source in trace.context_block()
+
+
+@pytest.mark.parametrize("scenario", ["same_draft", "explicit_blocker", "quota_refusal"])
+def test_research_reports_partial_stop_instead_of_completed(monkeypatch, scenario):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    responses = [_tool_call(arguments='{"query":"first benchmark"}')]
+    if scenario == "same_draft":
+        responses += [
+            _text_only("RESEARCH_NEXT: try an independent benchmark"),
+            _text_only("RESEARCH_NEXT: try an independent benchmark"),
+        ]
+    elif scenario == "explicit_blocker":
+        responses += [_text_only("RESEARCH_BLOCKED: all permitted sources require login")]
+    else:
+        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
+        responses += [
+            _tool_call(arguments='{"query":"independent benchmark"}'),
+            _text_only("RESEARCH_BLOCKED: search quota prevented further investigation"),
+        ]
+    client = _Client(responses)
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "empty", "results": []}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason != "completed"
+    final = service.traces[-1][1]
+    assert final["stop_reason"] == "sources_partially_read"
+    assert final["continuity"]["research_stop"]["reason"] == trace.stop_reason
+    if scenario == "quota_refusal":
+        assert final["continuity"]["research_stop"]["quota_refusals"] == ["search_quota"]
