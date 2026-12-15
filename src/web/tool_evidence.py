@@ -149,15 +149,22 @@ def _trusted_call_pairs(
                 continue
             projected["url"] = url
             trusted.append((index, call))
-            links = result.get("links")
-            if isinstance(links, (list, tuple)):
-                for link in links:
-                    if not isinstance(link, dict):
-                        continue
-                    link_url = _public_url(link.get("url") or link.get("link"))
-                    key = canonicalize_url(link_url) if link_url else ""
-                    if key:
-                        discovered_keys.add(key)
+            # An unusable page can contain login/challenge/navigation links.
+            # These are not leads from an actual readable source.
+            if result.get("answer_eligible") is not False and result.get("read_usable") is not False:
+                links = result.get("links")
+                if isinstance(links, (list, tuple)):
+                    for link in links:
+                        if not isinstance(link, dict):
+                            continue
+                        link_url = _public_url(link.get("url") or link.get("link"))
+                        key = canonicalize_url(link_url) if link_url else ""
+                        if key:
+                            discovered_keys.add(key)
+                next_url = _public_url(result.get("next_url"))
+                next_key = canonicalize_url(next_url) if next_url else ""
+                if next_key:
+                    discovered_keys.add(next_key)
             continue
 
         if name == "video_frames" and result.get("ok") is True and result.get("delivery") == "model_received":
