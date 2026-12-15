@@ -253,3 +253,17 @@ def test_web_read_tool_schema_exposes_the_audio_entry():
     assert "audio" in properties["mode"]["enum"]
     assert properties["audio_seconds"]["maximum"] == 600
     assert "audio" in tool["function"]["description"]
+
+
+def test_long_audio_offset_reaches_the_actual_transcription_window(audio_cache, monkeypatch):
+    monkeypatch.setattr(audio_read, "_fetch_audio", lambda url, timeout, max_bytes: (b"ID3fake", url, "audio/mpeg", ""))
+    monkeypatch.setattr(audio_read, "_trim_to_wav", lambda source, work, start, seconds, deadline: {"path": work / "clip.wav"})
+    monkeypatch.setattr(audio_read, "_transcribe_media", lambda media, work, start, deadline, **kw: {
+        "rows": [{"start": start + 1, "end": start + 3, "text": "Later passage"}],
+    })
+    url = "https://cdn.example.com/show/ep1.mp3"
+    result = audio_read.read_audio(url, start_seconds=5400, max_seconds=60)
+    assert result["scope"]["start"] == 5400
+    assert result["transcript"][0]["start"] == 5401
+    assert result["scope"]["may_be_partial"]
+    assert audio_read.read_audio(url, start_seconds=86401)["error_code"] == "audio_invalid_start"

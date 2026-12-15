@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from src.env_config import research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
+from src.tools.research_find import find_passages
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -319,7 +320,6 @@ class AutonomousToolBudget:
             }
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
-            entry["reads"] = entry["reads"][-60:]
             entry["latest_read_id"] = read_id
             # Kept for older readers/state blocks; recall uses per-read bodies.
             entry["content"] = content
@@ -368,7 +368,7 @@ class AutonomousToolBudget:
             result = call.get("result")
             if not isinstance(result, dict):
                 continue
-            if result.get("cached"):
+            if result.get("cached") and result.get("duplicate"):
                 continue
             identity = self._read_identity(arguments)
             old_read_id = str(result.get("read_id") or "").strip().upper()
@@ -656,6 +656,11 @@ class AutonomousToolBudget:
         url_key = self._url_key(arguments)
         query = str(arguments.get("query") or "").strip()
         anchor = str(arguments.get("anchor") or "").strip()
+        explicit_offset = arguments.get("offset")
+        try:
+            offset = max(0, int(explicit_offset)) if explicit_offset is not None else None
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid body offset"}
         try:
             max_chars = max(500, min(int(arguments.get("max_chars") or 8000), 30000))
         except (TypeError, ValueError):
@@ -711,11 +716,16 @@ class AutonomousToolBudget:
                 }
             body = str(chosen.get("content") or "")
             needle = anchor or query
-            if needle and body:
-                position = body.casefold().find(needle.casefold())
-                if position >= 0:
-                    start = max(0, position - 200)
-                    body = body[start:]
+            start = offset if offset is not None else 0
+            if offset is None and needle and body:
+                # Search original text; casefolding can change character offsets.
+                import re
+
+                match = re.search(re.escape(needle), body, re.IGNORECASE)
+                if match:
+                    start = max(0, match.start() - 200)
+            start = min(start, len(body))
+            end = min(len(body), start + max_chars)
             return {
                 "ok": True,
                 "kind": "recall",
@@ -724,7 +734,11 @@ class AutonomousToolBudget:
                 "read_id": chosen["read_id"],
                 "url": entry["url"],
                 "title": entry["title"],
-                "content": body[:max_chars],
+                "content": body[start:end],
+                "offset": start,
+                "end_offset": end,
+                "stored_chars": len(body),
+                "next_offset": end if end < len(body) else None,
                 "reads": [
                     {
                         "read_id": read["read_id"],
@@ -766,7 +780,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -786,6 +800,10 @@ class AutonomousToolBudget:
             if name == "research_catalog":
                 with self._lock:
                     return self._catalog.inspect(arguments)
+            if name == "research_find":
+                with self._lock:
+                    reads = list(self._reads_by_id.values())
+                return find_passages(reads, arguments)
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
@@ -944,7 +962,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             continue
         if result.get("status") in {"duplicate", "budget_exhausted"}:
             continue
-        if name == "web_read" and result.get("cached"):
+        if name == "web_read" and result.get("cached") and result.get("duplicate"):
             continue
         if name == "web_search":
             route = AutonomousToolBudget._query_key(arguments)

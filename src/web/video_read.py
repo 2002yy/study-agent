@@ -22,6 +22,7 @@ from threading import Lock
 from typing import Any
 
 from src.web.media_cache import atomic_write_json, media_section, new_media_work
+from src.web.read_budget import MAX_MEDIA_START_SECONDS
 from src.web.tool_evidence import _public_url
 
 _BVID = re.compile(r"(BV[0-9A-Za-z]{10})")
@@ -123,7 +124,9 @@ def _read_youtube(
         return _failure(url, "video_unsupported", "not a YouTube video URL")
     if timeout < _MIN_BUDGET:
         return _failure(url, "video_no_budget", "no time left for a video read")
-    start = max(0, min(int(start_seconds), 3600))
+    start = int(start_seconds)
+    if not 0 <= start <= MAX_MEDIA_START_SECONDS:
+        return _failure(url, "video_invalid_start", "start_seconds must be between 0 and 86400")
     seconds = max(15, min(int(max_seconds), _MAX_SECONDS))
     deadline = time.monotonic() + float(timeout)
     remaining = deadline - time.monotonic()
@@ -188,6 +191,7 @@ def _read_youtube_section(
         rows = [row for row in rows if start <= float(row.get("start") or 0) < window_end]
         rows = _dedupe_cues(rows)
         transcript = _trim(rows, max(500, min(int(max_chars), 40_000)))
+        chars_truncated = sum(len(row["text"]) for row in transcript) < sum(len(row["text"]) for row in rows)
         if not transcript:
             return _failure(url, "video_no_transcript", "this section has no subtitle text")
         duration = meta.get("duration")
@@ -211,8 +215,8 @@ def _read_youtube_section(
             "scope": {
                 "start": start,
                 "seconds": seconds,
-                "may_be_partial": bool(duration and duration > window_end),
-                "chars_truncated": False,
+                "may_be_partial": bool(start > 0 or not duration or duration > window_end or chars_truncated),
+                "chars_truncated": chars_truncated,
             },
             "cached": False,
         }
@@ -578,7 +582,9 @@ def read_video(
     if timeout < _MIN_BUDGET:
         return _failure(target, "video_no_budget", "no time left for a video read")
 
-    start = max(0, min(int(start_seconds), 3600))
+    start = int(start_seconds)
+    if not 0 <= start <= MAX_MEDIA_START_SECONDS:
+        return _failure(url, "video_invalid_start", "start_seconds must be between 0 and 86400")
     seconds = max(15, min(int(max_seconds), _MAX_SECONDS))
     part = _part(target)
     # Identity is the section, not the request: a smaller max_chars must not
@@ -742,7 +748,7 @@ def _read_bili_section(
                 "start": start,
                 "seconds": seconds,
                 "may_be_partial": bool(
-                    (duration and duration > start + seconds) or chars_truncated
+                    start > 0 or not duration or duration > start + seconds or chars_truncated
                 ),
                 "chars_truncated": chars_truncated,
             },

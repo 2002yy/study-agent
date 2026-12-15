@@ -28,6 +28,8 @@ PAGE_SECONDS = 15.0
 LARGE_DOCUMENT_SECONDS = 30.0
 PDF_SECONDS = 60.0
 MEDIA_SECONDS = 330.0
+# Offset is not window length. Keep bounded section reads, but permit long media.
+MAX_MEDIA_START_SECONDS = 86400
 
 
 def looks_like_media_url(url: str) -> bool:

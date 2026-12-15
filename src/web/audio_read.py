@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 
 from src.news.article_fetcher import _fetch_binary_payload
 from src.web.media_cache import atomic_write_json, media_section, new_media_work
+from src.web.read_budget import MAX_MEDIA_START_SECONDS
 from src.web.read_budget import looks_like_media_url as looks_like_audio_url
 from src.web.safe_http import SafeFetchRefusal
 from src.web.tool_evidence import _public_url
@@ -159,7 +160,9 @@ def read_audio(
     if timeout < _MIN_BUDGET:
         return _failure(target, "audio_no_budget", "no time left for an audio read")
 
-    start = max(0, min(int(start_seconds), 3600))
+    start = int(start_seconds)
+    if not 0 <= start <= MAX_MEDIA_START_SECONDS:
+        return _failure(target, "audio_invalid_start", "start_seconds must be between 0 and 86400")
     seconds = max(15, min(int(max_seconds), _MAX_SECONDS))
     digest = hashlib.sha1(f"{target}|{start}|{seconds}".encode()).hexdigest()[:16]
     root = _cache_root()
@@ -261,7 +264,7 @@ def _read_audio_section(
                 "start": start,
                 "seconds": seconds,
                 "may_be_partial": bool(
-                    last_end >= start + seconds - 2
+                    start > 0 or last_end >= start + seconds - 2
                     or rendered["chars"] < sum(len(row["text"]) for row in rows)
                 ),
                 "chars_truncated": rendered["chars"] < sum(

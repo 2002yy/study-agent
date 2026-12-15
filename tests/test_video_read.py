@@ -363,3 +363,20 @@ def test_a_video_read_is_citable_evidence():
     assert len(trusted_tool_calls(calls)) == 2
     items = tool_source_items(calls)
     assert any(item["url"] == URL for item in items)
+
+
+def test_long_video_start_is_not_silently_clamped_to_one_hour(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    cached = {
+        "ok": True, "kind": "video", "url": URL, "method": "subtitle",
+        "transcript": [{"start": 5401, "end": 5403, "text": "九十分钟后"}],
+        "scope": {"start": 5400, "seconds": 60, "may_be_partial": True},
+    }
+    (tmp_path / "bili-BV1Va4y167wd-p1-5400-60.json").write_text(
+        json.dumps(cached, ensure_ascii=False), encoding="utf-8"
+    )
+    result = video_read.read_video(URL, start_seconds=5400, max_seconds=60)
+    assert result["cached"] is True
+    assert result["scope"]["start"] == 5400
+    assert result["transcript"][0]["start"] == 5401
+    assert video_read.read_video(URL, start_seconds=86401)["error_code"] == "video_invalid_start"
