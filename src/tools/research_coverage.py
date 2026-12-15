@@ -135,7 +135,10 @@ def admitted_reference_keys(calls: list[dict[str, Any]]) -> set[str]:
             continue
         if call.get("cross_task"):
             continue
-        for value in (result.get("read_id"), result.get("url"), arguments.get("url")):
+        for value in (
+            result.get("read_id"), result.get("url"), arguments.get("url"),
+            result.get("html_url"), result.get("repository"), arguments.get("repo_url"),
+        ):
             if isinstance(value, str) and value:
                 keys.add(value)
     return keys
@@ -145,7 +148,10 @@ def coverage_summary(items: list[dict[str, Any]], *, max_chars: int = 5000) -> s
     """Keep open questions first and include reference identities, not bodies."""
     if not items:
         return ""
-    rows = sorted(items, key=lambda row: row.get("status") in {"supported", "not_needed"})
+    rows = sorted(
+        (row for row in items if isinstance(row, dict)),
+        key=lambda row: row.get("status") in {"supported", "not_needed"},
+    )
     counts: dict[str, int] = {}
     for row in rows:
         status = str(row.get("status") or "open")
