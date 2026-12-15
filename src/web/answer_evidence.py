@@ -203,13 +203,14 @@ def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
         title = str(result.get("title") or "").strip()
         method = str(result.get("method") or result.get("status") or "web_read")
         return url, title, _clean(content), method
-    if name == "research_visual_note":
+    if name in {"research_visual_note", "video_inspect_local"}:
         times = ", ".join(
             str(frame.get("requested_seconds")) + "s"
             for frame in result.get("frames") or [] if isinstance(frame, dict)
         )
         body = (
             "【模型对真实采样画面的观察，不是视频原话，也不是独立核验】\n"
+            f"观察模型：{result.get('vision_model') or '主研究模型'}\n"
             f"请求时间点（近似）：{times}\n"
             f"观察：{result.get('content') or ''}\n"
             f"不确定性：{result.get('uncertainty') or ''}\n"
