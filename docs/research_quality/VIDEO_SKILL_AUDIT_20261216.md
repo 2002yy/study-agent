@@ -64,3 +64,77 @@
 2. **下一片建议**：先用一条短的公开 Bilibili 视频做真实链路验收（不调用付费模型），核对分段下载时间精度、字幕/ASR 回退、frames 裁剪与超时；随后补 OCR 专用机器 JSON 入口，替换 `video_study.py --mock-analysis` 的 prep 调用。
 3. **可选后续**：`asr_sensevoice.py` 接受已裁剪 wav 或时间范围参数，去掉 `trim-audio` 后再由 ASR 二次 FFmpeg 提取的重复转码；若真实运行显示重复下载显著，再在 `clip_media.py` 内实现带锁、原子落盘的媒体工件缓存。
 4. **Skill 内部整理**：规范副本存在未提交的大改动且部署副本有 5 个文件的混合漂移，需由 Skill 仓库负责人先清理/整合；本批不覆盖、不强行同步。
+
+## 第二批（2026-12-16 续）：保存、远程兼容、版本诊断与真实链路验收
+
+### 保存与分支状态
+
+- **Study Agent**：分支 `refactor/video-skill-media-execution-20261216`（基线 `18f7764d`）。提交：
+  - `b6a1186a` 第一轮媒体执行层收回；
+  - `af4240de` 合并 `origin/chatgpt/research-acceptance-media-20261216`（包含远程 #858、#859 的全部提交）；
+  - `12af6e06` 接口版本检测、OCR 独立 JSON 入口及 #859 测试边界迁移；
+  - 本文档与交接记录随后提交。原有未跟踪文件均保留未动。
+- **Skill 仓库**：`z-skills` 的 `main` 上只提交本批新增/修改的 4 个文件：
+  - `6f02a45` 新增 `clip_media.py` 与 `test_clip_media.py`；
+  - `ecc0782` 接口版本/`describe`、OCR 操作、SenseVoice 跳过冗余提取及测试；
+  - 原有 11 个已修改文件和 5 个未跟踪文件保持原状、未纳入本批提交。部署副本的 `clip_media.py`、`asr_sensevoice.py` 及测试与规范副本哈希一致。
+
+### #858 / #859 兼容性
+
+- #859 的“语音失败但请求了 OCR 时保留 OCR 证据”语义完整保留在 `video_read.py`：
+  `_content` 空语音不输出 `[语音转写]`；`allow_ocr_only` 缓存只对 `include_ocr=True` 生效；`speech_error` 独立记录且 `scope.may_be_partial=True`；只有 `include_ocr=False` 时 ASR 失败直接返回失败。
+- #859 原测试与旧实现一样 patch `video_read._run` 模拟 yt-dlp 元数据；执行层迁移后该边界已不存在，测试会绕过适配层且可能落到真实网络。已改为 mock `video_skill.metadata`，保持离线与语义覆盖；`test_asr_failure_does_not_discard_successful_requested_ocr`、`test_empty_speech_with_ocr_failure_remains_failure` 通过。
+- #858 的 `src/tools/web_agent.py` 批次完成判定与 `tests/test_research_visual_acceptance.py` 原样进入分支并通过（3 个验收用例随影响集通过）。
+- #858/#859 的差异没有新增任何 yt-dlp/FFmpeg/OCR/ASR 执行代码，只涉及完成判定、证据语义与测试。
+
+### P2 接口版本检测与缺失能力诊断
+
+- Skill `clip_media.py` 新增 `describe` 操作：返回
+  `{"interface": "clip-media/1", "version": 1, "operations": ["metadata","subtitles","download","frames","trim-audio","ocr"]}`。
+- 适配层 `video_skill.media_skill_status(force=False)` 以脚本路径+mtime+size 缓存探测结果：
+  - 脚本缺失 → `video_skill_unavailable`，带 `missing_operations`；
+  - 无 `describe`/版本不匹配/缺少任一必需操作 → `video_skill_incompatible`，带 `interface`、`version`、`supported_operations`、`missing_operations`；
+  - 不保留旧实现回退。
+- 每次操作前检查 `operation in supported_operations`，缺失能力显式报 `video_skill_incompatible`；启动时 `src/api/app.py` 的 lifespan 记录 warning（不阻断启动），便于本机发现 Skill 未更新。
+- 新增/更新 `tests/test_video_skill.py` 覆盖缺脚本、版本不兼容、缺能力、无 `describe` 旧脚本、非法 JSON、超时与 OCR 错误码映射。
+
+### P1 独立 OCR JSON 接口
+
+- `clip_media.py` 新增 `ocr` 操作，直接加载同目录 `video_study.py` 并调用 `ocr_subtitle_band`/`ffprobe_info`/`duration_from_info`，不再通过 `--mock-analysis --skip-transcribe --ocr-subtitles` 的整页 prep 入口。
+- 请求字段：`video`、`interval`（默认 3.0）、可选 `engine/band/time_source/threads/fill_from_asr`；默认条带 `(0.76, 1.0)`、时间源 `pts`、引擎 `auto`。
+- 适配层 `video_skill.ocr_transcript` 改为调用 `_run_cli("ocr", ...)`，保留原有时间字段四舍五入、空白过滤、空结果 `video_ocr_empty`、超时/不可用/失败映射。
+
+### P1 SenseVoice 冗余音频提取
+
+- `asr_sensevoice.py` 新增 `is_canonical_wav`：输入已是 16 kHz 单声道 16-bit PCM wav 时直接读取，不再运行第二次 FFmpeg，也不再写 `audio-16k.wav`；统计增加 `audio_extracted`。
+- `audio_read._trim_to_wav` 经 Skill `trim-audio` 已产出 canonical wav，再交给 SenseVoice 时走直通。真实检查：1 秒裁剪 wav 在 ASR 环境 `transcribe` 返回 `{"audio_extracted": false, "audio_seconds": 1.0, ...}`。
+
+### P1 远程媒体处理代码去重核查
+
+- `git grep -n -E 'yt-dlp|yt_dlp|download-sections|ffmpeg|ffprobe|asr_sensevoice|video_study|clip_media' -- src` 结果：`src` 中已无任何直接调用 yt-dlp 或 FFmpeg 的代码，只剩错误文案、方法名与 Skill 脚本路径。
+- 唯一剩余直接 Skill 脚本调用是 `video_read._transcribe_media` 调用 Skill 自己的 `asr_sensevoice.py` 并解析返回行（适配层的参数/超时/结果转换，不是重复媒体实现）；其余媒体入口统一经 `video_skill.py`。
+- 远程 #858/#859 合并后无新增媒体执行代码；可把 ASR 调用也移入 `video_skill.py` 作为后续单点收口，但不影响本批去重结论。
+
+### P0 真实 Bilibili 无付费链路验收
+
+- 目标：`https://www.bilibili.com/video/BV1Va4y167wd`，标题《【原神】如何配队，配队思路讲解，学会自己配队！》，时长 547.387 秒；验收缓存与报告保存在 `D:\study-agent-validation\video-skill-acceptance-20261216`。
+- `video_read.read_video(..., max_seconds=30, include_ocr=True, timeout=180)`：18.1 秒完成，`ok=true`，`method=sensevoice`，2 条语音转写共 187 字，OCR 引擎 `rapidocr` 输出 10 段，完整性 11/11 采样、11/11 有字幕、无缺失采样，`sources={"speech":"sensevoice","ocr":"ocr"}`，`content` 同时含画面 OCR 与语音转写；缓存复读 0.01 秒。证据：`video-read-report.json`。
+- `video_frames.read_frames`：
+  - overview `[5, 12]` 4.1 秒，2 帧 JPEG，640×361，`failed=[]`，单窗口 `clip_requested_start=5, clip_seconds=15`；
+  - detail + 归一化裁剪 `{x:.5,y:0,width:.5,height:.5}` 于 8.0 秒，5.0 秒，1 帧 960×540，`failed=[]`，保留 crop/view  provenance。
+  - 证据：`frames-report.json` 与 `frames/*.jpg`。
+- 未调用任何付费模型；本次只验收一条视频的 30 秒窗口、抽帧与裁剪，不能代表全部视频类型。
+
+### 本批验证汇总
+
+- Skill：`test_clip_media.py` **16 passed**；`test_asr_sensevoice.py` **8 passed**；`test_clip_media.py + test_asr_sensevoice.py + test_speech_index.py` **42 passed**。
+- Study Agent：`tests/test_video_skill.py`、`test_video_read.py`、`test_video_frames.py`、`test_audio_read.py`、`test_media_cache_concurrency.py`、`test_media_resource_admission.py`、`test_research_visual_acceptance.py`、`test_research_video_timeline.py`、`test_read_budget.py`、`test_tool_gateway_read_codes.py`、`test_browse_read.py` → **124 passed**。
+- Ruff（覆盖 `src/api/app.py`、`src/web/video_skill.py`、`src/web/video_read.py`、`src/web/video_frames.py`、`src/web/audio_read.py`、`src/tools/web_agent.py` 及相关测试）：All checks passed。
+- 未运行 L3（本批为适配层/媒体执行/接口合同变更，没有持久化 schema、权限或生产授权切换），未产生付费调用。
+
+### 剩余风险与下一片
+
+1. Skill 仓库既有未提交改动与部署副本 5 个文件漂移仍需要负责人整理；启动诊断会明确报告缺失/不兼容，但不会自动同步。
+2. 真实验收只覆盖一条公开视频的 30 秒窗口；建议再选一条带人工字幕的视频验证字幕优先路径与 YouTube 字幕路径（仍需无付费）。
+3. 可选收口：把 `video_read._transcribe_media` 对 `asr_sensevoice.py` 的直接调用也封装进 `video_skill.py`，使所有 Skill 脚本调用只有单点适配入口。
+4. 当前接口版本探测是启动 warning + 每次操作前显式失败，尚未加到 `/health` API；如运维需要可视诊断可后续增加。

@@ -6,6 +6,15 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 续：保存重构、合并 #858/#859、OCR 接口与真实视频验收（P2，离线候选）
+
+- **分支与提交**：Study Agent 分支 `refactor/video-skill-media-execution-20261216`，基线 `main`/`origin/main` = `18f7764d`。`b6a1186a` 第一轮执行层收回；`af4240de` 合并 `origin/chatgpt/research-acceptance-media-20261216`（含 #858、#859）；`12af6e06` 接口版本检测、OCR 独立 JSON 入口、#859 测试适配层迁移。原有未跟踪文件未动。Skill 仓库 `main` 提交 `6f02a45`、`ecc0782`（仅本批新增/修改 4 文件）；原有 11 个已修改和 5 个未跟踪文件保持未提交；部署副本对应脚本/测试哈希一致。
+- **远程兼容**：#858 批次完成判定与验收测试进入分支并通过；#859 语音/OCR 独立失败语义完整保留（`speech_error`、`allow_ocr_only`、空语音不拼接 `[语音转写]`），其测试从已移除的 `video_read._run` 边界改为 mock `video_skill.metadata`，避免绕过适配层/触网。
+- **新增能力**：Skill `clip_media.py` 增加 `describe`（`clip-media/1` v1，列出 6 个操作）与 `ocr` 独立 JSON 操作，脱离 `--mock-analysis --skip-transcribe`；适配层 `media_skill_status` 启动/调用前探测并显式报 `video_skill_unavailable`/`video_skill_incompatible`（含 `missing_operations`，无旧实现回退），`src/api/app.py` lifespan 记录 warning。`asr_sensevoice.py` 识别 canonical 16k mono wav 并跳过二次 FFmpeg 提取（`audio_extracted` 统计）。
+- **真实无付费验收**：BV1Va4y167wd 30 秒窗口：`read_video` 18.1 秒成功，SenseVoice 2 段 187 字 + RapidOCR 10 段、完整性 11/11；`read_frames` overview 2 帧 640×361 与 detail 裁剪 1 帧 960×540 均成功；裁剪 wav 交 ASR 真实返回 `audio_extracted: false`。证据在 `D:/study-agent-validation/video-skill-acceptance-20261216/`（`video-read-report.json`、`frames-report.json`、`frames/`）。未调用付费模型。
+- **验证**：Skill 新/改测试 `test_clip_media.py` 16 + `test_asr_sensevoice.py` 8；三文件合集 42 passed。Study Agent 影响集（含 `test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_research_video_timeline`、`test_read_budget`、`test_tool_gateway_read_codes`、`test_browse_read`）**124 passed**；Ruff 通过；无 L3。详见 [VIDEO_SKILL_AUDIT_20261216.md](research_quality/VIDEO_SKILL_AUDIT_20261216.md)。
+- **去重核查**：`src` 已无直接 yt-dlp/FFmpeg 调用；#858/#859 未新增媒体执行代码；唯一剩余直接 Skill 脚本调用为 `video_read._transcribe_media` 调 `asr_sensevoice.py`（适配层封装，非重复实现）。下一片：可选把 ASR 调用并入 `video_skill` 单点；再补一条带人工字幕视频的无付费验收；按需把接口诊断加入 `/health`。
+
 ### 2026-12-16 本地 Video Study Skill 审计与媒体执行层收回（P2，离线候选）
 
 - **基线**：`origin/main` = `18f7764d3318d726eb1dd54965562fc00fee4bb4`；本地 `main` 已快进到该提交。工作区保留原有未跟踪文件，新增本批未提交改动，未 push、未建 PR。
