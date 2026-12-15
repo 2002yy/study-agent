@@ -560,6 +560,9 @@ class _AutonomousExecution:
     stop: dict[str, Any]
     firsthand_prompted: bool = False
     last_advice_paths: frozenset[tuple[str, str, str]] | None = None
+    last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
+    repeated_rounds: int = 0
+    round_call_count: int = 0
 
     def completion_check(
         self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
@@ -581,14 +584,10 @@ class _AutonomousExecution:
             )
             if gap:
                 reason = ""
-                if model_remaining < 3:
+                if model_remaining <= 0:
                     reason = "model_call_budget"
-                elif usage["max_tool_calls"] - usage["tool_calls"] < 2:
+                elif usage["tool_calls"] >= usage["max_tool_calls"]:
                     reason = "tool_quota"
-                elif usage["searches"] >= usage["max_searches"]:
-                    reason = "search_quota"
-                elif usage["reads"] >= usage["max_reads"]:
-                    reason = "read_quota"
                 elif usage["remaining_seconds"] <= 5:
                     reason = "deadline"
                 if reason:
@@ -599,6 +598,18 @@ class _AutonomousExecution:
                     gap = None
                 else:
                     self.firsthand_prompted = True
+                    if usage["searches"] >= usage["max_searches"]:
+                        gap += (
+                            "\nSearch quota reached. Use already known source URLs, recall "
+                            "or other permitted source tools if useful; otherwise report "
+                            "RESEARCH_BLOCKED: search_quota with the unresolved claim."
+                        )
+                    if usage["reads"] >= usage["max_reads"]:
+                        gap += (
+                            "\nRead quota reached. Use stored bodies via recall or other "
+                            "permitted source tools if useful; otherwise report "
+                            "RESEARCH_BLOCKED: read_quota with the unresolved claim."
+                        )
         if not gap:
             gap = research_completion_gap(all_evidence, final_text, finish_reason)
         draft = final_text.strip()
@@ -608,6 +619,10 @@ class _AutonomousExecution:
                 (code for code in ("access_blocked", "routes_exhausted") if reason_text.startswith(code)),
                 "unfinished_gap",
             )
+            if reason_text.startswith("search_quota") and usage["searches"] >= usage["max_searches"]:
+                reason = "search_quota"
+            elif reason_text.startswith("read_quota") and usage["reads"] >= usage["max_reads"]:
+                reason = "read_quota"
             self.stop.setdefault("blocked_completion_reason", reason)
             self.stop["completion_gap"] = reason_text[:2000]
             return None
@@ -671,8 +686,18 @@ class _AutonomousExecution:
     def state_provider(
         self, evidence: list[dict[str, Any]], next_round: int
     ) -> str:
+        all_evidence = [*self.checkpoint_resume, *evidence]
+        paths = research_route_signatures(all_evidence)
+        recent_calls = evidence[self.round_call_count:]
+        self.round_call_count = len(evidence)
+        retrieval_round = any(row.get("name") != "research_tasks" for row in recent_calls if isinstance(row, dict))
+        if paths - self.last_round_paths:
+            self.repeated_rounds = 0
+        elif retrieval_round:
+            self.repeated_rounds += 1
+        self.last_round_paths = paths
         state = build_research_state(
-            [*self.checkpoint_resume, *evidence],
+            all_evidence,
             next_round=next_round,
             max_rounds=self.budget.max_rounds,
             remaining_seconds=max(0.0, self.deadline - time.monotonic()),
@@ -683,7 +708,22 @@ class _AutonomousExecution:
             f"/{self.budget.max_model_calls}"
         )
         tasks = self.gate.task_state_line()
-        return "\n".join(part for part in (state, tasks, usage) if part)
+        warning = (
+            "Repeated effective retrieval routes without a changed outcome. "
+            "Choose a genuinely different route or explain the blocker; do not repeat blindly."
+            if self.repeated_rounds >= 2 else ""
+        )
+        return "\n".join(part for part in (state, tasks, usage, warning) if part)
+
+    def round_stop_reason(self) -> str | None:
+        if self.repeated_rounds < 6:
+            return None
+        self.stop.setdefault(
+            "completion_gap",
+            "Repeated effective retrieval routes without a changed outcome; "
+            "investigate a different route on resume.",
+        )
+        return "repeated_routes"
 
     def continuity_snapshot(self) -> dict[str, Any]:
         snapshot = {**self.gate.continuity_state(), "question": self.query}
@@ -694,6 +734,8 @@ class _AutonomousExecution:
             "usage": self.gate.snapshot(),
             "model_calls": int(self.stop.get("model_calls") or 0),
             "model_declared_sufficient": bool(self.stop.get("model_declared_sufficient")),
+            "repeated_rounds": self.repeated_rounds,
+            "distinct_route_outcomes": len(self.last_round_paths),
         }
         if self.run is not None:
             from src.llm_usage import snapshot as usage_snapshot
@@ -1183,6 +1225,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_cancel=True,
                     stop_state=stop,
                     on_round=execution.persist_round,
+                    round_stop_check=execution.round_stop_reason,
                     completion_check=execution.completion_check,
                     max_continuations=budget.max_rounds,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
@@ -1222,6 +1265,7 @@ class PersistentWebToolAgent(WebToolAgent):
             "unfinished_gap",
             "access_blocked",
             "routes_exhausted",
+            "repeated_routes",
             "search_quota",
             "read_quota",
             "tool_quota",
