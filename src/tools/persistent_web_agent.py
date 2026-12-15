@@ -601,7 +601,7 @@ class _AutonomousExecution:
             gap = (
                 "You identified a concrete research gap and next route: "
                 + draft[len("RESEARCH_NEXT:"):].strip()[:1000]
-                + "\\nCall the relevant permitted tool now, or name the actual blocker."
+                + "\nCall the relevant permitted tool now, or name the actual blocker."
             )
         if not gap:
             return None
@@ -1174,7 +1174,10 @@ class PersistentWebToolAgent(WebToolAgent):
             and result.get("status") == "budget_exhausted"
         })
         if stop_reason == "completed":
-            stop_reason = str(stop.get("blocked_completion_reason") or (quota_refusals[0] if quota_refusals else "completed"))
+            stop_reason = str(
+                stop.get("blocked_completion_reason")
+                or (quota_refusals[0] if quota_refusals else "completed")
+            )
         stop["reason"] = stop_reason
         stop["quota_refusals"] = quota_refusals
         record_stop = ""
