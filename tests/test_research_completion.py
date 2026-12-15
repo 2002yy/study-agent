@@ -204,3 +204,26 @@ def test_firsthand_advisory_does_not_override_scope_or_adequate_results(question
 def test_firsthand_advisory_does_not_repeat_a_community_attempt(route):
     evidence = [_read("https://docs.example/item"), {"name": "web_search", **route}]
     assert firsthand_completion_gap("找真实项目的实测。", evidence, "没有找到实测。", "stop") is None
+
+
+def test_coverage_upsert_preserves_unmentioned_claims_and_rejects_fake_refs():
+    from src.tools.research_coverage import ResearchCoverage
+
+    ledger = ResearchCoverage()
+    assert ledger.update([
+        {"id": "a", "question": "API", "status": "open", "assessment": "Read docs"},
+        {"id": "b", "question": "Latency", "status": "open", "assessment": "Find benchmark"},
+    ])["ok"]
+    assert ledger.update([
+        {"id": "a", "question": "API", "status": "supported", "assessment": "Read original",
+         "evidence_refs": ["R01"]},
+    ])["ok"]
+    assert [item["id"] for item in ledger.snapshot()] == ["a", "b"]
+    assert [item["id"] for item in ledger.unresolved({"R01"})] == ["b"]
+    gaps = ledger.unresolved(set())
+    assert gaps[0]["invalid_refs"] == ["R01"]
+    assert gaps[0]["status"] == "open"
+    assert not ledger.update([
+        {"id": "b", "question": "Latency", "status": "supported", "assessment": "No references"},
+    ])["ok"]
+    assert ledger.snapshot()[1]["status"] == "open"
