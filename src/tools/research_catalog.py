@@ -94,7 +94,7 @@ class ResearchCatalog:
             candidate["origins"].append(origin)
 
     def record(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
-        if result.get("status") in {"duplicate", "budget_exhausted"} or result.get("cached"):
+        if result.get("status") in {"duplicate", "budget_exhausted"} or (result.get("cached") and result.get("duplicate")):
             return
         if name == "web_search":
             query = _text(arguments.get("query"), 1000)
@@ -138,6 +138,14 @@ class ResearchCatalog:
                             "kind": "read_link", "url": str(result.get("url") or url),
                             "read_id": read_id,
                         })
+                # Browser/community readers expose the next discussion page
+                # separately from body links. Keep it explicitly as a lead.
+                if result.get("next_url"):
+                    self._candidate(
+                        {"url": result["next_url"], "title": "Next discussion page"},
+                        {"kind": "discussion_next", "url": str(result.get("url") or url),
+                         "read_id": read_id},
+                    )
 
     def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
         view = arguments.get("view")
