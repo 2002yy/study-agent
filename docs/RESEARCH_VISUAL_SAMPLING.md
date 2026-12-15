@@ -24,8 +24,10 @@ This is an operator declaration, not a live capability probe.
 ## Protocol
 
 - `video_frames` requests up to six actual JPEG samples of a public Bilibili
-  video, with fractional timestamps in a maximum 60-second span. A new
-  batch can be selected after the preceding batch is sent.
+  video, either explicit fractional timestamps or an evenly spaced range.
+  Nearby samples share one clip; distant samples use separate short clips.
+  One batch per model turn, under the existing research time and spend limits.
+  A new batch can be selected after the preceding batch is sent.
 - The next model request contains transient image inputs with frame IDs and
   requested source times. The existing call/time/spend guards apply. The
   official DeepSeek Flash endpoint reserves at most 1024 input tokens per
@@ -89,3 +91,31 @@ output leaves an explicit gap, and the planner can pursue other sources.
 
 This configuration has deterministic regression tests but needs acceptance
 with the actual local model, GPU memory pressure and real Bilibili video.
+
+
+## Multi-scale investigation (P1)
+
+- Scan: `{"url":"...","start_seconds":0,"end_seconds":1800,"sample_count":6}`
+  requests six evenly spaced source times. Choose the end inside the video;
+  a sample at or beyond its exact end can fail. Sparse samples never imply
+  coverage of the intervals between them.
+- Refine: `{"url":"...","timestamps":[12.0,12.2,12.4,12.6]}` targets a short
+  event. Nearby samples share one media clip, separated from distant samples.
+- Detail: set `view:"detail"` for a source track up to 1080p and output
+  within 1280x960. Actual resolution depends on accessible tracks. Overview
+  uses a source track up to 480p. Neither mode upscales the decoded image.
+- Crop: optionally supply `crop:{"x":0.5,"y":0,"width":0.5,"height":0.5}`
+  in normalized full-source coordinates. Crop before resizing; retain crop,
+  requested time and frame hash in the evidence. A crop does not establish
+  what happened outside the displayed region.
+- Compare: `video_timeline` locates previously retrieved transcript,
+  OCR and visual notes for the same Bilibili video part and requested time
+  range, including original read/observation IDs. It is a local navigation
+  tool, not an independent verdict. Visual notes match only their sampled
+  timestamps, not the interval between two distant frames.
+
+Native and local visual tools use the same sampling plan. Multiple windows
+share the existing batch deadline; a failure in one window preserves other
+successful samples. No extra paid fallback, no budget increase, no whole-video
+download requested. Real-video section extraction and model comprehension
+still require acceptance testing; requested times remain approximate.

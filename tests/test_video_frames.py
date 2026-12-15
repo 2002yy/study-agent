@@ -39,7 +39,7 @@ def test_frame_request_preserves_long_fractional_time_and_canonical_part():
     )
     assert url.endswith("?p=2")
     assert times == [5400.2, 5400.5]
-    for bad in ([float("nan")], [True], [0, 61], [-1], [86401]):
+    for bad in ([float("nan")], [True], [-1], [86401]):
         with pytest.raises(ValueError):
             video_frames.validate_request({"url": URL, "timestamps": bad})
     with pytest.raises(ValueError):
@@ -125,3 +125,84 @@ def test_extract_frame_reads_different_actual_frames(tmp_path):
     second = video_frames.extract_frame(clip, tmp_path / "second.jpg", 1.3, time.monotonic() + 20)
     assert first.startswith(b"\xff\xd8") and second.startswith(b"\xff\xd8")
     assert first != second
+
+
+def test_sparse_scan_and_dense_samples_use_bounded_windows():
+    plan = video_frames.build_frame_plan({
+        "url": URL, "start_seconds": 0, "end_seconds": 1800, "sample_count": 6,
+    })
+    assert plan.sampling == "uniform_scan"
+    assert plan.times == [0, 360, 720, 1080, 1440, 1800]
+    assert video_frames.sample_groups(plan.times) == [[t] for t in plan.times]
+    assert video_frames.sample_groups([5, 5.1, 5.3, 7, 300]) == [[5, 5.1, 5.3, 7], [300]]
+    assert video_frames.validate_request({"url": URL, "timestamps": [0, 61]})[1] == [0, 61]
+
+
+@pytest.mark.parametrize("args", [
+    {"timestamps": [1], "start_seconds": 0, "end_seconds": 2, "sample_count": 2},
+    {"start_seconds": 2, "end_seconds": 1, "sample_count": 2},
+    {"start_seconds": 0, "end_seconds": 1, "sample_count": True},
+    {"timestamps": [1], "view": "unknown"},
+    {"timestamps": [1], "crop": {"x": .9, "y": 0, "width": .2, "height": .5}},
+    {"timestamps": [1], "crop": {"x": 0, "y": 0, "width": 0, "height": .5}},
+])
+def test_invalid_multiscale_request_is_rejected(args):
+    with pytest.raises(ValueError):
+        video_frames.build_frame_plan({"url": URL, **args})
+
+
+def test_sparse_read_preserves_success_after_a_failed_window(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_frames, "_cache_root", lambda: tmp_path)
+    calls = []
+    def download(url, work, start, seconds, **kwargs):
+        calls.append((start, seconds, kwargs["visual_height"]))
+        if start == 600:
+            return {"error_code": "video_no_media"}
+        path = work / "clip.mp4"
+        path.write_bytes(b"fixture")
+        return {"path": path}
+    def extract(media, target, offset, deadline, **kwargs):
+        assert kwargs["view"] == "detail"
+        assert kwargs["crop"] == {"x": .5, "y": 0, "width": .5, "height": .5}
+        return DATA
+    monkeypatch.setattr(video_frames, "_download_section", download)
+    monkeypatch.setattr(video_frames, "extract_frame", extract)
+    result, images = video_frames.read_frames({
+        "url": URL, "timestamps": [0, 600, 1200],
+        "view": "detail", "crop": {"x": .5, "y": 0, "width": .5, "height": .5},
+    }, time.monotonic() + 30)
+    assert calls == [(0, 15, 1080), (600, 15, 1080), (1200, 15, 1080)]
+    assert result["ok"] and len(images) == 2
+    assert [f["requested_seconds"] for f in result["frames"]] == [0, 1200]
+    assert result["failed"] == [{"requested_seconds": 600, "error": "video_no_media"}]
+    assert result["scope"]["sampled_only"]
+    assert len(result["scope"]["windows"]) == 3
+    assert result["frames"][1]["clip_requested_start"] == 1200
+    assert not list(tmp_path.glob("*.work-*"))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="local media tools unavailable")
+def test_crop_is_taken_from_source_before_resize(tmp_path):
+    clip = tmp_path / "split.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=red:s=320x240:r=1:d=2",
+        "-vf", "drawbox=x=160:y=0:w=160:h=240:color=blue:t=fill",
+        "-c:v", "mpeg4", str(clip),
+    ], check=True, timeout=20)
+    images = []
+    for name, x in (("left", 0.0), ("right", .5)):
+        data = video_frames.extract_frame(
+            clip, tmp_path / f"{name}.jpg", 0, time.monotonic() + 20,
+            view="detail", crop={"x": x, "y": 0, "width": .5, "height": 1},
+        )
+        images.append(data)
+    assert images[0] != images[1]
+    # Both regions are 160x240 source pixels, not an upscaled full frame.
+    for name in ("left", "right"):
+        out = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0",
+            str(tmp_path / f"{name}.jpg"),
+        ], check=True, capture_output=True, text=True, timeout=20)
+        assert out.stdout.strip() == "160,240"

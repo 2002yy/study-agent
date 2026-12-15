@@ -93,7 +93,8 @@ class VisualWorkspace:
             data = images[ident]
             parts.append({"type": "text", "text": (
                 f"{ident}: requested {frame['requested_seconds']}s, "
-                f"clip offset {frame['clip_offset_seconds']}s"
+                f"clip offset {frame['clip_offset_seconds']}s; "
+                f"view={frame.get('view', 'overview')}; crop={frame.get('crop') or 'whole frame'}"
             )})
             parts.append({"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"),

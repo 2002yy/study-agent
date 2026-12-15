@@ -22,6 +22,7 @@ from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
 from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
+from src.tools.research_video_timeline import VideoTimeline
 from src.tools.research_local_vision import LocalVisionWorker
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
@@ -172,6 +173,7 @@ class AutonomousToolBudget:
         self._catalog = ResearchCatalog()
         self._structured = StructuredArchive()
         self.visual = VisualWorkspace()
+        self._video_timeline = VideoTimeline()
         self.local_vision = LocalVisionWorker(None)
         self._local_vision_calls = 0
         self.planner_calls: Callable[[], int] = lambda: 0
@@ -542,6 +544,8 @@ class AutonomousToolBudget:
                 result = call.get("result")
                 if not isinstance(arguments, dict) or not isinstance(result, dict):
                     continue
+                if same_question and not call.get("cross_task"):
+                    self._video_timeline.record(name, result)
                 if name == "web_search":
                     self._catalog.record(name, arguments, result)
                     key = self._query_key(arguments)
@@ -835,7 +839,10 @@ class AutonomousToolBudget:
                     self._reads += 1
             if reason:
                 return {"ok": False, "status": "budget_exhausted", "reason": reason}
-            return self.local_vision.inspect(arguments, self._deadline, self._admit_local_vision)
+            result = self.local_vision.inspect(arguments, self._deadline, self._admit_local_vision)
+            with self._lock:
+                self._video_timeline.record(name, result)
+            return result
         if name in {"video_frames", "research_visual_note"}:
             if not self.visual.enabled:
                 return {"ok": False, "error": "vision_model_not_configured"}
@@ -849,8 +856,11 @@ class AutonomousToolBudget:
                 return {"ok": False, "status": "budget_exhausted", "reason": reason}
             if name == "video_frames":
                 return self.visual.sample(arguments, self._deadline)
-            return self.visual.note(arguments)
-        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result"}:
+            result = self.visual.note(arguments)
+            with self._lock:
+                self._video_timeline.record(name, result)
+            return result
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result", "video_timeline"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -874,6 +884,9 @@ class AutonomousToolBudget:
                 with self._lock:
                     reads = list(self._reads_by_id.values())
                 return find_passages(reads, arguments)
+            if name == "video_timeline":
+                with self._lock:
+                    return self._video_timeline.inspect(arguments)
             if name == "research_result":
                 with self._lock:
                     return self._structured.inspect(arguments)
@@ -991,6 +1004,7 @@ class AutonomousToolBudget:
                             self.preview_read(result, read_id)
                 with self._lock:
                     self._catalog.record(name, arguments, result)
+                    self._video_timeline.record(name, result)
                     if name.startswith("github_"):
                         result = self._structured.preview(self._structured.record(name, arguments, result))
             return result
