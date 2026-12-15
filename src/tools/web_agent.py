@@ -363,7 +363,20 @@ def research_completion_gap(
         )
 
     trace = _analyze_research_trace(evidence)
-    usable_reads = any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
+    visual_notes = [
+        call for call in evidence_tool_calls(evidence, require_discovery=False)
+        if call.get("name") == "research_visual_note"
+    ] if any(call.get("name") == "research_visual_note" for call in evidence if isinstance(call, dict)) else []
+    usable_reads = bool(visual_notes) or any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
+    if not visual_notes and any(
+        call.get("name") == "video_frames"
+        and (call.get("result") or {}).get("delivery") == "model_received"
+        for call in evidence if isinstance(call, dict)
+    ):
+        return (
+            "Record the visible observations and uncertainty from the actually delivered "
+            "frame IDs using research_visual_note before claiming visual evidence."
+        )
     failed_reads = [
         (domain, reason) for _, domain, outcome, reason, _ in trace.reads
         if outcome == READ_FAILED
