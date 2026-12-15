@@ -673,3 +673,37 @@ def test_auxiliary_model_calls_share_planner_ceiling(monkeypatch):
     assert state["model_calls"] == 3
     assert state["planner_model_calls"] == 2
     assert state["reason"] == "model_call_budget"
+
+
+def test_refused_visual_request_never_authorizes_frame_notes_or_retries(monkeypatch):
+    from src.tools.research_visual import VisualWorkspace
+    from src.web.video_frames import VIDEO_FRAMES_TOOL
+    from tests.test_video_frames import FRAME, URL, fake_reader
+    import json
+    import time
+
+    workspace = VisualWorkspace(enabled=True, reader=fake_reader)
+    refused = _text_only("")
+    refused.choices[0].finish_reason = "content_filter"
+    refused.choices[0].message.refusal = "The images were blocked."
+    client = _Client([
+        _tool_call("video_frames", json.dumps({"url": URL, "timestamps": [5400.5]})),
+        refused,
+    ])
+    _install(monkeypatch, client)
+    state = {}
+    calls = run_tool_loop(
+        [{"role": "user", "content": "Inspect the video"}],
+        tools=[VIDEO_FRAMES_TOOL],
+        execute_tool=lambda name, args: workspace.sample(args, time.monotonic() + 20),
+        max_rounds=5, timeout=1.0, stop_state=state,
+        request_media_provider=workspace.messages,
+        on_media_delivered=workspace.acknowledge_delivery,
+    )
+    assert client.calls == 2
+    assert state["reason"] == "access_blocked"
+    assert "refused" in state["completion_gap"]
+    assert calls[0]["result"]["delivery"] != "model_received"
+    assert not workspace.note({
+        "frame_ids": [FRAME], "observation": "guess", "uncertainty": "unknown",
+    })["ok"]

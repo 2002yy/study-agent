@@ -7,6 +7,7 @@ import os
 from typing import Any, Callable
 
 from src.web.video_frames import read_frames
+from src.llm_vision import deepseek_native_vision, official_deepseek_endpoint
 
 
 VISUAL_NOTE_TOOL = {
@@ -34,16 +35,21 @@ VISUAL_NOTE_TOOL = {
 
 
 def visual_model_enabled(model_profile: Any) -> bool:
-    """Explicit, exact provider:model opt-in; never guess vision support."""
-    configured = os.getenv("WEB_RESEARCH_VISION_MODEL", "").strip()
-    if not configured:
+    """Auto-enable verified official Flash; other providers remain opt-in."""
+    if os.getenv("WEB_RESEARCH_VISION_ENABLED", "1").strip().lower() in {"0", "false", "no", "off"}:
         return False
+    configured = os.getenv("WEB_RESEARCH_VISION_MODEL", "").strip()
     try:
         from src.llm_client import get_model_name, get_provider_settings
 
-        provider = get_provider_settings().profile_name
+        settings = get_provider_settings()
         model = get_model_name(model_profile)
-        return configured == f"{provider}:{model}"
+        base_url = getattr(settings, "base_url", "")
+        if official_deepseek_endpoint(base_url):
+            # Do not send images to Pro, even if a stale opt-in names it:
+            # the official endpoint can replace images by unsupported markers.
+            return deepseek_native_vision(model, base_url)
+        return bool(configured and configured == f"{settings.profile_name}:{model}")
     except Exception:
         return False
 
@@ -55,6 +61,7 @@ class VisualWorkspace:
     ) -> None:
         self.enabled = enabled
         self.reader = reader
+        self.model = ""
         self.pending: tuple[dict[str, Any], dict[str, bytes]] | None = None
         self.delivered: dict[str, dict[str, Any]] = {}
 
@@ -124,6 +131,7 @@ class VisualWorkspace:
             "ok": True, "kind": "visual_observation", "observation_id": key,
             "url": frames[0]["url"], "frames": frames,
             "method": "model_interpretation_of_sampled_frames",
+            "vision_model": self.model,
             "content": observation, "uncertainty": uncertainty,
             "scope": {"sampled_only": True, "source_time_accuracy": "approximate"},
         }

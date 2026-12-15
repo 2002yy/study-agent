@@ -77,10 +77,11 @@ def test_frame_notes_require_successful_image_delivery_and_are_labelled():
 
 
 def test_vision_requires_exact_explicit_model_opt_in(monkeypatch):
+    monkeypatch.setenv("WEB_RESEARCH_VISION_ENABLED", "1")
     monkeypatch.delenv("WEB_RESEARCH_VISION_MODEL", raising=False)
-    assert not visual_model_enabled("flash")
     monkeypatch.setattr("src.llm_client.get_provider_settings", lambda: SimpleNamespace(profile_name="local"))
     monkeypatch.setattr("src.llm_client.get_model_name", lambda _: "qwen-vision")
+    assert not visual_model_enabled("flash")
     monkeypatch.setenv("WEB_RESEARCH_VISION_MODEL", "local:qwen-vision")
     assert visual_model_enabled("flash")
     monkeypatch.setenv("WEB_RESEARCH_VISION_MODEL", "openai:qwen-vision")

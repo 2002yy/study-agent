@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
+from src.llm_vision import has_image_parts, request_prompt_upper
 
 load_dotenv()
 
@@ -462,7 +463,7 @@ def _build_request_kwargs(
         purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
     )
     reserve_call(
-        prompt_chars=_prompt_chars([kwargs]),
+        prompt_chars=_request_prompt_upper(kwargs, provider_profile=provider_profile),
         max_tokens=resolved_max_tokens,
         attempts=_effective_attempts(provider_profile, request_max_retries),
         purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
@@ -478,6 +479,19 @@ def _prompt_chars(messages: list[dict]) -> int:
     ASCII escaping counts non-ASCII text and structured content conservatively.
     """
     return len(json.dumps(messages, ensure_ascii=True, sort_keys=True, default=str))
+
+
+def _request_prompt_upper(payload: dict[str, Any], *, provider_profile: str | None) -> int:
+    """Resolve provider-specific media accounting only for real image messages."""
+    if not has_image_parts(payload.get("messages")):
+        return _prompt_chars([payload])
+    try:
+        base_url = get_provider_settings(provider_profile).base_url
+    except Exception:
+        return _prompt_chars([payload])
+    return request_prompt_upper(
+        payload, model=str(payload.get("model") or ""), base_url=base_url,
+    )
 
 
 def _max_attempts(provider_profile: str | None) -> int:
@@ -1091,9 +1105,11 @@ def run_tool_loop(
                     request_shape: dict[str, Any] = {
                         "messages": wire_messages,
                         "tools": tools,
+                        "model": get_model_name(model_profile, provider_profile=provider_profile),
+                        "extra_body": thinking_off,
                     }
                     worst_next = reservation_cny(
-                        prompt_chars=_prompt_chars([request_shape]),
+                        prompt_chars=_request_prompt_upper(request_shape, provider_profile=provider_profile),
                         max_tokens=output_tokens,
                         attempts=1,
                     )
@@ -1161,9 +1177,20 @@ def run_tool_loop(
                 mark_stop("provider_error", f"{type(exc).__name__}: {exc}")
                 return evidence
             raise RuntimeError(_classify_error(exc)) from exc
+        choice = response.choices[0]
+        message = choice.message
+        # A HTTP-success response may still reject the images. Never authorize
+        # a visual observation from refused inputs or resubmit blocked pixels.
+        if media_messages and (
+            getattr(choice, "finish_reason", None) == "content_filter"
+            or getattr(message, "refusal", None)
+        ):
+            if stop_state is not None:
+                stop_state["completion_gap"] = "The visual provider refused the image-bearing request; the frames were not admitted as observations."
+            mark_stop("access_blocked", "visual_input_refused")
+            return evidence
         if media_messages and on_media_delivered is not None:
             on_media_delivered()
-        message = response.choices[0].message
         raw_calls = getattr(message, "tool_calls", None) or []
         if not raw_calls:
             # A text-only reply is a *candidate* completion, not proof the

@@ -1317,6 +1317,10 @@ class PersistentWebToolAgent(WebToolAgent):
             ),
         )
         gate.visual.enabled = visual_model_enabled(model_profile)
+        if gate.visual.enabled:
+            from src.llm_client import get_model_name
+
+            gate.visual.model = get_model_name(model_profile)
         gate.local_vision = LocalVisionWorker(LocalVisionConfig.from_env())
         gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", 0)))
         plan = _resume_plan(resume_trace, prior_state, query)
@@ -1344,7 +1348,7 @@ class PersistentWebToolAgent(WebToolAgent):
 
         if gate.visual.enabled:
             messages[0]["content"] += (
-                "\nVisual tools are enabled for this exact configured model. Use video_frames "
+                "\nNative visual tools are enabled for the selected model. Prefer video_frames "
                 "when the answer depends on visible action; inspect the real images in the "
                 "next request and record research_visual_note with delivered IDs, observed facts "
                 "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
@@ -1353,7 +1357,7 @@ class PersistentWebToolAgent(WebToolAgent):
         if gate.local_vision.config is not None:
             messages[0]["content"] += (
                 "\nAn explicitly configured local vision worker is available via video_inspect_local. "
-                "Use it for visual questions when the main model cannot inspect images. "
+                "Prefer native vision when available; use the local worker when the main model cannot inspect images or local batch analysis is appropriate. "
                 "Request a focused observation of sampled frames, then decide if a different window is useful. "
                 "The result is another model's interpretation, not a quotation or independent verification; "
                 "record its observation_id and limitations. Delegated calls share the model-call ceiling."
