@@ -69,11 +69,11 @@ def test_autonomous_normal_research_uses_the_existing_loop(monkeypatch):
     assert service.created[0][1]["run_kind"] == "autonomous_research"
     assert service.created[0][1]["research_mode"] == "standard"
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 12
+    assert loop.kwargs[0]["max_rounds"] == 48
     assert isinstance(loop.kwargs[0]["execute_tool"], AutonomousToolBudget)
     assert "You decide the next action" in loop.messages[0][0]["content"]
-    assert "at most 12 model calls" in loop.messages[0][0]["content"]
-    assert "12 searches" in loop.messages[0][0]["content"]
+    assert "Emergency ceilings (not targets): 48 model calls" in loop.messages[0][0]["content"]
+    assert "48 searches" in loop.messages[0][0]["content"]
     assert service.traces and service.traces[0][0] == "run-auto"
 
 
@@ -101,9 +101,9 @@ def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkey
     agent.resolve("deep topic", research_intent=True, deep_requested=True)
     # New deep requests run on the autonomous loop by default.
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 30
-    assert "at most 30 model calls" in loop.messages[0][0]["content"]
-    assert "30 searches" in loop.messages[0][0]["content"]
+    assert loop.kwargs[0]["max_rounds"] == 96
+    assert "Emergency ceilings (not targets): 96 model calls" in loop.messages[0][0]["content"]
+    assert "96 searches" in loop.messages[0][0]["content"]
     assert service.traces[0][0] == "run-auto"
 
     # The retired switch no longer selects an engine: the autonomous loop runs
@@ -215,19 +215,19 @@ def test_state_provider_reports_budget_without_page_body(monkeypatch):
     )
 
     assert "[research_state]" in block
-    assert "searches 0/12" in block
+    assert "searches 0/48" in block
     assert "SECRET BODY" not in block
 
 
 def test_autonomous_budget_defaults_and_env_override(monkeypatch):
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (12, 12, 20)
-    assert (normal.max_model_calls, normal.max_tool_calls) == (12, 40)
-    assert normal.max_seconds == 300
-    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (30, 30, 60)
-    assert (deep.max_model_calls, deep.max_tool_calls) == (30, 120)
-    assert deep.max_seconds == 1800
+    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (48, 48, 96)
+    assert (normal.max_model_calls, normal.max_tool_calls) == (48, 160)
+    assert normal.max_seconds == 1200
+    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (96, 96, 192)
+    assert (deep.max_model_calls, deep.max_tool_calls) == (96, 320)
+    assert deep.max_seconds == 3600
 
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_ROUNDS", "3")
     assert autonomous_budget(deep=False).max_rounds == 3
@@ -357,7 +357,8 @@ def test_provider_failure_keeps_partial_calls_and_reports_the_error(monkeypatch)
     assert service.traces[1][1]["calls"] == calls
 
 
-def test_turn_model_budget_counts_autonomous_calls():
+def test_turn_model_budget_counts_autonomous_calls(monkeypatch):
+    monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "64")
     from types import SimpleNamespace
 
     import pytest
