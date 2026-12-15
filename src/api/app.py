@@ -41,6 +41,19 @@ async def _app_lifespan(_app: FastAPI):
             "starting the server and paste the same value once in the app's "
             "settings (访问令牌)."
         )
+    try:
+        from src.web.video_skill import media_skill_status
+
+        status = media_skill_status()
+        if not status.get("ok"):
+            logger.warning(
+                "video-study skill interface unavailable: %s (%s)",
+                status.get("error"), status.get("error_code"),
+            )
+    except Exception as exc:  # pragma: no cover - startup warning only
+        logger.warning(
+            "video-study skill interface probe failed: %s", type(exc).__name__,
+        )
     yield
 
 

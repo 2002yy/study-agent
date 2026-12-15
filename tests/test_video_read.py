@@ -382,9 +382,9 @@ def test_long_video_start_is_not_silently_clamped_to_one_hour(monkeypatch, tmp_p
 
 def test_asr_failure_does_not_discard_successful_requested_ocr(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
-        returncode=0, stdout=json.dumps({"duration": 60, "title": "Silent tutorial"})
-    ))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"duration": 60, "title": "Silent tutorial"},
+    })
     monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
         "path": tmp_path / "clip.mp4",
@@ -417,9 +417,9 @@ def test_asr_failure_does_not_discard_successful_requested_ocr(monkeypatch, tmp_
 
 def test_empty_speech_with_ocr_failure_remains_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
-        returncode=0, stdout="{}"
-    ))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"duration": 60, "title": "T"},
+    })
     monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
         "path": tmp_path / "clip.mp4",
