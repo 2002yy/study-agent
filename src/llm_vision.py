@@ -50,7 +50,9 @@ def request_prompt_upper(
     Unrecognized payload forms are not discounted. Do not use this path if
     extra_body may override the effective model or messages.
     """
-    raw = lambda value: len(json.dumps([value], ensure_ascii=True, sort_keys=True, default=str))
+    def raw(value: Any) -> int:
+        return len(json.dumps([value], ensure_ascii=True, sort_keys=True, default=str))
+
     extra = payload.get("extra_body")
     if (
         not deepseek_native_vision(model, base_url)
