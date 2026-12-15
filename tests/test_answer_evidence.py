@@ -171,3 +171,18 @@ def test_block_never_exceeds_its_limit_even_with_many_headers():
     block = assemble_answer_evidence(calls, query="alpha", limit=1000)
 
     assert len(block) <= 1000
+
+
+def test_long_research_retains_ledger_linked_body_instead_of_only_headers():
+    reads = [
+        _read(f"https://source-{index}.example/{'x' * 80}", _page(f"S{index}", paragraphs=120))
+        for index in range(90)
+    ]
+    first = reads[0]
+    first["result"]["read_id"] = "R01"
+    first["result"]["content"] = "Critical measured result: 20 ms.\n" + first["result"]["content"]
+    block = assemble_answer_evidence(reads, query="measured result", limit=5000, priority_refs=["R01"])
+    assert len(block) <= 5000
+    assert "Critical measured result: 20 ms." in block
+    assert "[R01]" in block
+    assert "完整读取仍保留在研究记录" in block
