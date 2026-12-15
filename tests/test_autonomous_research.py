@@ -950,3 +950,21 @@ def test_find_filters_by_read_and_handles_unicode_offsets():
     item = found["items"][0]
     assert records[0]["content"][item["match_offset"]:item["match_end"]] == "延迟"
     assert find_passages(records, {"query": "missing"})["total"] == 0
+
+
+def test_provider_media_cache_is_still_a_real_read_on_resume():
+    url = "https://www.bilibili.com/video/BV1Va4y167wd"
+    arguments = {"url": url, "mode": "video", "start_seconds": 5400}
+    gate = _budget_for(lambda name, args: {
+        "ok": True, "url": url, "kind": "video", "cached": True,
+        "content": "Original cached transcript " * 80,
+        "next_url": "https://example.org/next",
+    })
+    result = gate("web_read", arguments)
+    assert result["read_id"] == "R01"
+    assert gate("research_catalog", {"view": "reads"})["total"] == 1
+    assert gate("research_catalog", {"view": "candidates"})["items"][0]["origins"][0]["kind"] == "discussion_next"
+    calls = [{"name": "web_read", "arguments": arguments, "result": result}]
+    resumed = _budget_for(lambda *_: (_ for _ in ()).throw(AssertionError("unexpected network call")))
+    assert resumed.seed_from_calls(calls) == 1
+    assert resumed("research_recall", {"read_id": "R01"})["ok"]
