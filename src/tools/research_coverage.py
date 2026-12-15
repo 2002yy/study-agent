@@ -26,6 +26,10 @@ RESEARCH_COVERAGE_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
+                "offset": {
+                    "type": "integer", "minimum": 0,
+                    "description": "Read-only paging with items=[]; start at this row index.",
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -105,20 +109,18 @@ class ResearchCoverage:
             for item in self._items.values()
         ]
 
-    def unresolved(self, known_refs: set[str]) -> list[dict[str, Any]]:
-        gaps = []
-        for item in self.snapshot():
-            status = item["status"]
-            if status == "not_needed":
-                continue
-            if status == "supported":
+    def reviewed(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        items = self.snapshot()
+        for item in items:
+            if item["status"] == "supported":
                 missing = [ref for ref in item["evidence_refs"] if ref not in known_refs]
-                if not missing:
-                    continue
-                item["invalid_refs"] = missing
-                item["status"] = "open"
-            gaps.append(item)
-        return gaps
+                if missing:
+                    item["invalid_refs"] = missing
+                    item["status"] = "open"
+        return items
+
+    def unresolved(self, known_refs: set[str]) -> list[dict[str, Any]]:
+        return [row for row in self.reviewed(known_refs) if row["status"] not in {"supported", "not_needed"}]
 
 
 def admitted_reference_keys(calls: list[dict[str, Any]]) -> set[str]:
@@ -172,7 +174,7 @@ def coverage_summary(items: list[dict[str, Any]], *, max_chars: int = 5000) -> s
         if row.get("invalid_refs"):
             line += " | unresolved: invalid evidence references"
         if len(line) + 1 > remaining:
-            lines.append("Additional ledger rows are retained; update or recall as needed.")
+            lines.append("Additional rows retained; use research_coverage(items=[], offset=...) to inspect them.")
             break
         lines.append(line)
         remaining -= len(line) + 1
