@@ -40,6 +40,7 @@ from src.tools.research_budget import (
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
 from src.tools.research_find import RESEARCH_FIND_TOOL
 from src.tools.research_visual import VISUAL_NOTE_TOOL, visual_model_enabled
+from src.tools.research_video_timeline import VIDEO_TIMELINE_TOOL
 from src.tools.research_local_vision import LOCAL_VISION_TOOL, LocalVisionConfig, LocalVisionWorker
 from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
@@ -811,7 +812,7 @@ class _AutonomousExecution:
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
         retrieval_round = any(
-            row.get("name") not in {"research_tasks", "research_coverage", "research_catalog", "research_find", "research_result"}
+            row.get("name") not in {"research_tasks", "research_coverage", "research_catalog", "research_find", "research_result", "video_timeline"}
             for row in recent_calls if isinstance(row, dict)
         )
         if paths - self.last_round_paths:
@@ -1352,6 +1353,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 "when the answer depends on visible action; inspect the real images in the "
                 "next request and record research_visual_note with delivered IDs, observed facts "
                 "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
+                "Start with a sparse range scan when the key event is unknown; then sample closer times. "
+                "Use detail and a source-coordinate crop when UI or small text matters. "
                 "Do not confuse approximate clip times with exact source PTS."
             )
         if gate.local_vision.config is not None:
@@ -1362,6 +1365,11 @@ class PersistentWebToolAgent(WebToolAgent):
                 "The result is another model's interpretation, not a quotation or independent verification; "
                 "record its observation_id and limitations. Delegated calls share the model-call ceiling."
             )
+        messages[0]["content"] += (
+            "\nUse video_timeline to align retrieved transcript, OCR and visual observation records "
+            "by approximate timestamp. Compare their claims and investigate contradictions. "
+            "The index is navigation, not independent evidence, and gaps between sampled frames are unobserved."
+        )
         execution = _AutonomousExecution(
             agent=self,
             user_input=user_input,
@@ -1396,7 +1404,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     tools=[
                         *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
                         _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
-                        RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL,
+                        RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL, VIDEO_TIMELINE_TOOL,
                         *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
                         *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
                     ],
