@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 本地 Video Study Skill 审计与媒体执行层收回（P2，离线候选）
+
+- **基线**：`origin/main` = `18f7764d3318d726eb1dd54965562fc00fee4bb4`；本地 `main` 已快进到该提交。工作区保留原有未跟踪文件，新增本批未提交改动，未 push、未建 PR。
+- **审计结论**：本地 `video-study` Skill 实际只接受本地视频文件；URL 下载被文档明确交给 `z-video-downloader`（整段/播放列表，非限时分段 JSON）。Skill 已有 ASR、OCR、均匀抽帧/联系表/裁剪页面区，但没有跨运行媒体缓存；Study Agent 的读取结果缓存携带 `max_chars/scope/OCR 升级` 等证据语义，留在适配层。证据时间线/自主调查本来就不是媒体执行，保留在 Study Agent。详见 [VIDEO_SKILL_AUDIT_20261216.md](research_quality/VIDEO_SKILL_AUDIT_20261216.md)。
+- **改动**：在本地 Skill 规范副本与部署副本新增 `scripts/clip_media.py`（`metadata/subtitles/download/frames/trim-audio` JSON 协议）和 `tests/test_clip_media.py`；Study Agent `video_skill.py` 成为统一适配入口，`video_read.py` 删除 yt-dlp 直接调用，`video_frames.py` 删除采样分组/裁剪/FFmpeg 实现，`audio_read.py` 删除 FFmpeg 裁剪。规范 Skill 仓库原有未提交改动与部署副本 5 个漂移文件未触碰（`win_ocr.ps1` 部署副本较新，其余 4 个规范副本较新），未运行全量同步。
+- **验证**：Skill 新测试 `14 passed`；Study Agent 影响集（`test_video_skill/test_video_read/test_video_frames/test_media_cache_concurrency/test_media_resource_admission/test_audio_read/test_research_video_timeline/test_read_budget/test_tool_gateway_read_codes/test_browse_read`）`114 passed`；Ruff 通过；`git diff --check` 无空白错误。未做真实 Bilibili 联网验收，未跑 L3，无付费调用。
+- **已知限制 / 下一片**：OCR 仍通过 `video_study.py --mock-analysis --skip-transcribe --ocr-subtitles` prep 入口；`asr_sensevoice.py` 仍会对已裁剪 wav 再提取一次音频；真实视频链路验收未跑。下一片优先用一条公开短 Bilibili 视频做无付费真实链路验收，再补 OCR 专用 JSON 入口。
+
 ### 2026-12-15 社区搜索访问状态保真（P2，离线候选）
 
 - 基线 `be1d9c1`。主动补查社区复用站内浏览器，但只有显式指定平台保留

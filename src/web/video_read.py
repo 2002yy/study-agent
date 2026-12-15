@@ -77,16 +77,6 @@ def _youtube_id(url: str) -> str:
     return match.group(1) if match else ""
 
 
-def _ytdlp_prefix() -> list[str]:
-    """yt-dlp plus the operator's proxy, when one is configured."""
-
-    command = ["yt-dlp"]
-    proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
-    if proxy:
-        command.extend(["--proxy", proxy])
-    return command
-
-
 def _youtube_track(meta: dict[str, Any]) -> dict[str, str] | None:
     """Prefer the author's language, then translations; label both honestly."""
 
@@ -130,19 +120,17 @@ def _read_youtube(
     seconds = max(15, min(int(max_seconds), _MAX_SECONDS))
     deadline = time.monotonic() + float(timeout)
     remaining = deadline - time.monotonic()
-    try:
-        done = _run(
-            [*_ytdlp_prefix(), "--dump-single-json", "--skip-download", url],
-            _meta_timeout(remaining),
-        )
-    except subprocess.TimeoutExpired:
-        return _failure(url, "video_timeout", "metadata lookup timed out")
-    if done.returncode != 0 or not (done.stdout or "").strip():
-        return _failure(url, "video_unavailable",
-                        f"yt-dlp could not read the video (exit {done.returncode})")
-    try:
-        meta = json.loads(done.stdout)
-    except ValueError:
+    from src.web import video_skill
+
+    meta_result = video_skill.metadata(url, timeout=_meta_timeout(remaining))
+    if not meta_result.get("ok"):
+        code = str(meta_result.get("error_code") or "video_unavailable")
+        if code == "video_timeout":
+            return _failure(url, "video_timeout", "metadata lookup timed out")
+        return _failure(url, code, str(meta_result.get("error")
+                                       or "yt-dlp could not read the video"))
+    meta = meta_result.get("meta") or {}
+    if not isinstance(meta, dict):
         return _failure(url, "video_unavailable", "yt-dlp returned invalid metadata")
 
     track = _youtube_track(meta)
@@ -177,16 +165,21 @@ def _read_youtube_section(
         remaining = deadline - time.monotonic()
         if remaining < _MIN_BUDGET:
             return _failure(url, "video_no_budget", "no time left for subtitles")
-        command = [*_ytdlp_prefix(), "--skip-download", "--sub-langs", language,
-                   "--sub-format", "vtt", "-o", str(work / "sub")]
-        command.append("--write-subs" if kind == "manual" else "--write-auto-subs")
-        command.append(url)
-        done = _run(command, remaining)
-        path = next(iter(work.glob("sub*.vtt")), None)
-        if path is None:
-            return _failure(url, "video_no_subtitles",
-                            f"subtitle download produced no file (exit {done.returncode})")
-        rows = _parse_vtt(path.read_text(encoding="utf-8", errors="replace"))
+        from src.web import video_skill
+
+        downloaded = video_skill.subtitles(
+            url, kind, language, work, timeout=remaining,
+        )
+        if not downloaded.get("ok"):
+            code = str(downloaded.get("error_code") or "video_no_subtitles")
+            if code == "video_timeout":
+                return _failure(url, "video_timeout", "subtitle download timed out")
+            return _failure(
+                url, "video_no_subtitles",
+                str(downloaded.get("error")
+                    or f"subtitle download produced no file (exit {downloaded.get('exit_code', '?')})"),
+            )
+        rows = _parse_vtt(str(downloaded.get("vtt") or ""))
         window_end = start + seconds
         rows = [row for row in rows if start <= float(row.get("start") or 0) < window_end]
         rows = _dedupe_cues(rows)
@@ -319,21 +312,19 @@ def _transcript_from_subtitles(
     languages = _speech_languages(meta)
     if not languages:
         return None
+    from src.web import video_skill
+
     for language in languages:
         remaining = deadline - time.monotonic()
         if remaining < _MIN_BUDGET:
             return None
-        done = _run(
-            ["yt-dlp", "--skip-download", "--write-subs", "--sub-langs", language,
-             "--sub-format", "vtt", "-o", str(work / "sub"), url],
-            remaining,
+        downloaded = video_skill.subtitles(
+            url, "manual", language, work, timeout=remaining,
         )
-        for path in work.glob("sub*.vtt"):
-            rows = _parse_vtt(path.read_text(encoding="utf-8", errors="replace"))
+        if downloaded.get("ok"):
+            rows = _parse_vtt(str(downloaded.get("vtt") or ""))
             if rows:
                 return rows
-        if done.returncode != 0:
-            continue
     return None
 
 
@@ -346,25 +337,23 @@ def _download_section(
     remaining = deadline - time.monotonic()
     if remaining < _MIN_BUDGET:
         return {"error_code": "video_no_budget", "error": "no time left for the media"}
-    target = work / ("clip.%(ext)s" if video else "audio.%(ext)s")
-    fmt = "bv*[height<=480]+ba/b[height<=480]" if video else "ba/b"
-    options: list[str] = []
-    if visual_height is not None:
-        if not video or visual_height not in (480, 1080):
-            raise ValueError("invalid visual section height")
-        fmt = f"bv[height<={visual_height}]/b[height<={visual_height}]"
-        options = ["--no-playlist"]
-    done = _run(
-        ["yt-dlp", *options, "--download-sections", f"*{start}-{start + seconds}",
-         "-f", fmt, "-o", str(target), url],
-        remaining,
+    from src.web import video_skill
+
+    downloaded = video_skill.download_section(
+        url, work, start, seconds, video=video, visual_height=visual_height,
+        timeout=remaining,
     )
-    pattern = "clip.*" if video else "audio.*"
-    files = [path for path in work.glob(pattern) if path.suffix not in {".part"}]
-    if not files or (visual_height is not None and done.returncode):
+    if not downloaded.get("ok"):
+        return {
+            "error_code": str(downloaded.get("error_code")
+                              or ("video_no_audio" if not video else "video_no_media")),
+            "error": str(downloaded.get("error") or "media download failed"),
+        }
+    path = downloaded.get("path")
+    if not path:
         return {"error_code": "video_no_audio" if not video else "video_no_media",
-                "error": f"no media track (exit {done.returncode})"}
-    return {"path": files[0]}
+                "error": "media helper returned no path"}
+    return {"path": Path(str(path))}
 
 
 def _transcribe_media(
@@ -653,19 +642,19 @@ def _read_bili_section(
         remaining = deadline - time.monotonic()
         if remaining < _MIN_BUDGET:
             return _failure(target, "video_no_budget", "no time left for metadata")
-        try:
-            done = _run(
-                ["yt-dlp", "--dump-single-json", "--skip-download", target],
-                _meta_timeout(remaining),
-            )
-        except subprocess.TimeoutExpired:
-            return _failure(target, "video_timeout", "metadata lookup timed out")
-        if done.returncode != 0 or not (done.stdout or "").strip():
-            return _failure(target, "video_unavailable",
-                            f"yt-dlp could not read the video (exit {done.returncode})")
-        try:
-            meta = json.loads(done.stdout)
-        except ValueError:
+        from src.web import video_skill
+
+        meta_result = video_skill.metadata(
+            target, timeout=_meta_timeout(remaining),
+        )
+        if not meta_result.get("ok"):
+            code = str(meta_result.get("error_code") or "video_unavailable")
+            if code == "video_timeout":
+                return _failure(target, "video_timeout", "metadata lookup timed out")
+            return _failure(target, code, str(meta_result.get("error")
+                                              or "yt-dlp could not read the video"))
+        meta = meta_result.get("meta") or {}
+        if not isinstance(meta, dict):
             return _failure(target, "video_unavailable", "yt-dlp returned invalid metadata")
 
         rows: list[dict[str, Any]] | None = None

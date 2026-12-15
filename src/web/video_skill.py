@@ -1,8 +1,9 @@
 """Thin adapter for the local video-study skill.
 
-Study Agent decides what to read; the skill does the media work (OCR, frames,
-transcript checks). This module only invokes its stable entry point and
-converts the result, so the pipeline is not reimplemented here.
+Study Agent decides what to read and owns evidence/timeline records. The skill
+does the media work (URL metadata/subtitles, bounded sections, frames/crop,
+audiotrim, OCR and ASR). This module only passes bounded requests, maps errors
+and converts results; it never calls yt-dlp or FFmpeg directly.
 """
 
 from __future__ import annotations
@@ -22,11 +23,107 @@ def _skill_script() -> Path:
     return Path(os.getenv("STUDY_AGENT_VIDEO_STUDY", _DEFAULT_SCRIPT))
 
 
+def _media_script() -> Path:
+    raw = os.getenv("STUDY_AGENT_VIDEO_MEDIA", "")
+    if raw:
+        return Path(raw)
+    return _skill_script().with_name("clip_media.py")
+
+
 def _python() -> list[str]:
     raw = os.getenv("STUDY_AGENT_VIDEO_PYTHON", "")
     if raw:
         return [raw]
     return ["py", "-3.12"]
+
+
+def _run_cli(
+    operation: str, request: dict[str, Any], *, out_dir: Path | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    """Call one bounded media operation and parse its JSON reply."""
+    script = _media_script()
+    if not script.exists():
+        return {"ok": False, "error_code": "video_skill_unavailable",
+                "error": f"{script.name} is not installed"}
+    command = [
+        *_python(), str(script), operation,
+        "--timeout", f"{max(0.0, float(timeout)):.3f}",
+    ]
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        command.extend(["--out-dir", str(out_dir)])
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    try:
+        done = subprocess.run(
+            command, input=json.dumps(request, ensure_ascii=False),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=max(1.0, max(0.0, float(timeout)) + 5.0), env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error_code": "video_timeout",
+                "error": f"{operation} timed out"}
+    raw = (done.stdout or "").strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        lines = [line for line in raw.splitlines() if line.strip()]
+        try:
+            data = json.loads(lines[-1]) if lines else None
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        return {"ok": False, "error_code": "video_skill_failed",
+                "error": f"media helper returned invalid JSON (exit {done.returncode})"}
+    if done.returncode != 0 and data.get("ok") is not False:
+        return {"ok": False, "error_code": "video_skill_failed",
+                "error": f"media helper exited with {done.returncode}",
+                "detail": data}
+    return data
+
+
+def metadata(url: str, *, timeout: float) -> dict[str, Any]:
+    return _run_cli("metadata", {"url": url}, timeout=timeout)
+
+
+def subtitles(
+    url: str, kind: str, language: str, out_dir: Path, *, timeout: float,
+) -> dict[str, Any]:
+    return _run_cli(
+        "subtitles", {"url": url, "kind": kind, "language": language},
+        out_dir=out_dir, timeout=timeout,
+    )
+
+
+def download_section(
+    url: str, work: Path, start: int, seconds: int, *, video: bool,
+    visual_height: int | None = None, timeout: float,
+) -> dict[str, Any]:
+    return _run_cli(
+        "download", {
+            "url": url, "start_seconds": int(start), "seconds": int(seconds),
+            "kind": "video" if video else "audio", "visual_height": visual_height,
+        },
+        out_dir=work, timeout=timeout,
+    )
+
+
+def frames(request: dict[str, Any], out_dir: Path, *, timeout: float) -> dict[str, Any]:
+    return _run_cli("frames", request, out_dir=out_dir, timeout=timeout)
+
+
+def trim_audio(
+    source: Path, out_dir: Path, start: int, seconds: int, *, timeout: float,
+) -> dict[str, Any]:
+    return _run_cli(
+        "trim-audio", {
+            "source": str(source), "start_seconds": int(start),
+            "seconds": int(seconds),
+        },
+        out_dir=out_dir, timeout=timeout,
+    )
 
 
 def ocr_transcript(
