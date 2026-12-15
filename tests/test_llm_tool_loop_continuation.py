@@ -274,9 +274,10 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
     elif scenario == "declines_hint":
         responses.append(_text_only(first_stop))
     elif scenario == "model_quota":
-        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "4")
+        monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "3")
     else:
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
+        responses.append(_text_only("RESEARCH_BLOCKED: search_quota prevents locating an original report"))
     client = _Client(responses)
     _install(monkeypatch, client)
 
@@ -312,8 +313,9 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
         assert "碰撞体创建" in trace.final_text
         assert original in trace.context_block()
     else:
-        assert client.calls == (4 if scenario == "declines_hint" else 3)
-        assert trace.final_text == first_stop
+        assert client.calls == (3 if scenario == "model_quota" else 4)
+        if scenario != "search_quota":
+            assert trace.final_text == first_stop
         assert original not in trace.context_block()
         if scenario == "model_quota":
             assert trace.stop_reason == "model_call_budget"
@@ -400,3 +402,69 @@ def test_research_reports_partial_stop_instead_of_completed(monkeypatch, scenari
     assert final["continuity"]["research_stop"]["reason"] == trace.stop_reason
     if scenario == "quota_refusal":
         assert final["continuity"]["research_stop"]["quota_refusals"] == ["search_quota"]
+
+
+def test_turn_ceiling_reserves_generation_capacity(monkeypatch):
+    from src.tools.research_budget import autonomous_budget
+
+    monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "8")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "160")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_ROUNDS", "160")
+    budget = autonomous_budget(False)
+    assert budget.max_model_calls == budget.max_rounds == 4
+
+
+def test_route_signatures_ignore_duplicate_and_irrelevant_query_variations():
+    from src.tools.research_budget import research_route_signatures
+
+    def search(query, result, **kwargs):
+        return {"name": "web_search", "arguments": {"query": query, **kwargs}, "result": result}
+
+    empty = {"status": "empty", "results": []}
+    first = search("benchmark latency", empty)
+    duplicate = search("BENCHMARK   latency", {"status": "duplicate"})
+    equivalent = search("BENCHMARK latency", empty, max_results=10)
+    independent = search("benchmark latency", empty, site_key="github")
+    found = search("benchmark latency", {"status": "ok", "results": [{"url": "https://example.org/report"}]})
+    assert len(research_route_signatures([first, duplicate, equivalent])) == 1
+    assert len(research_route_signatures([first, independent, found])) == 3
+
+
+def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    client = _Client([_tool_call(arguments='{"query":"same route"}') for _ in range(12)])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "empty", "results": []}
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert trace.stop_reason == "repeated_routes"
+    assert client.calls == 7
+    assert "Repeated effective retrieval routes" in trace.continuity_gap
+    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
+
+
+def test_long_research_state_retains_latest_read_and_next_action():
+    from src.tools.web_agent import build_research_state
+
+    searches = [
+        {"name": "web_search", "arguments": {"query": "old query " + str(i) + " x" * 60},
+         "result": {"status": "empty", "results": []}}
+        for i in range(48)
+    ]
+    evidence = searches + [
+        {"name": "web_read", "arguments": {"url": "https://example.org/latest"},
+         "result": {"ok": True, "content": "actual benchmark evidence " * 100,
+                    "url": "https://example.org/latest", "source_id": "S99", "read_id": "R99"}}
+    ]
+    state = build_research_state(evidence, next_round=50, max_rounds=96)
+    assert "S99 R99" in state
+    assert "48 searches" in state
+    assert "next:" in state
