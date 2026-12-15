@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 from src.web.media_cache import new_media_work
 from src.web.read_budget import MAX_MEDIA_START_SECONDS
 from src.web.tool_evidence import _public_url
-from src.web.video_read import _bvid, _cache_root, _download_section, _run
+from src.web.video_read import _bvid, _cache_root, _download_section, _part, _run
 
 MAX_FRAMES = 6
 MAX_WINDOW_SECONDS = 60
@@ -55,11 +55,17 @@ VIDEO_FRAMES_TOOL = {
 def validate_request(arguments: dict[str, Any]) -> tuple[str, list[float]]:
     try:
         url = _public_url(arguments.get("url"))
-        host = (urlparse(url).hostname or "").lower()
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path
     except ValueError:
-        url, host = "", ""
-    if not url or not _bvid(url) or not (host == "bilibili.com" or host.endswith(".bilibili.com")):
+        url, host, path = "", "", ""
+    bvid = _bvid(path)
+    if not url or not bvid or host not in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"} or not path.startswith("/video/"):
         raise ValueError("only public Bilibili video URLs are supported for frame extraction")
+    # Keep just the video and requested part. Arbitrary query options must not
+    # turn a bounded sampling request into a playlist or another operation.
+    url = f"https://www.bilibili.com/video/{bvid}?p={_part(url)}"
     values = arguments.get("timestamps")
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_FRAMES:
         raise ValueError("request 1–6 timestamps")
