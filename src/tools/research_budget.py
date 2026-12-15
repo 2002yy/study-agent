@@ -906,7 +906,12 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             outcome = str(result.get("content") or result.get("readme") or "")
         else:
             route = json.dumps(arguments, sort_keys=True, default=str)
-            outcome = result.get("content") or result.get("readme") or result.get("read_id") or ""
+            outcome = (
+                {key: value for key, value in result.items()
+                 if key not in {"seconds", "duration_ms", "usage", "elapsed_seconds"}}
+                if name.startswith("github_")
+                else result.get("content") or result.get("readme") or result.get("read_id") or ""
+            )
         summary = (
             result.get("status"), result.get("ok"), result.get("reason"),
             result.get("error_code"), result.get("error"), outcome,
