@@ -367,7 +367,7 @@ class AutonomousToolBudget:
             result = call.get("result")
             if not isinstance(result, dict):
                 continue
-            if result.get("cached"):
+            if result.get("cached") and result.get("duplicate"):
                 continue
             identity = self._read_identity(arguments)
             old_read_id = str(result.get("read_id") or "").strip().upper()
@@ -952,7 +952,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             continue
         if result.get("status") in {"duplicate", "budget_exhausted"}:
             continue
-        if name == "web_read" and result.get("cached"):
+        if name == "web_read" and result.get("cached") and result.get("duplicate"):
             continue
         if name == "web_search":
             route = AutonomousToolBudget._query_key(arguments)
