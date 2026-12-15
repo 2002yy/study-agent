@@ -1,20 +1,25 @@
 # Research: sampled visual evidence (P0-A)
 
-This is an opt-in candidate for the existing autonomous research loop. It does
-not change the default text-only deployment or automatically select a provider.
+The official DeepSeek Flash API now supports native image input. The research
+planner uses it directly when the selected model and endpoint match the
+verified capability table. Other providers require an explicit opt-in.
+The system never automatically changes the selected primary model.
 
 ## Enable
 
-Set the existing provider/model configuration to a model that actually accepts
-OpenAI-compatible image input **and** function calls. Then set
-`WEB_RESEARCH_VISION_MODEL=<provider profile>:<exact configured model ID>`.
-For example, if a local server exposes a model called `my-vision-model` and
-the active provider profile is local, the setting is
-`WEB_RESEARCH_VISION_MODEL=local:my-vision-model`.
+Official endpoint `https://api.deepseek.com/v1` (or the root endpoint) with
+`deepseek-flash` automatically enables native frame inspection. The retired
+aliases `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` are accepted by
+the official API and map to Flash. Pro is not image-capable.
 
-Do not enable a text-only model. The setting is an operator declaration, not
-a capability probe. It must match the model selected for the research turn.
-No hidden vision provider or additional model call is launched.
+Set `WEB_RESEARCH_VISION_ENABLED=0` to disable native vision. For a different
+provider/endpoint with verified image and tool-call support, use
+`WEB_RESEARCH_VISION_MODEL=<provider profile>:<exact model ID>`.
+A proxy does not inherit the official DeepSeek image-token accounting.
+
+For example, a compatible local vision model named my-vision-model can be
+explicitly enabled using `WEB_RESEARCH_VISION_MODEL=local:my-vision-model`.
+This is an operator declaration, not a live capability probe.
 
 ## Protocol
 
@@ -23,8 +28,10 @@ No hidden vision provider or additional model call is launched.
   batch can be selected after the preceding batch is sent.
 - The next model request contains transient image inputs with frame IDs and
   requested source times. The existing call/time/spend guards apply. The
-  current character-based spending reservation includes encoded image bytes,
-  so it can conservatively refuse an otherwise affordable image request.
+  official DeepSeek Flash endpoint reserves at most 1024 input tokens per
+  recognized image occurrence, plus the existing conservative text/schema
+  bound. Other providers retain the existing character-based reservation.
+  Image refusal or content filtering does not authorize a visual observation.
 - `research_visual_note` records the model's visible observations and
   uncertainty, referencing only frames delivered in a successful request.
   The final answer receives that note, labelled as model interpretation of
@@ -36,13 +43,17 @@ No hidden vision provider or additional model call is launched.
 ## Boundaries
 
 Bilibili public video only; existing subtitle/ASR/OCR behavior is unchanged.
+The native Flash adapter follows the official [Vision guide](https://api-docs.deepseek.com/guides/vision/)
+and [content-filter behavior](https://api-docs.deepseek.com/guides/safety/), checked 2026-12-16.
+The 1024-token image bound is not an estimate of actual usage; the existing
+hard CNY caps, model allowlists, and no-retry research policy remain in force.
 Sampling does not establish continuous motion, hidden actions, exact inputs,
 or exact original video timestamps. The downloader may cut near a keyframe;
 reported source positions are approximate. A successful provider response
 shows the request was accepted, not that the model understood every pixel.
 Provider support and local real-video performance need live validation.
-This change does not provide a separate visual worker for a text-only research
-model, nor browser-driven visual interaction.
+Browser-driven visual interaction is not implemented. A separate local
+visual worker is available below for text-only planners.
 
 
 ## Text planner + independent local vision worker (P0-B)
