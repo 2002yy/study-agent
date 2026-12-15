@@ -605,3 +605,42 @@ def test_draft_review_shares_existing_call_ceiling(monkeypatch):
     assert trace.synthesis_review["started"] and not trace.synthesis_review["ready"]
     assert trace.model_calls == client.calls == 2
     assert source in trace.context_block()
+
+
+def test_visual_batch_is_delivered_in_metered_request_and_not_persisted(monkeypatch):
+    from src.tools.research_visual import VisualWorkspace, VISUAL_NOTE_TOOL
+    from src.web.video_frames import VIDEO_FRAMES_TOOL
+    from src.web.tool_evidence import admit_tool_evidence
+    from tests.test_video_frames import FRAME, URL, fake_reader
+
+    workspace = VisualWorkspace(enabled=True, reader=fake_reader)
+    note_args = {"frame_ids": [FRAME], "observation": "Visible object.", "uncertainty": "Only one sampled frame."}
+    import json
+    import time
+
+    client = _Client([
+        _tool_call("video_frames", json.dumps({"url": URL, "timestamps": [5400.5]})),
+        _tool_call("research_visual_note", json.dumps(note_args)),
+        _text_only("Finished"),
+    ])
+    _install(monkeypatch, client)
+    def execute(name, arguments):
+        if name == "video_frames":
+            return workspace.sample(arguments, time.monotonic() + 20)
+        return workspace.note(arguments)
+
+    calls = run_tool_loop(
+        [{"role": "user", "content": "Look at the video"}],
+        tools=[VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL], execute_tool=execute,
+        max_rounds=4, max_model_calls=4, timeout=1.0,
+        request_media_provider=workspace.messages,
+        on_media_delivered=workspace.acknowledge_delivery,
+    )
+    assert client.calls == 3
+    assert "data:image/jpeg;base64," not in json.dumps(client.requests[0]["messages"])
+    assert "data:image/jpeg;base64," in json.dumps(client.requests[1]["messages"])
+    assert "data:image/jpeg;base64," not in json.dumps(client.requests[2]["messages"])
+    assert "base64" not in json.dumps(calls)
+    assert calls[0]["result"]["delivery"] == "model_received"
+    assert calls[1]["result"]["ok"]
+    assert len(admit_tool_evidence(calls, require_discovery=False)[0]) == 1
