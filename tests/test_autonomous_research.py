@@ -77,18 +77,24 @@ def test_autonomous_normal_research_uses_the_existing_loop(monkeypatch):
     assert service.traces and service.traces[0][0] == "run-auto"
 
 
-def test_autonomous_is_the_default_and_still_skips_github_workflows(monkeypatch):
+def test_explicit_github_research_uses_autonomy_but_direct_lookup_keeps_shortcut(monkeypatch):
     monkeypatch.delenv(AUTONOMOUS_RESEARCH_FLAG, raising=False)
     loop = FakeRunLoop()
     agent = _agent(loop)
     agent.resolve("research a public topic", research_intent=True)
     assert loop.kwargs and loop.kwargs[0]["task_name"] == "autonomous_research"
 
-    # Deterministic planned-tool shortcuts keep their own path.
+    # A GitHub URL is not a reason to downgrade a real research task.
     loop2 = FakeRunLoop()
     agent2 = _agent(loop2)
     agent2.resolve("review https://github.com/o/r/pull/1", research_intent=True)
-    assert loop2.kwargs and loop2.kwargs[0]["task_name"] != "autonomous_research"
+    assert loop2.kwargs and loop2.kwargs[0]["task_name"] == "autonomous_research"
+    assert "github_pr_review_context" in {
+        tool["function"]["name"] for tool in loop2.kwargs[0]["tools"]
+    }
+    loop3 = FakeRunLoop()
+    _agent(loop3).resolve("review https://github.com/o/r/pull/1")
+    assert loop3.kwargs and loop3.kwargs[0]["task_name"] != "autonomous_research"
 
 
 def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkeypatch):
