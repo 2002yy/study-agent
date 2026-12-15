@@ -18,6 +18,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from src.env_config import research_turn_model_call_ceiling
+from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -163,6 +164,7 @@ class AutonomousToolBudget:
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._read_counter = 0
         self._coverage = ResearchCoverage()
+        self._catalog = ResearchCatalog()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -404,6 +406,8 @@ class AutonomousToolBudget:
                 # Keep the deepest cached body for this request identity.
                 if previous is None or requested >= previous[1]:
                     self._read_cache[identity] = (seeded, requested)
+            with self._lock:
+                self._catalog.record("web_read", arguments, seeded)
             restored += 1
         with self._lock:
             for source_id in self._sources:
@@ -517,6 +521,43 @@ class AutonomousToolBudget:
         if active:
             line += "; in_progress: " + "; ".join(active[:3])
         return line
+
+    def seed_catalog(self, calls: list[dict[str, Any]], *, same_question: bool) -> None:
+        from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
+
+        with self._lock:
+            for call in calls:
+                name = str(call.get("name") or "")
+                arguments = call.get("arguments")
+                result = call.get("result")
+                if not isinstance(arguments, dict) or not isinstance(result, dict):
+                    continue
+                if name == "web_search":
+                    self._catalog.record(name, arguments, result)
+                    key = self._query_key(arguments)
+                    if same_question and key and self._search_completed(result):
+                        self._search_queries.add(key)
+                elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
+                    self._catalog.record(name, arguments, result)
+
+    @staticmethod
+    def _search_completed(result: dict[str, Any]) -> bool:
+        # Network/verification failures may be transient. Repeating them is
+        # allowed if useful; completed searches still reject exact duplicates.
+        return (
+            result.get("status") in {"ok", "empty"}
+            and not result.get("provider_errors")
+            and not result.get("error")
+        )
+
+    def catalog_summary(self) -> str:
+        with self._lock:
+            return (
+                f"Local catalog: {len(self._catalog.searches)} search outcomes, "
+                f"{len(self._catalog.candidates)} candidate URLs, "
+                f"{len(self._catalog.read_attempts)} read records. "
+                "Use research_catalog to inspect older or unread entries."
+            )
 
     def source_state_line(self, limit: int = 12) -> str:
         with self._lock:
@@ -723,7 +764,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks", "research_coverage"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -740,6 +781,9 @@ class AutonomousToolBudget:
                 return self._recall(arguments)
             if name == "research_coverage":
                 return self._update_coverage(dict(arguments or {}))
+            if name == "research_catalog":
+                with self._lock:
+                    return self._catalog.inspect(arguments)
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
@@ -817,7 +861,7 @@ class AutonomousToolBudget:
             else:
                 result = self._execute_tool(name, arguments)
             if isinstance(result, dict):
-                if query_key and not result.get("provider_errors"):
+                if query_key and self._search_completed(result):
                     with self._lock:
                         self._search_queries.add(query_key)
                 if identity:
@@ -844,6 +888,8 @@ class AutonomousToolBudget:
                         read_id = str(result.get("read_id") or "")
                         if read_id:
                             self.preview_read(result, read_id)
+                with self._lock:
+                    self._catalog.record(name, arguments, result)
             return result
         finally:
             with self._lock:
