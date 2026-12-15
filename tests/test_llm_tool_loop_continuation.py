@@ -218,7 +218,7 @@ def test_turn_ceiling_is_configurable_and_not_six(monkeypatch) -> None:
     from src.application.chat_research_publication import _turn_model_call_ceiling
 
     monkeypatch.delenv("RESEARCH_TURN_MAX_MODEL_CALLS", raising=False)
-    assert _turn_model_call_ceiling() == 64
+    assert _turn_model_call_ceiling() == 192
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "16")
     assert _turn_model_call_ceiling() == 16
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "1")
@@ -234,10 +234,12 @@ def test_autonomous_budget_leaves_a_wide_answer_window() -> None:
 
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert normal.max_model_calls == 12
-    assert deep.max_model_calls == 30
-    assert normal.max_seconds == 300
-    assert deep.max_seconds == 1800
+    assert normal.max_model_calls == normal.max_rounds == 48
+    assert deep.max_model_calls == deep.max_rounds == 96
+    assert normal.max_seconds == 1200
+    assert deep.max_seconds == 3600
+    assert (normal.max_searches, normal.max_reads, normal.max_tool_calls) == (48, 96, 160)
+    assert (deep.max_searches, deep.max_reads, deep.max_tool_calls) == (96, 192, 320)
     assert ANSWER_GENERATION_RESERVE_SECONDS >= 180
     assert _answer_spend_reserve_cny(deep=True) > _answer_spend_reserve_cny(deep=False)
 
@@ -313,3 +315,7 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
         assert client.calls == (4 if scenario == "declines_hint" else 3)
         assert trace.final_text == first_stop
         assert original not in trace.context_block()
+        if scenario == "model_quota":
+            assert trace.stop_reason == "model_call_budget"
+        elif scenario == "search_quota":
+            assert trace.stop_reason == "search_quota"
