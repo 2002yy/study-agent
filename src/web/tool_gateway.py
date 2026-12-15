@@ -715,10 +715,10 @@ class GeneralWebGateway:
             status, reason = "ok", "results_found"
         elif raw_status in {"browse:no_results", "browse:no_valid_results"}:
             status, reason = "empty", "no_results"
+        elif raw_status in {"browse:login_required", "browse:human_action_required"}:
+            status, reason = "unavailable", raw_status.removeprefix("browse:")
         else:
             status, reason = "unavailable", _search_failure_kind(raw_status or "provider_error")
-        if provider == "browse_sites" and raw_status in {"browse:login_required", "browse:human_action_required"}:
-            reason = raw_status.removeprefix("browse:")
         return {
             "status": status,
             "reason": reason,

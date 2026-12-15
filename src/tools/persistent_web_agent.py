@@ -23,6 +23,7 @@ from src.tools.web_agent import (
     _parallel_host_limit,
     _parallel_resource_key,
     build_research_state,
+    firsthand_completion_gap,
     research_completion_gap,
 )
 from src.tools.research_budget import (
@@ -245,6 +246,11 @@ Rules:
   instead of inventing one.
 - Scope to an official domain only for questions that publisher can answer;
   use community and independent sources for experience or comparisons when needed.
+  If broad results or official docs do not answer a claim about actual use,
+  measured behaviour, or a reported problem, look for the original issue,
+  discussion or measurement even if the user did not name a platform.
+  Pick a relevant permitted site_key and read the original body, not its snippet.
+  Do not do this when existing evidence answers the question or the user restricts sources.
 - Continue until the question is answered or a concrete blocker is named. A plan,
   a suggested next step, or one round of reading is not completion.
 - In the final answer, name unresolved questions, conflicts, version limits and
@@ -517,8 +523,8 @@ class _AutonomousExecution:
     """Explicit context for one autonomous execution.
 
     Everything the loop callbacks touch is a field here, not a closed-over
-    local. The object owns no policy: it schedules reads (gate), reports
-    progress (state_provider), observes cancellation and writes checkpoints.
+    local. It schedules reads, reports progress, and offers bounded
+    completion hints without expanding the existing tool budget.
     """
 
     agent: "PersistentWebToolAgent"
@@ -533,6 +539,30 @@ class _AutonomousExecution:
     user_urls: Sequence[str]
     checkpoint_resume: list[dict[str, Any]]
     stop: dict[str, Any]
+    firsthand_prompted: bool = False
+
+    def completion_check(
+        self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
+    ) -> str | None:
+        if not self.firsthand_prompted:
+            usage = self.gate.snapshot()
+            model_remaining = min(self.budget.max_model_calls, self.budget.max_rounds) - int(
+                self.stop.get("model_calls", 0)
+            )
+            if (
+                model_remaining >= 3
+                and usage["max_tool_calls"] - usage["tool_calls"] >= 2
+                and usage["searches"] < usage["max_searches"]
+                and usage["reads"] < usage["max_reads"]
+                and usage["remaining_seconds"] > 5
+            ):
+                hint = firsthand_completion_gap(
+                    self.user_input, [*self.checkpoint_resume, *evidence], final_text, finish_reason,
+                )
+                if hint:
+                    self.firsthand_prompted = True
+                    return hint
+        return research_completion_gap(evidence, final_text, finish_reason)
 
     def should_cancel(self) -> bool:
         if self.service is None or self.run is None:
@@ -1053,7 +1083,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_cancel=True,
                     stop_state=stop,
                     on_round=execution.persist_round,
-                    completion_check=research_completion_gap,
+                    completion_check=execution.completion_check,
                     max_continuations=2,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
                     request_max_retries=0,

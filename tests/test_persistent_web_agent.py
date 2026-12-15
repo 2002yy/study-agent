@@ -365,7 +365,24 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
     )
     agent.resolve("Research durable runs", research_intent=True)
 
-    assert captured["completion_check"] is research_completion_gap
+    completion_check = captured["completion_check"]
+    assert callable(completion_check)
+    url = "https://example.test/source"
+    cases = [
+        ([], "An answer without research.", "stop"),
+        ([{"name": "web_search", "arguments": {"query": "durable runs"},
+           "result": {"status": "ok", "results": [{"title": "Source", "url": url}]}}],
+         "I could not find the information.", "stop"),
+        ([{"name": "web_read", "arguments": {"url": url},
+           "result": {"ok": True, "url": url, "kind": "web_page",
+                      "content": "Durable runs persist their progress."}}],
+         "Durable runs persist their progress.", "stop"),
+        ([], "Partial answer", "length"),
+    ]
+    for evidence, final_text, finish_reason in cases:
+        assert completion_check(evidence, final_text, finish_reason) == research_completion_gap(
+            evidence, final_text, finish_reason,
+        )
     assert captured["max_continuations"] == 2
     assert any(
         tool["function"]["name"] == "research_recall"

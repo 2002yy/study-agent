@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from src.tools.web_agent import research_completion_gap
+import pytest
+
+from src.tools.web_agent import firsthand_completion_gap, research_completion_gap
 
 
 def _search(query: str, urls: list[str]) -> dict:
@@ -175,3 +177,30 @@ def test_malformed_trace_entries_do_not_hide_unread_candidates():
     assert message is not None
     assert "have not read" in message
     assert "https://other.example/page" in message
+
+
+@pytest.mark.parametrize(
+    ("question", "draft", "finished"),
+    [
+        ("只查官方文档，有没有实测？", "没有找到实测。", "stop"),
+        ("找真实项目的实测。", "已经核对了实测结果。", "stop"),
+        ("官方手册怎么配置？", "没有找到实测。", "stop"),
+        ("找 original threads。", "Measured latency at no cost.", "stop"),
+        ("找真实项目的实测。", "没有找到实测。", "length"),
+    ],
+)
+def test_firsthand_advisory_does_not_override_scope_or_adequate_results(question, draft, finished):
+    assert firsthand_completion_gap(question, [_read("https://docs.example/item")], draft, finished) is None
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        {"arguments": {"query": "Godot", "site_key": "github"}},
+        {"arguments": {"query": "platform:v2ex Godot"}},
+        {"result": {"site_outcomes": [{"site": "v2ex", "status": "browse:login_required"}]}},
+    ],
+)
+def test_firsthand_advisory_does_not_repeat_a_community_attempt(route):
+    evidence = [_read("https://docs.example/item"), {"name": "web_search", **route}]
+    assert firsthand_completion_gap("找真实项目的实测。", evidence, "没有找到实测。", "stop") is None

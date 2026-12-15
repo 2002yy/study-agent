@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from src.web import browse_search, site_pool
 from src.web.tool_gateway import GeneralWebGateway, _merge_site_results
 from tests.browse_mcp_fixture import execute_request, execute_response
@@ -389,17 +391,40 @@ def test_community_gap_rejects_unverified_or_mismatched_site_without_browser(mon
         assert result["results"] == []
 
 
-def test_community_gap_distinguishes_login_wall_from_empty(monkeypatch):
+@pytest.mark.parametrize(
+    ("raw_status", "status", "reason"),
+    [
+        ("browse:login_required", "unavailable", "login_required"),
+        ("browse:human_action_required", "unavailable", "human_action_required"),
+        ("browse:no_results", "empty", "no_results"),
+    ],
+)
+@pytest.mark.parametrize("automatic", [False, True], ids=["explicit", "automatic"])
+def test_targeted_community_search_reports_the_real_outcome(
+    monkeypatch, raw_status, status, reason, automatic,
+):
     def at(url, limit, timeout, **kwargs):
-        return [], "browse:login_required", {"status": "browse:login_required", "seconds": 0.5}
+        assert url.startswith("https://www.v2ex.com/search")
+        return [], raw_status, {"status": raw_status, "seconds": 0.5}
 
     monkeypatch.setattr(browse_search, "search_browse_at", at)
-    result = GeneralWebGateway().search_community_site(
-        "Notion long term notes site:v2ex.com", host="v2ex.com"
-    )
-    assert result["status"] == "unavailable"
-    assert result["reason"] == "provider_error"
-    assert result["site_outcomes"][0]["status"] == "browse:login_required"
+    gateway = GeneralWebGateway()
+    if automatic:
+        result = gateway.search_community_site(
+            "Notion long term notes site:v2ex.com", host="v2ex.com",
+        )
+        provider = "community_browser"
+    else:
+        result = gateway.search_site("Notion long term notes", site_key="v2ex")
+        provider = "browse_sites"
+
+    assert result["status"] == status
+    assert result["reason"] == reason
+    assert result["results"] == []
+    assert result["site_outcomes"][0]["status"] == raw_status
+    assert result["provider_outcomes"][0]["provider"] == provider
+    assert result["provider_outcomes"][0]["reason"] == reason
+    assert result["provider_errors"] == ([f"{provider}:{reason}"] if status == "unavailable" else [])
 
 
 def test_a_login_wall_on_one_site_does_not_stop_the_others(monkeypatch):
