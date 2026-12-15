@@ -127,6 +127,7 @@ class ResearchCatalog:
                 "start_seconds": arguments.get("start_seconds"),
                 "video_seconds": arguments.get("video_seconds"),
                 "comment_page": arguments.get("comment_page"),
+                "browser_view": result.get("browser_view") or arguments.get("browser_view"),
                 "reason": _text(result.get("error_code") or result.get("error") or result.get("adequacy_reason"), 300),
             }
             # Follow only links actually extracted by the existing reader from
