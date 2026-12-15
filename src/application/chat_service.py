@@ -706,7 +706,10 @@ class ChatService:
             "以实际获准来源正文为准，保留冲突与未解决问题。\n"
             + json.dumps({
                 "coverage": coverage_summary(list(web_tools.research_coverage)),
-                "outline": str(web_tools.synthesis_review.get("outline") or "")[:3000],
+                "draft": str(
+                    web_tools.synthesis_review.get("draft")
+                    or web_tools.synthesis_review.get("outline") or ""
+                )[:24000],
                 "unresolved_gap": web_tools.continuity_gap[:1000],
             }, ensure_ascii=False)
         )
