@@ -17,7 +17,7 @@ RESEARCH_COVERAGE_TOOL = {
         "description": (
             "Upsert material questions/claims in the research coverage ledger. "
             "Use stable ids; omit unchanged rows. Supported means actual evidence "
-            "addresses the claim, not just that a page was read. Link stored Rxx "
+            "addresses the claim, not just that a page was read. Link stored Rxx or G-prefixed archive "
             "read ids or exact admitted source URLs. For open/conflicting claims "
             "record what is missing and a concrete next route. Blocked requires "
             "an actual blocker. Use not_needed only with a scope justification. "
@@ -138,7 +138,7 @@ def admitted_reference_keys(calls: list[dict[str, Any]]) -> set[str]:
         if call.get("cross_task"):
             continue
         for value in (
-            result.get("read_id"), result.get("url"), arguments.get("url"),
+            result.get("read_id"), result.get("archive_id"), result.get("url"), arguments.get("url"),
             result.get("html_url"), result.get("repository"), arguments.get("repo_url"),
         ):
             if isinstance(value, str) and value:

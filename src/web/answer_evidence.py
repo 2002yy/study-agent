@@ -247,7 +247,7 @@ def assemble_answer_evidence(
             continue
         digest = _digest(text)
         result = call.get("result") or {}
-        read_id = str(result.get("read_id") or "")
+        read_id = str(result.get("read_id") or result.get("archive_id") or "")
         source: dict[str, Any] = {
             "url": url,
             "title": (title or url)[:300],

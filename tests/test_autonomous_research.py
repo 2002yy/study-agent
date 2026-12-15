@@ -973,3 +973,55 @@ def test_provider_media_cache_is_still_a_real_read_on_resume():
     resumed = _budget_for(lambda *_: (_ for _ in ()).throw(AssertionError("unexpected network call")))
     assert resumed.seed_from_calls(calls) == 1
     assert resumed("research_recall", {"read_id": "R01"})["ok"]
+
+
+def test_structured_archive_preserves_full_payload_and_navigates_without_network():
+    from src.tools.research_coverage import admitted_reference_keys
+    from src.web.tool_evidence import admit_tool_evidence
+
+    executed = []
+    patch = "diff context\n" * 1600 + "CriticalChange: lock ordering fixed."
+    raw = {"ok": True, "repository": "https://github.com/example/project",
+           "head_sha": "a" * 40, "files": [{"path": "src/main.py", "patch": patch}]}
+
+    def execute(name, arguments):
+        executed.append(name)
+        return raw
+
+    gate = _budget_for(execute)
+    args = {"repo_url": raw["repository"], "base": "old", "head": "new"}
+    preview = gate("github_compare", args)
+    ident = preview["archive_id"]
+    assert preview["archive_preview"] and ident.startswith("G")
+    assert "files" in preview["fields"]
+    assert gate("research_result", {})["items"][0]["result_id"] == ident
+    match = gate("research_result", {"result_id": ident, "query": "CriticalChange"})
+    assert match["total"] == 1
+    assert match["items"][0]["path"] == "/files/0/patch"
+    offset = match["items"][0]["match_offset"]
+    page = gate("research_result", {"result_id": ident, "path": "/files/0/patch", "offset": offset})
+    assert page["text"] == "CriticalChange: lock ordering fixed."
+    assert gate("research_result", {"result_id": ident, "path": "/files/99"})["ok"] is False
+    full = gate.hydrate_calls([{"name": "github_compare", "arguments": args, "result": preview}])
+    assert full[0]["result"]["files"][0]["patch"] == patch
+    admitted, _ = admit_tool_evidence(full, require_discovery=False)
+    assert ident in admitted_reference_keys(admitted)
+    assert executed == ["github_compare"]
+    resumed = _budget_for(lambda *_: (_ for _ in ()).throw(AssertionError("network call")))
+    resumed.seed_catalog(full, same_question=True)
+    assert resumed("research_result", {"result_id": ident, "path": "/head_sha"})["text"] == "a" * 40
+    assert resumed.snapshot()["reads"] == resumed.snapshot()["searches"] == 0
+
+
+def test_structured_archive_json_pointer_escaping_and_paging():
+    from src.tools.research_structured import StructuredArchive
+
+    archive = StructuredArchive()
+    result = archive.record("github_structure", {}, {"ok": True, "a/b~c": ["first", "second", "third"]})
+    key = result["archive_id"]
+    page = archive.inspect({"result_id": key, "path": "/a~1b~0c", "limit": 2})
+    assert page["next_offset"] == 2
+    assert archive.inspect({"result_id": key, "path": "/a~1b~0c/2"})["text"] == "third"
+    assert archive.inspect({"result_id": key, "path": "/a~1b~0c/-1"})["ok"] is False
+    assert archive.record("github_structure", {}, {"ok": False, "error": "failed"}) == {"ok": False, "error": "failed"}
+    assert len(archive.records) == 1

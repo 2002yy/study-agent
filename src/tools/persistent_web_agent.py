@@ -39,6 +39,7 @@ from src.tools.research_budget import (
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
 from src.tools.research_find import RESEARCH_FIND_TOOL
+from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
 from src.web.conversation_query import conversation_search_query, research_topic
@@ -303,6 +304,11 @@ Rules:
   research_recall(read_id, offset) reads a contiguous part of that stored body;
   next_offset continues without another network request. Character offsets
   refer to the stored text, not video timestamps or remote page coordinates.
+  GitHub results have stable G-prefixed archive IDs. Use research_result to
+  locate stored results, inspect structured fields, page long patches/logs,
+  and search within the actual returned payload. A preview is not the complete
+  response. Respect pinned commits and upstream truncation; local recall cannot
+  recover material the original retrieval never returned.
 - For a multi-part investigation, use research_coverage to maintain the material
   questions, evidence refs, contradictions, remaining gaps and promising next
   routes. Revise entries as evidence changes; do not discard unresolved issues.
@@ -802,7 +808,7 @@ class _AutonomousExecution:
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
         retrieval_round = any(
-            row.get("name") not in {"research_tasks", "research_coverage", "research_catalog", "research_find"}
+            row.get("name") not in {"research_tasks", "research_coverage", "research_catalog", "research_find", "research_result"}
             for row in recent_calls if isinstance(row, dict)
         )
         if paths - self.last_round_paths:
@@ -1363,7 +1369,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     tools=[
                         *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
                         _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
-                        RESEARCH_FIND_TOOL,
+                        RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL,
                     ],
                     execute_tool=gate,
                     model_profile=model_profile,

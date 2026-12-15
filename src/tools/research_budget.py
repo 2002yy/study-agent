@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from src.env_config import research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
+from src.tools.research_structured import StructuredArchive
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -167,6 +168,7 @@ class AutonomousToolBudget:
         self._read_counter = 0
         self._coverage = ResearchCoverage()
         self._catalog = ResearchCatalog()
+        self._structured = StructuredArchive()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -541,6 +543,8 @@ class AutonomousToolBudget:
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
                     self._catalog.record(name, arguments, result)
+                elif same_question and name.startswith("github_"):
+                    call["result"] = self._structured.record(name, arguments, result)
 
     @staticmethod
     def _search_completed(result: dict[str, Any]) -> bool:
@@ -557,8 +561,9 @@ class AutonomousToolBudget:
             return (
                 f"Local catalog: {len(self._catalog.searches)} search outcomes, "
                 f"{len(self._catalog.candidates)} candidate URLs, "
-                f"{len(self._catalog.read_attempts)} read records. "
-                "Use research_catalog to inspect older or unread entries."
+                f"{len(self._catalog.read_attempts)} read records, "
+                f"{len(self._structured.records)} structured results. "
+                "Use research_catalog or research_result to inspect older entries."
             )
 
     def source_state_line(self, limit: int = 12) -> str:
@@ -600,6 +605,13 @@ class AutonomousToolBudget:
         with self._lock:
             records = dict(self._reads_by_id)
         for call in calls:
+            if isinstance(call, dict) and str(call.get("name") or "").startswith("github_"):
+                result = call.get("result")
+                if isinstance(result, dict):
+                    with self._lock:
+                        full = self._structured.hydrate(result)
+                    hydrated.append({**call, "result": full})
+                    continue
             if not isinstance(call, dict) or call.get("name") != "web_read":
                 hydrated.append(call)
                 continue
@@ -780,7 +792,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -804,6 +816,9 @@ class AutonomousToolBudget:
                 with self._lock:
                     reads = list(self._reads_by_id.values())
                 return find_passages(reads, arguments)
+            if name == "research_result":
+                with self._lock:
+                    return self._structured.inspect(arguments)
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
@@ -918,6 +933,8 @@ class AutonomousToolBudget:
                             self.preview_read(result, read_id)
                 with self._lock:
                     self._catalog.record(name, arguments, result)
+                    if name.startswith("github_"):
+                        result = self._structured.preview(self._structured.record(name, arguments, result))
             return result
         finally:
             with self._lock:
