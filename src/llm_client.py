@@ -944,6 +944,8 @@ def run_tool_loop(
     stop_state: dict[str, Any] | None = None,
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
     round_stop_check: Callable[[], str | None] | None = None,
+    request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
+    round_max_tokens: Callable[[], int] | None = None,
     completion_check: (
         Callable[[list[dict[str, Any]], str, str], str | None] | None
     ) = None,
@@ -1045,6 +1047,23 @@ def run_tool_loop(
                     stop_state["context_compression_error"] = (
                         f"{type(exc).__name__}: {exc}"
                     )
+        # Phase-specific working material is ephemeral. In particular the
+        # writer's evidence projection must be regenerated after new reads;
+        # retaining every old projection in the transcript wastes context.
+        wire_messages = list(transcript)
+        output_tokens = 4096
+        try:
+            if request_context_provider is not None:
+                context = request_context_provider(list(evidence))
+                if context:
+                    wire_messages.append({"role": "user", "content": context})
+            if round_max_tokens is not None:
+                output_tokens = max(1, min(16384, int(round_max_tokens())))
+        except Exception as exc:
+            if return_partial_on_error:
+                mark_stop("unfinished_gap", f"research_context_error: {type(exc).__name__}: {exc}")
+                return evidence
+            raise
         if spend_reserve_cny > 0:
             # Keep enough money for the final answer. Compress first: a
             # compressed transcript can make the next call cheap enough to
@@ -1058,12 +1077,12 @@ def run_tool_loop(
                 remaining = remaining_budget_cny()
                 if remaining is not None:
                     request_shape: dict[str, Any] = {
-                        "messages": transcript,
+                        "messages": wire_messages,
                         "tools": tools,
                     }
                     worst_next = reservation_cny(
                         prompt_chars=_prompt_chars([request_shape]),
-                        max_tokens=4096,
+                        max_tokens=output_tokens,
                         attempts=1,
                     )
                     if remaining < spend_reserve_cny + worst_next:
@@ -1084,7 +1103,7 @@ def run_tool_loop(
             )
         try:
             request_kwargs = _build_request_kwargs(
-                messages=transcript,
+                messages=wire_messages,
                 temperature=0.0,
                 model_profile=model_profile,
                 provider_profile=provider_profile,
@@ -1094,7 +1113,7 @@ def run_tool_loop(
                 # finish_reason=length. A planner decision is still small, but
                 # 4096 leaves room for a multi-step JSON decision without
                 # making the ceiling a target.
-                max_tokens=4096,
+                max_tokens=output_tokens,
                 timeout=round_timeout,
                 response_format=None,
                 stream=False,
@@ -1150,11 +1169,14 @@ def run_tool_loop(
                     continuation = completion_check(
                         list(evidence), final_text, finish_reason
                     )
-                except Exception as exc:  # noqa: BLE001 - a check bug must not end research
+                except Exception as exc:
+                    # A failed completion check is not proof of sufficiency.
+                    # Keep every obtained read, but fail closed as partial.
                     if stop_state is not None:
-                        stop_state["completion_check_error"] = (
-                            f"{type(exc).__name__}: {exc}"
-                        )
+                        stop_state["completion_check_error"] = f"{type(exc).__name__}: {exc}"
+                        stop_state["completion_gap"] = "Research completion validation failed."
+                    mark_stop("unfinished_gap")
+                    return evidence
             can_continue = bool(
                 continuation
                 and continuations < max(0, int(max_continuations))
