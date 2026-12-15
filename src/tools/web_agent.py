@@ -14,7 +14,7 @@ from src.llm_client import ModelProfile, run_tool_loop
 from src.news.url_normalizer import canonicalize_url, document_identity
 from src.web.answer_evidence import assemble_answer_evidence
 from src.web.query_normalizer import normalize_web_query
-from src.web.read_budget import MEDIA_SECONDS, read_budget_seconds
+from src.web.read_budget import MAX_MEDIA_START_SECONDS, MEDIA_SECONDS, read_budget_seconds
 from src.web.research.read_adequacy import (
     BLOCKED_SHAPES,
     READ_EMPTY,
@@ -501,8 +501,8 @@ WEB_TOOLS = [
             "start_seconds": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 3600,
-                "description": "Video/audio only: first second to read (0 is the start).",
+                "maximum": MAX_MEDIA_START_SECONDS,
+                "description": "Video/audio only: absolute first second to read (0 is the start; up to 24 hours). Window length remains independently bounded.",
             },
             "video_seconds": {
                 "type": "integer",
