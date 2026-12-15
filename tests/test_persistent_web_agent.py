@@ -383,7 +383,7 @@ def test_persistent_agent_passes_the_completion_gap_check(monkeypatch):
         assert completion_check(evidence, final_text, finish_reason) == research_completion_gap(
             evidence, final_text, finish_reason,
         )
-    assert captured["max_continuations"] == 2
+    assert captured["max_continuations"] == captured["max_rounds"]
     assert any(
         tool["function"]["name"] == "research_recall"
         for tool in captured["tools"]
