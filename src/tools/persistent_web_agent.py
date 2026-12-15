@@ -1344,7 +1344,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 "\nVisual tools are enabled for this exact configured model. Use video_frames "
                 "when the answer depends on visible action; inspect the real images in the "
                 "next request and record research_visual_note with delivered IDs, observed facts "
-                "and uncertainty. Do not confuse approximate clip times with exact source PTS."
+                "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
+                "Do not confuse approximate clip times with exact source PTS."
             )
         execution = _AutonomousExecution(
             agent=self,
