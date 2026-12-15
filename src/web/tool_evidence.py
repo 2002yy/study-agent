@@ -61,6 +61,7 @@ def _trusted_call_pairs(
 
     trusted: list[tuple[int, dict[str, Any]]] = []
     discovered_urls: set[str] = set()
+    delivered_frames: dict[str, tuple[str, str]] = {}
     # Canonical keys strip fragments and normalize the query, so a section
     # anchor or a user-typed variant still matches its source document.
     discovered_keys: set[str] = {
@@ -159,6 +160,42 @@ def _trusted_call_pairs(
                         discovered_keys.add(key)
             continue
 
+        if name == "video_frames" and result.get("ok") is True and result.get("delivery") == "model_received":
+            url = _public_url(result.get("url"))
+            if not url or (require_discovery and canonicalize_url(url) not in discovered_keys):
+                continue
+            for frame in result.get("frames") or []:
+                if not isinstance(frame, dict):
+                    continue
+                ident = str(frame.get("frame_id") or "")
+                digest = str(frame.get("sha256") or "")
+                if re.fullmatch(r"F[0-9a-f]{20}", ident) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                    delivered_frames[ident] = (url, digest)
+            trusted.append((index, call))
+            continue
+
+        if name == "research_visual_note":
+            url = _public_url(result.get("url"))
+            frames = result.get("frames")
+            if not (
+                result.get("ok") is True and url
+                and result.get("kind") == "visual_observation"
+                and result.get("method") == "model_interpretation_of_sampled_frames"
+                and isinstance(frames, list) and 1 <= len(frames) <= 6
+                and str(result.get("content") or "").strip()
+                and str(result.get("uncertainty") or "").strip()
+            ):
+                continue
+            if any(
+                not isinstance(frame, dict)
+                or delivered_frames.get(str(frame.get("frame_id") or ""))
+                != (url, str(frame.get("sha256") or ""))
+                for frame in frames
+            ):
+                continue
+            trusted.append((index, call))
+            continue
+
         if name.startswith("github_") and _is_true(result.get("ok")):
             arguments = raw_call.get("arguments")
             arguments = arguments if isinstance(arguments, dict) else {}
@@ -234,6 +271,7 @@ def evidence_tool_calls(
             str(call.get("name") or "") == "web_read"
             and call.get("result", {}).get("answer_eligible") is not False
         ) or str(call.get("name") or "").startswith("github_")
+        or call.get("name") == "research_visual_note"
     ]
 
 
@@ -408,7 +446,7 @@ def tool_evidence_items(
             continue
         arguments = call.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
-        if name == "web_read":
+        if name in {"web_read", "research_visual_note"}:
             url = _public_url(result.get("url") or arguments.get("url"))
             if not url or url.casefold() in seen:
                 continue
@@ -447,7 +485,7 @@ def _admitted_call_indexes(
         name = str(call.get("name") or "")
         if name == "web_read" and call.get("result", {}).get("answer_eligible") is False:
             continue
-        if name == "web_read" or name.startswith("github_"):
+        if name in {"web_read", "research_visual_note"} or name.startswith("github_"):
             indexes.add(index)
     return indexes
 

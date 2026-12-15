@@ -39,6 +39,8 @@ from src.tools.research_budget import (
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
 from src.tools.research_find import RESEARCH_FIND_TOOL
+from src.tools.research_visual import VISUAL_NOTE_TOOL, visual_model_enabled
+from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
@@ -1313,6 +1315,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 arguments, deadline=wall_deadline
             ),
         )
+        gate.visual.enabled = visual_model_enabled(model_profile)
         plan = _resume_plan(resume_trace, prior_state, query)
         try:
             gate.seed_from_calls(plan.calls)
@@ -1336,6 +1339,14 @@ class PersistentWebToolAgent(WebToolAgent):
             gate=gate,
         )
 
+        if gate.visual.enabled:
+            messages[0]["content"] += (
+                "\nVisual tools are enabled for this exact configured model. Use video_frames "
+                "when the answer depends on visible action; inspect the real images in the "
+                "next request and record research_visual_note with delivered IDs, observed facts "
+                "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
+                "Do not confuse approximate clip times with exact source PTS."
+            )
         execution = _AutonomousExecution(
             agent=self,
             user_input=user_input,
@@ -1370,6 +1381,7 @@ class PersistentWebToolAgent(WebToolAgent):
                         *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
                         _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
                         RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL,
+                        *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
                     ],
                     execute_tool=gate,
                     model_profile=model_profile,
@@ -1390,6 +1402,8 @@ class PersistentWebToolAgent(WebToolAgent):
                     on_round=execution.persist_round,
                     round_stop_check=execution.round_stop_reason,
                     request_context_provider=execution.writer_context,
+                    request_media_provider=gate.visual.messages,
+                    on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
                     completion_check=execution.completion_check,
                     max_continuations=budget.max_rounds,
