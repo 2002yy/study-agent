@@ -23,6 +23,7 @@ from src.tools.web_agent import (
     _parallel_host_limit,
     _parallel_resource_key,
     build_research_state,
+    admitted_evidence_gap,
     firsthand_completion_gap,
     research_completion_gap,
 )
@@ -33,6 +34,7 @@ from src.tools.research_budget import (
     _answer_spend_reserve_cny,
     autonomous_budget,
     autonomous_deep_enabled,
+    research_route_signatures,
 )
 from src.web.query_normalizer import normalize_web_query
 from src.web.conversation_query import conversation_search_query, research_topic
@@ -260,11 +262,16 @@ Rules:
   suggested next step, or one round of reading is not completion.
 - The time, round and call ceilings are emergency runaway guards, not targets
   or ordinary stopping conditions. Finish early when evidence is sufficient.
-  If you cannot call a tool in the current reply but have a concrete untried
-  next route, return RESEARCH_NEXT: followed by the missing evidence and route.
-  If no permitted route remains, return a partial summary starting with
-  RESEARCH_BLOCKED: and name the specific gap and blocker. Never bypass access
-  restrictions or spending limits.
+  This autonomous stop protocol overrides the generic planner's
+  TOOL_RESEARCH_COMPLETE instruction. After considering each material question,
+  return RESEARCH_COMPLETE: with a short evidence-coverage statement only if
+  evidence is sufficient (a well-supported negative finding also qualifies).
+  If evidence is still missing, normally call a tool directly. If proposing a
+  text-only continuation, return RESEARCH_NEXT: with the missing claim and
+  a concrete untried route. If no permitted route remains, return
+  RESEARCH_BLOCKED: access_blocked or RESEARCH_BLOCKED: routes_exhausted,
+  followed by the actual unresolved claim and blocker. Never bypass access
+  restrictions or spending limits. One usable page is not proof of sufficiency.
 - In the final answer, name unresolved questions, conflicts, version limits and
   uncertainty. Do not present a partial result as complete.
 - Do not invent extra rules, minimum source counts, or restrictions the user did
@@ -429,7 +436,7 @@ def _resume_plan(
         stop_reason=stop_reason,
         tasks=tasks,
         same_question=same_question,
-        last_gap=str(trace.get("last_gap") or "")[:1000],
+        last_gap=str(trace.get("last_gap") or prior_state.get("last_gap") or "")[:1000] if same_question else "",
     )
 
 
@@ -552,7 +559,7 @@ class _AutonomousExecution:
     checkpoint_resume: list[dict[str, Any]]
     stop: dict[str, Any]
     firsthand_prompted: bool = False
-    last_advice_paths: frozenset[tuple[str, str]] | None = None
+    last_advice_paths: frozenset[tuple[str, str, str]] | None = None
 
     def completion_check(
         self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
@@ -560,6 +567,8 @@ class _AutonomousExecution:
         # The model may continue directly with tools; this callback only handles
         # a proposed text-only stop. Do not silently swallow a gap at a quota.
         self.stop.pop("blocked_completion_reason", None)
+        self.stop.pop("completion_gap", None)
+        self.stop.pop("model_declared_sufficient", None)
         all_evidence = [*self.checkpoint_resume, *evidence]
         usage = self.gate.snapshot()
         model_remaining = min(self.budget.max_model_calls, self.budget.max_rounds) - int(
@@ -594,8 +603,13 @@ class _AutonomousExecution:
             gap = research_completion_gap(all_evidence, final_text, finish_reason)
         draft = final_text.strip()
         if draft.startswith("RESEARCH_BLOCKED:") and finish_reason.lower() != "length":
-            self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
-            self.stop["completion_gap"] = draft[:2000]
+            reason_text = draft[len("RESEARCH_BLOCKED:"):].strip()
+            reason = next(
+                (code for code in ("access_blocked", "routes_exhausted") if reason_text.startswith(code)),
+                "unfinished_gap",
+            )
+            self.stop.setdefault("blocked_completion_reason", reason)
+            self.stop["completion_gap"] = reason_text[:2000]
             return None
         if draft.startswith("RESEARCH_NEXT:") and finish_reason.lower() != "length":
             gap = (
@@ -603,7 +617,22 @@ class _AutonomousExecution:
                 + draft[len("RESEARCH_NEXT:"):].strip()[:1000]
                 + "\nCall the relevant permitted tool now, or name the actual blocker."
             )
+        declared_sufficient = draft.startswith("RESEARCH_COMPLETE:") or draft == "TOOL_RESEARCH_COMPLETE"
+        # A legacy free-text reply may acknowledge a gap after all candidate
+        # links have been read. Let the model choose another route.
+        if (
+            not gap and not declared_sufficient
+            and not self.stop.get("blocked_completion_reason") and admitted_evidence_gap(draft)
+        ):
+            gap = (
+                "Your draft acknowledges missing information. If it affects the user's "
+                "question, choose a materially different permitted route and call a tool. "
+                "If the negative finding already answers the question, use RESEARCH_COMPLETE; "
+                "if the remaining gap cannot be investigated, use RESEARCH_BLOCKED with why."
+            )
         if not gap:
+            if declared_sufficient and not self.stop.get("blocked_completion_reason"):
+                self.stop["model_declared_sufficient"] = True
             return None
         self.stop["completion_gap"] = gap
         if model_remaining <= 0:
@@ -619,11 +648,7 @@ class _AutonomousExecution:
         # A reminder may be repeated after genuinely different retrieval
         # attempts, even when they all fail. But never keep reminding a model
         # that returned another text-only draft or repeated the same requests.
-        paths = frozenset(
-            (str(row.get("name")), json.dumps(row.get("arguments"), sort_keys=True, default=str))
-            for row in all_evidence
-            if isinstance(row, dict) and row.get("name") in {"web_search", "web_read", "research_recall"}
-        )
+        paths = research_route_signatures(all_evidence)
         if self.last_advice_paths == paths:
             self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
             return None
@@ -647,7 +672,7 @@ class _AutonomousExecution:
         self, evidence: list[dict[str, Any]], next_round: int
     ) -> str:
         state = build_research_state(
-            evidence,
+            [*self.checkpoint_resume, *evidence],
             next_round=next_round,
             max_rounds=self.budget.max_rounds,
             remaining_seconds=max(0.0, self.deadline - time.monotonic()),
@@ -668,6 +693,7 @@ class _AutonomousExecution:
             "gap": str(self.stop.get("completion_gap") or "")[:1000],
             "usage": self.gate.snapshot(),
             "model_calls": int(self.stop.get("model_calls") or 0),
+            "model_declared_sufficient": bool(self.stop.get("model_declared_sufficient")),
         }
         if self.run is not None:
             from src.llm_usage import snapshot as usage_snapshot
@@ -1176,7 +1202,7 @@ class PersistentWebToolAgent(WebToolAgent):
         if stop_reason == "completed":
             stop_reason = str(
                 stop.get("blocked_completion_reason")
-                or (quota_refusals[0] if quota_refusals else "completed")
+                or (quota_refusals[0] if quota_refusals and not stop.get("model_declared_sufficient") else "completed")
             )
         stop["reason"] = stop_reason
         stop["quota_refusals"] = quota_refusals
@@ -1194,6 +1220,8 @@ class PersistentWebToolAgent(WebToolAgent):
             "spend_reserve",
             "continuation_limit",
             "unfinished_gap",
+            "access_blocked",
+            "routes_exhausted",
             "search_quota",
             "read_quota",
             "tool_quota",
@@ -1351,6 +1379,8 @@ class PersistentWebToolAgent(WebToolAgent):
         calls = trace.get("calls") if isinstance(trace, dict) else []
         continuity = context.get("continuity")
         continuity = continuity if isinstance(continuity, dict) else {}
+        research_stop = continuity.get("research_stop")
+        research_stop = research_stop if isinstance(research_stop, dict) else {}
         return {
             "run_id": str(getattr(latest, "id", "") or ""),
             "run_kind": str(context.get("run_kind") or ""),
@@ -1361,7 +1391,8 @@ class PersistentWebToolAgent(WebToolAgent):
             "query": str(
                 getattr(latest, "query", "") or continuity.get("question") or ""
             ),
-            "stop_reason": str(getattr(latest, "stop_reason", "") or ""),
+            "stop_reason": str(research_stop.get("reason") or getattr(latest, "stop_reason", "") or ""),
+            "last_gap": str(research_stop.get("gap") or "")[:1000],
         }
 
     def _record_trace(
