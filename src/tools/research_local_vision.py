@@ -23,7 +23,7 @@ LOCAL_VISION_TOOL: dict[str, Any] = {
         "name": "video_inspect_local",
         "description": (
             "Ask the explicitly configured local vision model to inspect actual sampled "
-            "video frames. Choose 1–6 timestamps in one 60s window and ask a focused "
+            "video frames. Choose 1–6 timestamps or an evenly spaced scan range, with optional detail/crop, and ask a focused "
             "visual question. Returns a model interpretation with frame provenance "
             "and uncertainty, not raw images or proof of continuous motion."
         ),
@@ -33,7 +33,7 @@ LOCAL_VISION_TOOL: dict[str, Any] = {
                 **VIDEO_FRAMES_TOOL["function"]["parameters"]["properties"],
                 "question": {"type": "string", "maxLength": 2000},
             },
-            "required": ["url", "timestamps", "question"],
+            "required": ["url", "question"],
             "additionalProperties": False,
         },
     },
@@ -183,7 +183,8 @@ class LocalVisionWorker:
         for frame in frames:
             parts.append({"type": "text", "text": (
                 f"{frame['frame_id']}: requested {frame['requested_seconds']}s "
-                f"(approximate source time), clip offset {frame['clip_offset_seconds']}s"
+                f"(approximate source time), clip offset {frame['clip_offset_seconds']}s; "
+                f"view={frame.get('view', 'overview')}; crop={frame.get('crop') or 'whole frame'}"
             )})
             parts.append({"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(images[frame["frame_id"]]).decode("ascii"),
