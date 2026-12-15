@@ -36,6 +36,7 @@ from src.tools.research_budget import (
     autonomous_deep_enabled,
     research_route_signatures,
 )
+from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
 from src.web.conversation_query import conversation_search_query, research_topic
 from src.web.research_recovery import (
@@ -286,9 +287,19 @@ Rules:
   research_state (S01, S02...) to fetch the stored body again; pass a read_id
   (R01, R02...) when one section or video window is what you need. Recall is
   local: it does not consume the page-read quota or create a new source.
-- Keep research_tasks current for a multi-step task: send the whole list when
-  the plan changes. It is a progress aid, not evidence, and it never authorizes
-  stopping before the evidence is enough.
+- For a multi-part investigation, use research_coverage to maintain the material
+  questions, evidence refs, contradictions, remaining gaps and promising next
+  routes. Revise entries as evidence changes; do not discard unresolved issues.
+  A source reference must be a real read ID or admitted URL. Assess relevance,
+  version, independence and uncertainty yourself; a reference is not proof.
+  Use research_tasks only when a separate execution checklist is helpful.
+- RESEARCH_COMPLETE: is a proposed conclusion, not final publication. When
+  asked to synthesize a draft, try to answer each material question from the
+  evidence actually read. If writing exposes a missing premise or contradiction,
+  return to tools in the same run, update the ledger and reconsider the draft.
+  When satisfied, respond RESEARCH_READY: followed by the evidence-backed
+  answer outline and qualifications. If no route remains, report the blocker.
+  Do not spend time on a formal ledger for a simple, already answered question.
 - Before you have read at least one page, every reply must call a tool. State the
   subquestions in the same message as your first search, never as a text-only reply.
 - When a specific tool quota is exhausted, use other permitted tools if they
@@ -379,6 +390,7 @@ class _ResumePlan:
     calls: list[dict[str, Any]]
     stop_reason: str
     tasks: list[Any]
+    coverage: list[Any]
     same_question: bool
     last_gap: str
 
@@ -434,7 +446,8 @@ def _resume_plan(
     return _ResumePlan(
         calls=annotated,
         stop_reason=stop_reason,
-        tasks=tasks,
+        tasks=tasks if same_question else [],
+        coverage=list(prior_state.get("coverage") or trace.get("research_coverage") or []) if same_question else [],
         same_question=same_question,
         last_gap=str(trace.get("last_gap") or prior_state.get("last_gap") or "")[:1000] if same_question else "",
     )
@@ -459,6 +472,7 @@ def _continuation_block(
         "[Continue the interrupted research task]",
         f"Previous attempt stopped: {plan.stop_reason or 'interrupted'}.",
         gate.task_state_line(),
+        coverage_summary(gate.coverage_snapshot()),
         gate.source_state_line(),
         (
             "The stored reads are leads from the same task; do not cite "
@@ -563,6 +577,9 @@ class _AutonomousExecution:
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
     round_call_count: int = 0
+    synthesis_started: bool = False
+    synthesis_prompted: bool = False
+    synthesis_paths: frozenset[tuple[str, str, str]] | None = None
 
     def completion_check(
         self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
@@ -572,6 +589,7 @@ class _AutonomousExecution:
         self.stop.pop("blocked_completion_reason", None)
         self.stop.pop("completion_gap", None)
         self.stop.pop("model_declared_sufficient", None)
+        self.stop.pop("synthesis_ready", None)
         all_evidence = [*self.checkpoint_resume, *evidence]
         usage = self.gate.snapshot()
         model_remaining = min(self.budget.max_model_calls, self.budget.max_rounds) - int(
@@ -632,7 +650,9 @@ class _AutonomousExecution:
                 + draft[len("RESEARCH_NEXT:"):].strip()[:1000]
                 + "\nCall the relevant permitted tool now, or name the actual blocker."
             )
-        declared_sufficient = draft.startswith("RESEARCH_COMPLETE:") or draft == "TOOL_RESEARCH_COMPLETE"
+        proposed_completion = draft.startswith("RESEARCH_COMPLETE:")
+        ready = draft.startswith("RESEARCH_READY:")
+        declared_sufficient = proposed_completion or ready or draft == "TOOL_RESEARCH_COMPLETE"
         # A legacy free-text reply may acknowledge a gap after all candidate
         # links have been read. Let the model choose another route.
         if (
@@ -645,6 +665,58 @@ class _AutonomousExecution:
                 "If the negative finding already answers the question, use RESEARCH_COMPLETE; "
                 "if the remaining gap cannot be investigated, use RESEARCH_BLOCKED with why."
             )
+        coverage = self.gate.coverage_snapshot()
+        if declared_sufficient or (coverage and not gap):
+            # Check references against the existing admission boundary, never
+            # against search snippets or an untrusted model-supplied identity.
+            admitted, _ = admit_tool_evidence(
+                self.gate.hydrate_calls(all_evidence),
+                user_urls=self.user_urls, require_discovery=False,
+            )
+            gaps = self.gate.coverage_gaps(admitted_reference_keys(admitted))
+            actionable = [item for item in gaps if item["status"] != "blocked"]
+            if actionable and not gap:
+                gap = (
+                    "Your coverage ledger still has unresolved material questions. "
+                    "Investigate a useful next route, correct invalid references, or "
+                    "record a concrete blocker/scope justification. Do not invent evidence.\n"
+                    + coverage_summary(actionable, max_chars=2500)
+                )
+            elif gaps and not gap:
+                self.stop["blocked_completion_reason"] = "routes_exhausted"
+                self.stop["completion_gap"] = coverage_summary(gaps, max_chars=2000)
+                return None
+        paths = research_route_signatures(all_evidence)
+        if not gap and (proposed_completion or ready or coverage or self.synthesis_started):
+            if not self.synthesis_started:
+                self.synthesis_started = True
+                self.synthesis_paths = paths
+                self.stop["synthesis_started"] = True
+                # The original model, tools, deadline and paid scope remain
+                # active. No recursive run or new allowance is created.
+                gap = (
+                    "Before publication, act as the answer writer. Draft the actual "
+                    "answer's key conclusions and test whether each follows from "
+                    "the sources you read. Recall earlier bodies if needed. If drafting "
+                    "reveals a missing premise, version issue or contradiction, use the "
+                    "tools now and keep investigating. Otherwise return RESEARCH_READY: "
+                    "with the evidence-backed outline and important qualifications."
+                )
+            elif ready:
+                self.stop["synthesis_ready"] = True
+                self.stop["synthesis_outline"] = draft[len("RESEARCH_READY:"):].strip()[:3000]
+            elif paths != self.synthesis_paths or not self.synthesis_prompted:
+                self.synthesis_paths = paths
+                self.synthesis_prompted = True
+                gap = (
+                    "Finish the draft review: return RESEARCH_READY: with supported "
+                    "conclusions and qualifications, or use tools for the remaining gap. "
+                    "If investigation is blocked, report RESEARCH_BLOCKED."
+                )
+            else:
+                self.stop["blocked_completion_reason"] = "unfinished_gap"
+                self.stop["completion_gap"] = "Draft review did not produce a supported completion or a new route."
+                return None
         if not gap:
             if declared_sufficient and not self.stop.get("blocked_completion_reason"):
                 self.stop["model_declared_sufficient"] = True
@@ -663,8 +735,9 @@ class _AutonomousExecution:
         # A reminder may be repeated after genuinely different retrieval
         # attempts, even when they all fail. But never keep reminding a model
         # that returned another text-only draft or repeated the same requests.
-        paths = research_route_signatures(all_evidence)
-        if self.last_advice_paths == paths:
+        if self.last_advice_paths == paths and not (
+            self.synthesis_started and not self.synthesis_prompted
+        ):
             self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
             return None
         self.last_advice_paths = paths
@@ -690,7 +763,7 @@ class _AutonomousExecution:
         paths = research_route_signatures(all_evidence)
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
-        retrieval_round = any(row.get("name") != "research_tasks" for row in recent_calls if isinstance(row, dict))
+        retrieval_round = any(row.get("name") not in {"research_tasks", "research_coverage"} for row in recent_calls if isinstance(row, dict))
         if paths - self.last_round_paths:
             self.repeated_rounds = 0
         elif retrieval_round:
@@ -708,12 +781,14 @@ class _AutonomousExecution:
             f"/{self.budget.max_model_calls}"
         )
         tasks = self.gate.task_state_line()
+        coverage = coverage_summary(self.gate.coverage_snapshot())
+        phase = "Phase: draft review; tools remain available." if self.synthesis_started else ""
         warning = (
             "Repeated effective retrieval routes without a changed outcome. "
             "Choose a genuinely different route or explain the blocker; do not repeat blindly."
             if self.repeated_rounds >= 2 else ""
         )
-        return "\n".join(part for part in (state, tasks, usage, warning) if part)
+        return "\n".join(part for part in (phase, coverage, state, tasks, usage, warning) if part)
 
     def round_stop_reason(self) -> str | None:
         if self.repeated_rounds < 6:
@@ -736,6 +811,9 @@ class _AutonomousExecution:
             "model_declared_sufficient": bool(self.stop.get("model_declared_sufficient")),
             "repeated_rounds": self.repeated_rounds,
             "distinct_route_outcomes": len(self.last_round_paths),
+            "synthesis_started": self.synthesis_started,
+            "synthesis_ready": bool(self.stop.get("synthesis_ready")),
+            "synthesis_outline": str(self.stop.get("synthesis_outline") or ""),
         }
         if self.run is not None:
             from src.llm_usage import snapshot as usage_snapshot
@@ -1161,6 +1239,7 @@ class PersistentWebToolAgent(WebToolAgent):
         try:
             gate.seed_from_calls(plan.calls)
             gate.seed_tasks(plan.tasks)
+            gate.seed_coverage(plan.coverage)
         except Exception:
             # A malformed old trace must not block a new attempt; the model
             # simply starts without the rebuilt source table.
@@ -1207,7 +1286,7 @@ class PersistentWebToolAgent(WebToolAgent):
             ):
                 calls = self.run_loop(
                     messages,
-                    tools=[*WEB_TOOLS, _RESEARCH_RECALL_TOOL, _RESEARCH_TASKS_TOOL],
+                    tools=[*WEB_TOOLS, _RESEARCH_RECALL_TOOL, _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL],
                     execute_tool=gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
@@ -1318,6 +1397,12 @@ class PersistentWebToolAgent(WebToolAgent):
             rejected_evidence=tuple(rejected),
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
+            research_coverage=tuple(gate.coverage_snapshot()),
+            synthesis_review={
+                "started": execution.synthesis_started,
+                "ready": bool(stop.get("synthesis_ready")),
+                "outline": str(stop.get("synthesis_outline") or ""),
+            },
             resume_calls=tuple(plan.calls),
             continuity_gap=str(stop.get("completion_gap") or "")[:1000],
             usage=self._observed_usage(
@@ -1432,6 +1517,7 @@ class PersistentWebToolAgent(WebToolAgent):
             if isinstance(calls, list)
             else [],
             "tasks": continuity.get("tasks") or [],
+            "coverage": continuity.get("coverage") or [],
             "query": str(
                 getattr(latest, "query", "") or continuity.get("question") or ""
             ),
