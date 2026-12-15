@@ -18,3 +18,8 @@ def env_flag(name: str, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def research_turn_model_call_ceiling() -> int:
+    """Shared emergency guard; research must leave room for answer generation."""
+    return env_int("RESEARCH_TURN_MAX_MODEL_CALLS", 192, minimum=8, maximum=256)
