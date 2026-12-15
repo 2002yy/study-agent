@@ -138,7 +138,8 @@ def admitted_reference_keys(calls: list[dict[str, Any]]) -> set[str]:
         if call.get("cross_task"):
             continue
         for value in (
-            result.get("read_id"), result.get("archive_id"), result.get("url"), arguments.get("url"),
+            result.get("read_id"), result.get("archive_id"), result.get("observation_id"),
+            result.get("url"), arguments.get("url"),
             result.get("html_url"), result.get("repository"), arguments.get("repo_url"),
         ):
             if isinstance(value, str) and value:
