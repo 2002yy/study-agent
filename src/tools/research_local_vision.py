@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from src.web.video_frames import VIDEO_FRAMES_TOOL, read_frames
 
-LOCAL_VISION_TOOL = {
+LOCAL_VISION_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "video_inspect_local",
@@ -78,13 +78,14 @@ def _request(config: LocalVisionConfig, messages: list[dict[str, Any]], deadline
     remaining = deadline - time.monotonic()
     if remaining < 1:
         raise TimeoutError("local vision deadline")
-    payload = {
+    max_tokens = enforce_output_limit(2048)
+    payload: dict[str, Any] = {
         "model": config.model, "messages": messages, "temperature": 0.0,
-        "max_tokens": enforce_output_limit(2048), "stream": False,
+        "max_tokens": max_tokens, "stream": False,
     }
     require_allowed_model(config.model, purpose="research_local_vision")
     reserve_call(
-        prompt_chars=_prompt_chars([payload]), max_tokens=payload["max_tokens"],
+        prompt_chars=_prompt_chars([payload]), max_tokens=max_tokens,
         attempts=1, purpose="research_local_vision", model=config.model,
     )
     remaining = deadline - time.monotonic()
