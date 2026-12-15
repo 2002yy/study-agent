@@ -1185,6 +1185,8 @@ def run_tool_loop(
             getattr(choice, "finish_reason", None) == "content_filter"
             or getattr(message, "refusal", None)
         ):
+            if stop_state is not None:
+                stop_state["completion_gap"] = "The visual provider refused the image-bearing request; the frames were not admitted as observations."
             mark_stop("access_blocked", "visual_input_refused")
             return evidence
         if media_messages and on_media_delivered is not None:
