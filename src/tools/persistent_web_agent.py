@@ -573,7 +573,7 @@ class _AutonomousExecution:
     checkpoint_resume: list[dict[str, Any]]
     stop: dict[str, Any]
     firsthand_prompted: bool = False
-    last_advice_paths: frozenset[tuple[str, str, str]] | None = None
+    last_advice_key: tuple[Any, ...] | None = None
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
     round_call_count: int = 0
@@ -596,6 +596,7 @@ class _AutonomousExecution:
             self.stop.get("model_calls", 0)
         )
         gap = None
+        advice_kind = "retrieval"
         if not self.firsthand_prompted:
             gap = firsthand_completion_gap(
                 self.user_input, all_evidence, final_text, finish_reason,
@@ -676,6 +677,7 @@ class _AutonomousExecution:
             gaps = self.gate.coverage_gaps(admitted_reference_keys(admitted))
             actionable = [item for item in gaps if item["status"] != "blocked"]
             if actionable and not gap:
+                advice_kind = "coverage"
                 gap = (
                     "Your coverage ledger still has unresolved material questions. "
                     "Investigate a useful next route, correct invalid references, or "
@@ -686,12 +688,18 @@ class _AutonomousExecution:
                 self.stop["blocked_completion_reason"] = "routes_exhausted"
                 self.stop["completion_gap"] = coverage_summary(gaps, max_chars=2000)
                 return None
+            if (proposed_completion or ready or coverage) and not admitted and not gap:
+                gap = (
+                    "No admitted source body supports the proposed answer. "
+                    "Find and read the material evidence, or report the concrete blocker."
+                )
         paths = research_route_signatures(all_evidence)
         if not gap and (proposed_completion or ready or coverage or self.synthesis_started):
             if not self.synthesis_started:
                 self.synthesis_started = True
                 self.synthesis_paths = paths
                 self.stop["synthesis_started"] = True
+                advice_kind = "draft_start"
                 # The original model, tools, deadline and paid scope remain
                 # active. No recursive run or new allowance is created.
                 gap = (
@@ -702,12 +710,13 @@ class _AutonomousExecution:
                     "tools now and keep investigating. Otherwise return RESEARCH_READY: "
                     "with the evidence-backed outline and important qualifications."
                 )
-            elif ready:
+            elif ready and draft[len("RESEARCH_READY:"):].strip():
                 self.stop["synthesis_ready"] = True
                 self.stop["synthesis_outline"] = draft[len("RESEARCH_READY:"):].strip()[:3000]
             elif paths != self.synthesis_paths or not self.synthesis_prompted:
                 self.synthesis_paths = paths
                 self.synthesis_prompted = True
+                advice_kind = "draft_finish"
                 gap = (
                     "Finish the draft review: return RESEARCH_READY: with supported "
                     "conclusions and qualifications, or use tools for the remaining gap. "
@@ -728,19 +737,22 @@ class _AutonomousExecution:
         if usage["remaining_seconds"] <= 5:
             self.stop["blocked_completion_reason"] = "deadline"
             return None
-        if usage["tool_calls"] >= usage["max_tool_calls"]:
+        if usage["tool_calls"] >= usage["max_tool_calls"] and advice_kind not in {"draft_start", "draft_finish"}:
             self.stop["blocked_completion_reason"] = "tool_quota"
             return None
 
-        # A reminder may be repeated after genuinely different retrieval
-        # attempts, even when they all fail. But never keep reminding a model
-        # that returned another text-only draft or repeated the same requests.
-        if self.last_advice_paths == paths and not (
-            self.synthesis_started and not self.synthesis_prompted
-        ):
+        # A new route or a changed coverage decision earns another review.
+        # Rephrasing the same draft does not. Phase transitions are distinct.
+        ledger_key = tuple(sorted(
+            (str(item.get("id")), str(item.get("status")),
+             tuple(sorted(str(ref) for ref in item.get("evidence_refs", []))))
+            for item in coverage
+        ))
+        advice_key = (paths, ledger_key, advice_kind, self.synthesis_started)
+        if self.last_advice_key == advice_key:
             self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
             return None
-        self.last_advice_paths = paths
+        self.last_advice_key = advice_key
         self.stop.pop("blocked_completion_reason", None)
         return gap
 
@@ -838,6 +850,7 @@ class _AutonomousExecution:
             query=self.user_input,
             calls=tuple(checkpoint_calls),
             run_id=self.run.id,
+            research_coverage=tuple(self.gate.coverage_snapshot()),
             evidence_calls=tuple(admitted),
             require_discovery=False,
         )
@@ -1362,6 +1375,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 query=user_input,
                 calls=tuple(all_calls),
                 run_id=run.id,
+                research_coverage=tuple(gate.coverage_snapshot()),
                 evidence_calls=tuple(admitted),
                 require_discovery=False,
             )
