@@ -762,9 +762,17 @@ class WebToolTrace:
         evidence_calls = self.admitted_calls()
         if not evidence_calls:
             return ""
+        priorities = [
+            str(ref)
+            for item in self.research_coverage
+            if isinstance(item, dict) and item.get("status") in {"supported", "conflicting"}
+            for ref in item.get("evidence_refs", [])
+            if isinstance(ref, str)
+        ]
         return assemble_answer_evidence(
             evidence_calls,
             query=self.query,
+            priority_refs=priorities,
             limit=_env_int(
                 "WEB_TOOL_CONTEXT_MAX_CHARS",
                 30000,
