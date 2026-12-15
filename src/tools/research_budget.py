@@ -21,6 +21,7 @@ from src.env_config import research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
 from src.tools.research_structured import StructuredArchive
+from src.tools.research_visual import VisualWorkspace
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -168,6 +169,7 @@ class AutonomousToolBudget:
         self._coverage = ResearchCoverage()
         self._catalog = ResearchCatalog()
         self._structured = StructuredArchive()
+        self.visual = VisualWorkspace()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -790,6 +792,20 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name in {"video_frames", "research_visual_note"}:
+            if not self.visual.enabled:
+                return {"ok": False, "error": "vision_model_not_configured"}
+            with self._lock:
+                reason = self._refusal("web_read" if name == "video_frames" else name)
+                if not reason:
+                    self._tool_calls += 1
+                    if name == "video_frames":
+                        self._reads += 1
+            if reason:
+                return {"ok": False, "status": "budget_exhausted", "reason": reason}
+            if name == "video_frames":
+                return self.visual.sample(arguments, self._deadline)
+            return self.visual.note(arguments)
         if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
@@ -965,7 +981,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
         result = row.get("result")
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if not (name in {"web_search", "web_read", "research_recall"} or name.startswith("github_")):
+        if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note"} or name.startswith("github_")):
             continue
         if result.get("status") in {"duplicate", "budget_exhausted"}:
             continue
@@ -990,7 +1006,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             outcome = (
                 {key: value for key, value in result.items()
                  if key not in {"seconds", "duration_ms", "usage", "elapsed_seconds"}}
-                if name.startswith("github_")
+                if name.startswith("github_") or name in {"video_frames", "research_visual_note"}
                 else result.get("content") or result.get("readme") or result.get("read_id") or ""
             )
         summary = (
