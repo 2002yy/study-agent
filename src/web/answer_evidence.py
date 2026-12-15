@@ -212,6 +212,11 @@ def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
             "【模型对真实采样画面的观察，不是视频原话，也不是独立核验】\n"
             f"观察模型：{result.get('vision_model') or '主研究模型'}\n"
             f"请求时间点（近似）：{times}\n"
+            "采样视图：" + "; ".join(
+                f"{frame.get('requested_seconds')}s {frame.get('view', 'overview')} "
+                f"crop={frame.get('crop') or '全画面'}"
+                for frame in result.get("frames") or [] if isinstance(frame, dict)
+            ) + "\n"
             f"观察：{result.get('content') or ''}\n"
             f"不确定性：{result.get('uncertainty') or ''}\n"
             "离散采样不能证明未显示的操作、连续运动或精确时间。"
