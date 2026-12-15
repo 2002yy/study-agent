@@ -945,6 +945,8 @@ def run_tool_loop(
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
     round_stop_check: Callable[[], str | None] | None = None,
     request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
+    request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
+    on_media_delivered: Callable[[], None] | None = None,
     round_max_tokens: Callable[[], int] | None = None,
     completion_check: (
         Callable[[list[dict[str, Any]], str, str], str | None] | None
@@ -1052,11 +1054,15 @@ def run_tool_loop(
         # retaining every old projection in the transcript wastes context.
         wire_messages = list(transcript)
         output_tokens = 4096
+        media_messages: list[dict[str, Any]] = []
         try:
             if request_context_provider is not None:
                 context = request_context_provider(list(evidence))
                 if context:
                     wire_messages.append({"role": "user", "content": context})
+            if request_media_provider is not None:
+                media_messages = request_media_provider()
+                wire_messages.extend(media_messages)
             if round_max_tokens is not None:
                 output_tokens = max(1, min(16384, int(round_max_tokens())))
         except Exception as exc:
@@ -1148,6 +1154,8 @@ def run_tool_loop(
                 mark_stop("provider_error", f"{type(exc).__name__}: {exc}")
                 return evidence
             raise RuntimeError(_classify_error(exc)) from exc
+        if media_messages and on_media_delivered is not None:
+            on_media_delivered()
         message = response.choices[0].message
         raw_calls = getattr(message, "tool_calls", None) or []
         if not raw_calls:
