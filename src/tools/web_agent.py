@@ -368,14 +368,45 @@ def research_completion_gap(
         if call.get("name") in {"research_visual_note", "video_inspect_local"}
     ] if any(call.get("name") in {"research_visual_note", "video_inspect_local"} for call in evidence if isinstance(call, dict)) else []
     usable_reads = bool(visual_notes) or any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
-    if not visual_notes and any(
-        call.get("name") == "video_frames"
-        and (call.get("result") or {}).get("delivery") == "model_received"
-        for call in evidence if isinstance(call, dict)
-    ):
+    # A note for an overview must not silently discharge a later detail batch.
+    # One admitted native observation per distinct batch is enough; the model
+    # can explicitly note that a batch was irrelevant or inconclusive.
+    # Local-worker notes cannot stand in for images delivered to the planner.
+    noted_frames = {
+        str(frame.get("frame_id") or "")
+        for call in visual_notes
+        if call.get("name") == "research_visual_note" and not call.get("cross_task")
+        for frame in (call.get("result") or {}).get("frames") or []
+        if isinstance(frame, dict)
+    }
+    latest_batches: dict[str, list[str]] = {}
+    for call in evidence:
+        if not isinstance(call, dict) or call.get("cross_task") or call.get("name") != "video_frames":
+            continue
+        result = call.get("result")
+        if not isinstance(result, dict) or result.get("ok") is not True or result.get("delivery") != "model_received":
+            continue
+        frames = [
+            str(frame["frame_id"]) for frame in result.get("frames") or []
+            if isinstance(frame, dict) and re.fullmatch(r"F[0-9a-f]{20}", str(frame.get("frame_id") or ""))
+        ]
+        if frames:
+            # Replaying an identical sampling request may produce a new digest
+            # (e.g. a resumed download). Its latest successful delivery
+            # supersedes the previous batch, so recovery cannot deadlock.
+            route = json.dumps(call.get("arguments") or {}, sort_keys=True, default=str)
+            latest_batches[route] = frames
+    missing_batches = [
+        ", ".join(frames) for frames in latest_batches.values()
+        if not noted_frames.intersection(frames)
+    ]
+    if missing_batches:
         return (
-            "Record the visible observations and uncertainty from the actually delivered "
-            "frame IDs using research_visual_note before claiming visual evidence."
+            "Record the visible observations and uncertainty using research_visual_note "
+            "for each still-unrecorded delivered batch. An irrelevant or inconclusive "
+            "batch can be recorded as such. If the images are no longer available, "
+            "repeat the same sampling request; do not invent a note from frame metadata. "
+            "Unrecorded batches (frame IDs): " + "; ".join(missing_batches[:6])
         )
     failed_reads = [
         (domain, reason) for _, domain, outcome, reason, _ in trace.reads

@@ -378,3 +378,56 @@ def test_long_video_start_is_not_silently_clamped_to_one_hour(monkeypatch, tmp_p
     assert result["scope"]["start"] == 5400
     assert result["transcript"][0]["start"] == 5401
     assert video_read.read_video(URL, start_seconds=86401)["error_code"] == "video_invalid_start"
+
+
+def test_asr_failure_does_not_discard_successful_requested_ocr(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
+        returncode=0, stdout=json.dumps({"duration": 60, "title": "Silent tutorial"})
+    ))
+    monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
+    monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
+        "path": tmp_path / "clip.mp4",
+    })
+    monkeypatch.setattr(video_read, "_transcribe_media", lambda *a: {
+        "error_code": "video_asr_unavailable", "error": "ASR not installed",
+    })
+    monkeypatch.setattr(video_read, "_ocr_media", lambda *a: {
+        "ok": True, "segments": [{"start": 12, "end": 13, "text": "Add geometry node"}],
+    })
+    result = video_read.read_video(URL, max_seconds=60, include_ocr=True)
+    assert result["ok"] is True
+    assert result["transcript"] == []
+    assert result["speech_error"]["error_code"] == "video_asr_unavailable"
+    assert result["sources"] == {"speech": "", "ocr": "ocr"}
+    assert result["scope"]["may_be_partial"] is True
+    assert "[00:12] Add geometry node" in result["content"]
+    assert "[语音转写]" not in result["content"]
+
+    # Reuse the partial OCR result when requested, but never present it as
+    # a successful speech-only cache hit.
+    cached = video_read.read_video(URL, max_seconds=60, include_ocr=True)
+    assert cached["cached"] is True
+    assert cached["content"] == result["content"]
+    assert cached["speech_error"] == result["speech_error"]
+    speech_only = video_read.read_video(URL, max_seconds=60)
+    assert speech_only["ok"] is False
+    assert speech_only["error_code"] == "video_asr_unavailable"
+
+
+def test_empty_speech_with_ocr_failure_remains_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
+        returncode=0, stdout="{}"
+    ))
+    monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
+    monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
+        "path": tmp_path / "clip.mp4",
+    })
+    monkeypatch.setattr(video_read, "_transcribe_media", lambda *a: {"rows": []})
+    monkeypatch.setattr(video_read, "_ocr_media", lambda *a: {
+        "ok": False, "error_code": "video_no_budget",
+    })
+    result = video_read.read_video(URL, max_seconds=60, include_ocr=True)
+    assert not result["ok"]
+    assert result["error_code"] == "video_no_transcript"
