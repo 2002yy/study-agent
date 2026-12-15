@@ -174,6 +174,37 @@ def _trusted_call_pairs(
             trusted.append((index, call))
             continue
 
+        if name == "video_inspect_local":
+            url = _public_url(result.get("url"))
+            frames = result.get("frames")
+            scope = result.get("scope")
+            if not (
+                result.get("ok") is True and url
+                and result.get("kind") == "visual_observation"
+                and result.get("method") == "local_vision_model_interpretation"
+                and result.get("delivery") == "local_model_observed"
+                and isinstance(result.get("vision_model"), str)
+                and result["vision_model"].strip()
+                and re.fullmatch(r"V[0-9a-f]{20}", str(result.get("observation_id") or ""))
+                and isinstance(scope, dict) and scope.get("sampled_only") is True
+                and isinstance(frames, list) and 1 <= len(frames) <= 6
+                and isinstance(result.get("content"), str) and result["content"].strip()
+                and isinstance(result.get("uncertainty"), str) and result["uncertainty"].strip()
+            ):
+                continue
+            if require_discovery and canonicalize_url(url) not in discovered_keys:
+                continue
+            if any(
+                not isinstance(frame, dict)
+                or not re.fullmatch(r"F[0-9a-f]{20}", str(frame.get("frame_id") or ""))
+                or not re.fullmatch(r"[0-9a-f]{64}", str(frame.get("sha256") or ""))
+                or type(frame.get("requested_seconds")) not in (int, float)
+                for frame in frames
+            ):
+                continue
+            trusted.append((index, call))
+            continue
+
         if name == "research_visual_note":
             url = _public_url(result.get("url"))
             frames = result.get("frames")
@@ -271,7 +302,7 @@ def evidence_tool_calls(
             str(call.get("name") or "") == "web_read"
             and call.get("result", {}).get("answer_eligible") is not False
         ) or str(call.get("name") or "").startswith("github_")
-        or call.get("name") == "research_visual_note"
+        or call.get("name") in {"research_visual_note", "video_inspect_local"}
     ]
 
 
@@ -446,7 +477,7 @@ def tool_evidence_items(
             continue
         arguments = call.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
-        if name in {"web_read", "research_visual_note"}:
+        if name in {"web_read", "research_visual_note", "video_inspect_local"}:
             url = _public_url(result.get("url") or arguments.get("url"))
             if not url or url.casefold() in seen:
                 continue
@@ -485,7 +516,7 @@ def _admitted_call_indexes(
         name = str(call.get("name") or "")
         if name == "web_read" and call.get("result", {}).get("answer_eligible") is False:
             continue
-        if name in {"web_read", "research_visual_note"} or name.startswith("github_"):
+        if name in {"web_read", "research_visual_note", "video_inspect_local"} or name.startswith("github_"):
             indexes.add(index)
     return indexes
 
