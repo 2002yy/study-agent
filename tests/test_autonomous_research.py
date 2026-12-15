@@ -877,3 +877,76 @@ def test_catalog_and_duplicate_suppression_survive_same_question_resume():
     assert gate("research_catalog", {"view": "candidates"})["total"] == 2
     assert gate("research_catalog", {"view": "searches"})["total"] == 3
     assert gate.snapshot()["searches"] == 1
+
+
+def test_catalog_follows_usable_body_links_and_preserves_discovery_origin():
+    first = "https://example.org/article"
+    linked = "https://example.org/original-report"
+    blocked = "https://example.org/challenge"
+    hidden = "https://example.org/challenge-link"
+
+    def execute(name, arguments):
+        if name == "web_search":
+            return {"status": "ok", "results": [{"url": first, "title": "Article"}]}
+        if arguments["url"] == blocked:
+            return {"ok": True, "url": blocked, "content": "Please enable JavaScript",
+                    "links": [{"url": hidden, "title": "Challenge link"}]}
+        return {"ok": True, "url": arguments["url"], "content": "actual report details " * 80,
+                "links": [{"url": linked, "title": "Original report"},
+                          {"url": "http://127.0.0.1/private", "title": "Invalid"}]}
+
+    gate = _budget_for(execute)
+    gate("web_search", {"query": "benchmark"})
+    parent = gate("web_read", {"url": first})
+    gate("web_read", {"url": blocked})
+    unread = gate("research_catalog", {"view": "candidates", "status": "unread"})
+    assert unread["total"] == 1
+    assert unread["items"][0]["url"] == linked
+    assert unread["items"][0]["origins"] == [
+        {"kind": "read_link", "url": first, "read_id": parent["read_id"]}
+    ]
+    gate("web_read", {"url": linked})
+    assert gate("research_catalog", {"view": "candidates", "status": "unread"})["total"] == 0
+
+
+def test_find_searches_all_stored_bodies_and_recall_pages_exact_offsets():
+    bodies = {
+        "https://example.org/one": "background " * 180 + "Measured 20 ms. " + "detail " * 130 + "Measured 30 ms.",
+        "https://example.org/two": "other background " * 100 + "Measured 40 ms.",
+    }
+
+    def execute(name, arguments):
+        return {"ok": True, "url": arguments["url"], "content": bodies[arguments["url"]]}
+
+    gate = _budget_for(execute)
+    for url in bodies:
+        gate("web_read", {"url": url})
+    first = gate("research_find", {"query": "measured", "limit": 2})
+    assert first["total"] == 3
+    assert first["next_offset"] == 2
+    second = gate("research_find", {"query": "measured", "offset": 2})
+    assert second["items"][0]["url"] == "https://example.org/two"
+    assert second["next_offset"] is None
+    match = first["items"][0]
+    recalled = gate("research_recall", {
+        "read_id": match["read_id"], "offset": match["match_offset"], "max_chars": 500,
+    })
+    body = bodies[match["url"]]
+    assert recalled["content"] == body[match["match_offset"]:match["match_offset"] + 500]
+    assert recalled["content"].startswith("Measured 20 ms.")
+    assert recalled["next_offset"] == match["match_offset"] + 500
+    assert gate.snapshot()["reads"] == 2
+
+
+def test_find_filters_by_read_and_handles_unicode_offsets():
+    from src.tools.research_find import find_passages
+
+    records = [
+        {"read_id": "R01", "source_id": "S01", "url": "https://example.org/a", "content": "前缀 Straße：延迟20ms"},
+        {"read_id": "R02", "source_id": "S02", "url": "https://example.org/b", "content": "延迟40ms"},
+    ]
+    found = find_passages(records, {"query": "延迟", "read_id": "R01"})
+    assert found["total"] == 1
+    item = found["items"][0]
+    assert records[0]["content"][item["match_offset"]:item["match_end"]] == "延迟"
+    assert find_passages(records, {"query": "missing"})["total"] == 0
