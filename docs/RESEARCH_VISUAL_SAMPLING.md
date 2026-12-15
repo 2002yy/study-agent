@@ -43,3 +43,38 @@ shows the request was accepted, not that the model understood every pixel.
 Provider support and local real-video performance need live validation.
 This change does not provide a separate visual worker for a text-only research
 model, nor browser-driven visual interaction.
+
+
+## Text planner + independent local vision worker (P0-B)
+
+Keep the existing main model configuration unchanged. Set both:
+
+```dotenv
+WEB_RESEARCH_LOCAL_VISION_URL=http://127.0.0.1:8091/v1
+WEB_RESEARCH_LOCAL_VISION_MODEL=<exact model ID exposed by your local server>
+```
+
+The address above is an example; the server must already be running. Only
+literal HTTP loopback IPs with an explicit port and /v1 path are accepted.
+If required, set WEB_RESEARCH_LOCAL_VISION_API_KEY explicitly; the worker
+never inherits a main-provider API key, uses an environment proxy, follows
+redirects, or falls back to an external provider. No automatic model start.
+
+With both settings valid, video_inspect_local becomes available to the
+autonomous planner. The planner selects 1–6 frame timestamps and a focused
+question. The worker sends those real images to the local service, parses a
+completed JSON observation, and returns provenance and uncertainty to the
+planner. The result is a model interpretation of discrete samples, not a
+verbatim source quote or proof of continuous motion. Raw image bytes are not
+persisted or passed to the text planner.
+
+Each delegation consumes the same research read/tool allowance and one
+additional model-call slot, preserving at least one planner call. The same
+send and spend authorization applies (including configured model allowlists
+and conservative image-payload accounting). A cap may therefore refuse a
+local call; the implementation does not exempt local servers or change hard
+limits. There is no retry or paid fallback. Provider failure or malformed
+output leaves an explicit gap, and the planner can pursue other sources.
+
+This configuration has deterministic regression tests but needs acceptance
+with the actual local model, GPU memory pressure and real Bilibili video.

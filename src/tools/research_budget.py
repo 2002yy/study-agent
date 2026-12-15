@@ -22,6 +22,7 @@ from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
 from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
+from src.tools.research_local_vision import LocalVisionWorker
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -171,6 +172,10 @@ class AutonomousToolBudget:
         self._catalog = ResearchCatalog()
         self._structured = StructuredArchive()
         self.visual = VisualWorkspace()
+        self.local_vision = LocalVisionWorker(None)
+        self._local_vision_calls = 0
+        self.planner_calls: Callable[[], int] = lambda: 0
+        self.cancel_requested: Callable[[], bool] = lambda: False
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -772,6 +777,7 @@ class AutonomousToolBudget:
                 "max_tool_calls": self._budget.max_tool_calls,
                 "searches": self._searches,
                 "reads": self._reads,
+                "local_vision_calls": self._local_vision_calls,
                 "unusable_reads": len(self._skipped_reads),
                 "max_searches": self._budget.max_searches,
                 "max_reads": self._budget.max_reads,
@@ -793,7 +799,43 @@ class AutonomousToolBudget:
             return "read_quota"
         return ""
 
+    def local_vision_calls(self) -> int:
+        with self._lock:
+            return self._local_vision_calls
+
+    def _local_vision_has_room(self) -> bool:
+        # Leave one planner call to interpret the worker result. The local
+        # worker and planner share the same model-call ceiling.
+        return (
+            self.planner_calls() + self._local_vision_calls + 1 < self._budget.max_model_calls
+            and self._clock() < self._deadline
+        )
+
+    def _admit_local_vision(self) -> bool:
+        if self.cancel_requested():
+            return False
+        with self._lock:
+            if not self._local_vision_has_room():
+                return False
+            self._local_vision_calls += 1
+            return True
+
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "video_inspect_local":
+            if self.local_vision.config is None:
+                return {"ok": False, "error": "local_vision_not_configured"}
+            if self.cancel_requested():
+                return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
+            with self._lock:
+                reason = self._refusal("web_read")
+                if not reason and not self._local_vision_has_room():
+                    reason = "model_call_budget"
+                if not reason:
+                    self._tool_calls += 1
+                    self._reads += 1
+            if reason:
+                return {"ok": False, "status": "budget_exhausted", "reason": reason}
+            return self.local_vision.inspect(arguments, self._deadline, self._admit_local_vision)
         if name in {"video_frames", "research_visual_note"}:
             if not self.visual.enabled:
                 return {"ok": False, "error": "vision_model_not_configured"}
@@ -991,7 +1033,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
         result = row.get("result")
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note"} or name.startswith("github_")):
+        if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
             continue
         if result.get("status") in {"duplicate", "budget_exhausted"}:
             continue
@@ -1016,7 +1058,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             outcome = (
                 {key: value for key, value in result.items()
                  if key not in {"seconds", "duration_ms", "usage", "elapsed_seconds"}}
-                if name.startswith("github_") or name in {"video_frames", "research_visual_note"}
+                if name.startswith("github_") or name in {"video_frames", "research_visual_note", "video_inspect_local"}
                 else result.get("content") or result.get("readme") or result.get("read_id") or ""
             )
         summary = (

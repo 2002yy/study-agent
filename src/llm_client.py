@@ -939,6 +939,7 @@ def run_tool_loop(
     context_keep_rounds: int = 2,
     deadline: float | None = None,
     max_model_calls: int | None = None,
+    auxiliary_model_calls: Callable[[], int] | None = None,
     return_partial_on_error: bool = False,
     return_partial_on_cancel: bool = False,
     stop_state: dict[str, Any] | None = None,
@@ -992,10 +993,15 @@ def run_tool_loop(
     model_calls = 0
     continuations = 0
 
+    def total_model_calls() -> int:
+        return model_calls + (max(0, auxiliary_model_calls()) if auxiliary_model_calls else 0)
+
+
     def mark_stop(reason: str, error: str = "") -> None:
         if stop_state is not None:
             stop_state["reason"] = reason
-            stop_state["model_calls"] = model_calls
+            stop_state["model_calls"] = total_model_calls()
+            stop_state["planner_model_calls"] = model_calls
             if error:
                 stop_state["error"] = error
 
@@ -1030,7 +1036,7 @@ def run_tool_loop(
         if deadline is not None and clock() >= deadline:
             mark_stop("deadline")
             return evidence
-        if max_model_calls is not None and model_calls >= max_model_calls:
+        if max_model_calls is not None and total_model_calls() >= max_model_calls:
             mark_stop("model_call_budget")
             return evidence
         if context_budget is not None:
@@ -1138,7 +1144,8 @@ def run_tool_loop(
             raise
         model_calls += 1
         if stop_state is not None:
-            stop_state["model_calls"] = model_calls
+            stop_state["model_calls"] = total_model_calls()
+            stop_state["planner_model_calls"] = model_calls
         try:
             request_started = time.monotonic()
             response = request_client.chat.completions.create(**request_kwargs)
@@ -1190,7 +1197,7 @@ def run_tool_loop(
                 and continuations < max(0, int(max_continuations))
                 and (
                     max_model_calls is None
-                    or model_calls < max_model_calls
+                    or total_model_calls() < max_model_calls
                 )
                 and (deadline is None or deadline - clock() > 5.0)
             )
@@ -1209,7 +1216,7 @@ def run_tool_loop(
                     blocked = "continuation_limit"
                 elif (
                     max_model_calls is not None
-                    and model_calls >= max_model_calls
+                    and total_model_calls() >= max_model_calls
                 ):
                     blocked = "model_call_budget"
                 elif deadline is not None and deadline - clock() <= 5.0:
@@ -1236,7 +1243,8 @@ def run_tool_loop(
         )
 
         if stop_state is not None:
-            stop_state["model_calls"] = model_calls
+            stop_state["model_calls"] = total_model_calls()
+            stop_state["planner_model_calls"] = model_calls
 
         _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
         if not cancelled_mid_round and state_provider is not None and _round + 1 < max(1, max_rounds):

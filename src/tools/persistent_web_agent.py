@@ -40,6 +40,7 @@ from src.tools.research_budget import (
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
 from src.tools.research_find import RESEARCH_FIND_TOOL
 from src.tools.research_visual import VISUAL_NOTE_TOOL, visual_model_enabled
+from src.tools.research_local_vision import LOCAL_VISION_TOOL, LocalVisionConfig, LocalVisionWorker
 from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
@@ -1316,6 +1317,8 @@ class PersistentWebToolAgent(WebToolAgent):
             ),
         )
         gate.visual.enabled = visual_model_enabled(model_profile)
+        gate.local_vision = LocalVisionWorker(LocalVisionConfig.from_env())
+        gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", 0)))
         plan = _resume_plan(resume_trace, prior_state, query)
         try:
             gate.seed_from_calls(plan.calls)
@@ -1347,6 +1350,14 @@ class PersistentWebToolAgent(WebToolAgent):
                 "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
                 "Do not confuse approximate clip times with exact source PTS."
             )
+        if gate.local_vision.config is not None:
+            messages[0]["content"] += (
+                "\nAn explicitly configured local vision worker is available via video_inspect_local. "
+                "Use it for visual questions when the main model cannot inspect images. "
+                "Request a focused observation of sampled frames, then decide if a different window is useful. "
+                "The result is another model's interpretation, not a quotation or independent verification; "
+                "record its observation_id and limitations. Delegated calls share the model-call ceiling."
+            )
         execution = _AutonomousExecution(
             agent=self,
             user_input=user_input,
@@ -1363,6 +1374,7 @@ class PersistentWebToolAgent(WebToolAgent):
             deep=deep,
         )
 
+        gate.cancel_requested = execution.should_cancel
         calls: list[dict[str, Any]] = []
         trace_error = ""
         try:
@@ -1382,12 +1394,14 @@ class PersistentWebToolAgent(WebToolAgent):
                         _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
                         RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL,
                         *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
+                        *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
                     ],
                     execute_tool=gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
+                    auxiliary_model_calls=gate.local_vision_calls,
                     max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
                     parallel_safe=self._autonomous_parallel_safe,
                     parallel_key=_parallel_resource_key,

@@ -24,7 +24,7 @@ MAX_FRAMES = 6
 MAX_WINDOW_SECONDS = 60
 MAX_FRAME_BYTES = 120_000
 
-VIDEO_FRAMES_TOOL = {
+VIDEO_FRAMES_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "video_frames",

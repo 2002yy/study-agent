@@ -644,3 +644,32 @@ def test_visual_batch_is_delivered_in_metered_request_and_not_persisted(monkeypa
     assert calls[0]["result"]["delivery"] == "model_received"
     assert calls[1]["result"]["ok"]
     assert len(admit_tool_evidence(calls, require_discovery=False)[0]) == 1
+
+
+def test_auxiliary_model_calls_share_planner_ceiling(monkeypatch):
+    client = _Client([
+        _tool_call("video_inspect_local", "{}"),
+        _tool_call("web_search", '{"query":"check"}'),
+    ])
+    _install(monkeypatch, client)
+    delegated = 0
+
+    def execute(name, arguments):
+        nonlocal delegated
+        if name == "video_inspect_local":
+            delegated += 1
+        return {"ok": True}
+
+    state = {}
+    calls = run_tool_loop(
+        [{"role": "user", "content": "Check the source"}],
+        tools=_tools(), execute_tool=execute,
+        max_rounds=5, max_model_calls=3, timeout=1.0,
+        auxiliary_model_calls=lambda: delegated, stop_state=state,
+    )
+    assert len(calls) == 2
+    assert client.calls == 2
+    assert delegated == 1
+    assert state["model_calls"] == 3
+    assert state["planner_model_calls"] == 2
+    assert state["reason"] == "model_call_budget"

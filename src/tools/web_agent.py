@@ -365,8 +365,8 @@ def research_completion_gap(
     trace = _analyze_research_trace(evidence)
     visual_notes = [
         call for call in evidence_tool_calls(evidence, require_discovery=False)
-        if call.get("name") == "research_visual_note"
-    ] if any(call.get("name") == "research_visual_note" for call in evidence if isinstance(call, dict)) else []
+        if call.get("name") in {"research_visual_note", "video_inspect_local"}
+    ] if any(call.get("name") in {"research_visual_note", "video_inspect_local"} for call in evidence if isinstance(call, dict)) else []
     usable_reads = bool(visual_notes) or any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
     if not visual_notes and any(
         call.get("name") == "video_frames"
