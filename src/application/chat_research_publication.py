@@ -32,14 +32,9 @@ def _turn_model_call_ceiling() -> int:
     limits; this ceiling only stops a broken loop from calling forever.
     """
 
-    import os
+    from src.env_config import research_turn_model_call_ceiling
 
-    raw = os.getenv("RESEARCH_TURN_MAX_MODEL_CALLS", "192")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        value = 192
-    return max(8, min(value, 256))
+    return research_turn_model_call_ceiling()
 
 
 def _answer_attempt_budget(prepared: Any) -> int:
