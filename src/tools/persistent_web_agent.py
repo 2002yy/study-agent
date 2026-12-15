@@ -1366,7 +1366,13 @@ class PersistentWebToolAgent(WebToolAgent):
                 "record its observation_id and limitations. Delegated calls share the model-call ceiling."
             )
         messages[0]["content"] += (
-            "\nUse video_timeline to align retrieved transcript, OCR and visual observation records "
+            "\nFor a dynamic page use web_read(mode=browse); browser_view can replay a bounded "
+            "scroll, expand native details or page through rendered text via next_text_offset. "
+            "Follow returned public links and next discussion pages when relevant. Each read opens "
+            "a fresh tab, so do not assume persistent UI state or exact text stability. Stop at login "
+            "and human verification walls; no arbitrary JS or account actions. "
+            "Links are candidates, not evidence until read.\n"
+            "Use video_timeline to align retrieved transcript, OCR and visual observation records "
             "by approximate timestamp. Compare their claims and investigate contradictions. "
             "The index is navigation, not independent evidence, and gaps between sampled frames are unobserved."
         )

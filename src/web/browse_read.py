@@ -15,7 +15,7 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from src.web.browse_search import _execute
 from src.web.tool_evidence import _public_url
@@ -72,7 +72,34 @@ _ERROR_CODES = {
 _READ_SCRIPT = r"""
 await page.goto(READ_URL, {waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS});
 try { await page.waitForLoadState('networkidle', {timeout: WAIT_FOR_MS}); } catch (error) {}
-return await page.evaluate((limit) => {
+const view = BROWSER_VIEW;
+const initial = await page.evaluate(() => ({
+  url: location.href,
+  challenge: Boolean(document.querySelector('#captcha-form, input[name="captcha"], iframe[src*="captcha"]')),
+  login: Array.from(document.querySelectorAll('input[type="password"]')).some(
+    el => el.offsetWidth || el.offsetHeight || el.getClientRects().length
+  )
+}));
+if (initial.challenge || (initial.login && (view.scroll_steps || view.expand_details))) {
+  return {...initial, text: ''};
+}
+let expanded = 0;
+if (view.expand_details) {
+  expanded = await page.evaluate(() => {
+    const scope = document.querySelector('article, main, [role="main"]') || document.body;
+    if (!scope) return 0;
+    const details = Array.from(scope.querySelectorAll('details:not([open])')).slice(0, 30);
+    details.forEach(el => { el.open = true; });
+    return details.length;
+  });
+}
+let scrolled = 0;
+for (let i = 0; i < view.scroll_steps; i++) {
+  await page.evaluate(() => window.scrollBy(0, Math.max(200, Math.floor(innerHeight * .85))));
+  try { await page.waitForTimeout(300); } catch (error) {}
+  scrolled++;
+}
+const output = await page.evaluate((limit) => {
   const drop = 'script,style,noscript,svg,nav,header,footer,aside,form,[aria-hidden="true"],' +
     '[role="banner"],[role="navigation"],[role="contentinfo"],' +
     '[class*="breadcrumb" i],[class*="cookie" i],[class*="advert" i],[id*="advert" i]';
@@ -86,12 +113,26 @@ return await page.evaluate((limit) => {
   const login = Array.from(document.querySelectorAll('input[type="password"]')).some(
     (element) => element.offsetWidth || element.offsetHeight || element.getClientRects().length
   );
+  const normalized = text.replace(/[ \t\u00a0]+/g, ' ').trim();
+  const links = [];
+  const seen = new Set();
+  for (const a of (scope ? scope.querySelectorAll('a[href]') : [])) {
+    if (a.closest(drop)) continue;
+    const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
+    if (!label || !/^https?:/.test(a.href) || seen.has(a.href)) continue;
+    seen.add(a.href);
+    links.push({title: label.slice(0, 200), url: a.href});
+    if (links.length >= 60) break;
+  }
   const result = {
     title: document.title || '',
     url: location.href,
     login,
     // Collapse indentation before the cap, or the limit is spent on spaces.
-    text: text.replace(/[ \t\u00a0]+/g, ' ').trim().slice(0, limit),
+    text: normalized.slice(TEXT_OFFSET, TEXT_OFFSET + limit),
+    total_text_chars: normalized.length,
+    links,
+    challenge: Boolean(document.querySelector('#captcha-form, input[name="captcha"], iframe[src*="captcha"]')),
     author: (document.querySelector('meta[name="author"]') || {}).content || '',
     published_at: (document.querySelector('meta[property="article:published_time"]') || {}).content || '',
     discussion: [],
@@ -160,6 +201,7 @@ return await page.evaluate((limit) => {
   }
   return result;
 }, MAX_CHARS);
+return {...output, browser_view: {scroll_steps: scrolled, expanded_details: expanded, text_offset: TEXT_OFFSET}};
 """
 
 
@@ -264,12 +306,14 @@ def _payload(
     value: dict[str, Any], final: str, limit: int,
     *, include_discussion: bool, max_comments: int,
 ) -> dict[str, Any]:
+    if value.get("challenge"):
+        return _failure(final, "browse_challenge", "the page asked for a human check")
     text = _tidy(str(value.get("text") or ""))[:limit]
     if value.get("login") and len(text) < SHORT_READ_CHARS:
         return _failure(final, "browse_login_wall", "the page requires a login")
     if len(text) < 80:
         return _failure(final, "browse_no_content", "the page had no usable body")
-    payload = {
+    payload: dict[str, Any] = {
         "ok": True,
         "kind": "web_page",
         "url": final,
@@ -280,11 +324,32 @@ def _payload(
         "author": str(value.get("author") or "")[:120],
         "published_at": str(value.get("published_at") or "")[:80],
     }
+    raw_links = value.get("links")
+    links = []
+    if isinstance(raw_links, list):
+        for item in raw_links[:60]:
+            if not isinstance(item, dict):
+                continue
+            url = _public_url(item.get("url"))
+            title = str(item.get("title") or "").strip()[:200]
+            if url and title:
+                links.append({"url": url, "title": title})
+    payload["links"] = links
+    view = value.get("browser_view")
+    total = value.get("total_text_chars")
+    if isinstance(view, dict) and type(total) is int:
+        offset = view.get("text_offset", 0)
+        if type(offset) is int and offset >= 0:
+            payload["browser_view"] = {
+                **view, "total_text_chars": total,
+                "next_text_offset": offset + limit if offset + limit < total else None,
+                "may_change_between_reads": True,
+            }
     if include_discussion:
         items, next_url = _discussion(value, max_comments)
         payload["discussion"] = items
         payload["discussion_scope"] = {
-            "page": 1,
+            "page": _page_number(final),
             "comments_read": len(items),
             # The first page is not the whole thread; say so instead of
             # presenting a slice as a complete discussion.
@@ -294,9 +359,36 @@ def _payload(
     return payload
 
 
+def _page_number(url: str) -> int | None:
+    query = parse_qs(urlsplit(url).query)
+    for key in ("page", "p"):
+        if key in query:
+            value = query[key][0]
+            return int(value) if value.isdigit() and int(value) > 0 else None
+    return 1
+
+
+def normalize_browser_view(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"scroll_steps": 0, "expand_details": False, "text_offset": 0}
+    if not isinstance(value, dict) or set(value) - {"scroll_steps", "expand_details", "text_offset"}:
+        raise ValueError("invalid browser_view")
+    steps = value.get("scroll_steps", 0)
+    offset = value.get("text_offset", 0)
+    expand = value.get("expand_details", False)
+    if type(steps) is not int or not 0 <= steps <= 12:
+        raise ValueError("scroll_steps must be 0–12")
+    if type(offset) is not int or not 0 <= offset <= 200000:
+        raise ValueError("text_offset must be 0–200000")
+    if type(expand) is not bool:
+        raise ValueError("expand_details must be boolean")
+    return {"scroll_steps": steps, "expand_details": expand, "text_offset": offset}
+
+
 def read_browse(
     url: str, *, max_chars: int = 6000, timeout: float = 10.0,
     include_discussion: bool = False, max_comments: int = 0,
+    browser_view: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read one page in the paired browser; always returns a result object."""
 
@@ -305,6 +397,10 @@ def read_browse(
         return _failure(str(url or ""), "browse_unsafe_url", "not a public HTTP(S) URL")
     if timeout < 1:
         return _failure(target, "browse_no_budget", "no time left for a browser read")
+    try:
+        view = normalize_browser_view(browser_view)
+    except ValueError as exc:
+        return _failure(target, "browse_invalid_view", str(exc))
     limit = max(500, min(int(max_chars), 20_000))
     wanted = max(0, min(int(max_comments), 50)) if include_discussion else 0
     deadline = time.monotonic() + float(timeout)
@@ -316,6 +412,8 @@ def read_browse(
         script = (
             _READ_SCRIPT.replace("READ_URL", json.dumps(attempt))
             .replace("MAX_CHARS", str(limit))
+            .replace("TEXT_OFFSET", str(view["text_offset"]))
+            .replace("BROWSER_VIEW", json.dumps(view))
             .replace("INCLUDE_DISCUSSION", "true" if include_discussion else "false")
             .replace("DISCUSSION_SELECTOR", json.dumps(_discussion_selector(attempt)))
             .replace("CARD_SELECTOR", json.dumps(_discussion_card_selector(attempt)))

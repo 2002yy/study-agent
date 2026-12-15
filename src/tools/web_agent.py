@@ -501,6 +501,16 @@ WEB_TOOLS = [
                 "enum": ["auto", "http", "browse", "video", "comments", "audio"],
                 "description": "auto: cheap reader with browser fallback (audio file URLs are transcribed); http: plain HTTP only; browse: render in the paired browser (dynamic pages, community threads); video: read a Bilibili or YouTube transcript (subtitles, audio ASR, burned-in OCR); comments: read one page of public Bilibili comments; audio: transcribe a public audio file (podcast, interview clip) with the local speech model.",
             },
+            "browser_view": {
+                "type": "object",
+                "description": "Only with mode=browse. Replay a bounded read-only view: scroll to load more content, expand native details, or page through long rendered text using next_text_offset. No arbitrary clicking or JavaScript.",
+                "properties": {
+                    "scroll_steps": {"type": "integer", "minimum": 0, "maximum": 12},
+                    "expand_details": {"type": "boolean"},
+                    "text_offset": {"type": "integer", "minimum": 0, "maximum": 200000},
+                },
+                "additionalProperties": False,
+            },
             "include_discussion": {
                 "type": "boolean",
                 "description": "Also read the visible comments/replies on the first page. Use only when the discussion matters; the result reports how many were read and that the thread may be partial.",
@@ -1085,6 +1095,8 @@ class WebToolAgent:
             "comment_page": int(arguments.get("comment_page", 1)),
             "audio_seconds": int(arguments.get("audio_seconds", 240)),
         }
+        if "browser_view" in arguments:
+            kwargs["browser_view"] = arguments["browser_view"]
         url = str(arguments.get("url", ""))
         if timeout is not None:
             remaining = max(1.0, float(timeout))

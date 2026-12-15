@@ -24,6 +24,7 @@ _KEY_FIELDS = (
     "include_ocr",
     "comment_page",
     "include_discussion",
+    "browser_view",
     "max_comments",
     "audio_seconds",
     "max_chars",

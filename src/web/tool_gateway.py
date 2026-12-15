@@ -384,6 +384,7 @@ def _canonical_read_error_code(reason: str) -> str:
 def _browse_read(
     url: str, max_chars: int, timeout: float,
     *, include_discussion: bool = False, max_comments: int = 0,
+    browser_view: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One browse read attempt; failures come back as a result, never a raise."""
 
@@ -393,6 +394,7 @@ def _browse_read(
         return read_browse(
             url, max_chars=max_chars, timeout=timeout,
             include_discussion=include_discussion, max_comments=max_comments,
+            **({"browser_view": browser_view} if browser_view is not None else {}),
         )
     except (OSError, ValueError, TypeError) as exc:
         return {
@@ -1277,11 +1279,15 @@ class GeneralWebGateway:
         max_comments: int = 0, start_seconds: int = 0, video_seconds: int = 180,
         include_ocr: bool = False, comment_page: int = 1,
         audio_seconds: int = 240,
+        browser_view: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         value = str(url or "").strip()
         from src.web.research.official_resolver import read_official_metadata
 
         mode = str(mode or "auto").strip().lower()
+        if browser_view is not None and mode != "browse":
+            return {"ok": False, "url": value, "error_code": "invalid_mode",
+                    "error": "browser_view requires mode=browse"}
         position = max(0, min(int(max_comments or 0), 50))
         include_discussion = bool(include_discussion) and mode != "http"
         if mode not in {"auto", "http", "browse", "video", "comments", "audio"}:
@@ -1357,7 +1363,7 @@ class GeneralWebGateway:
         from src.web import platform_readers
         from src.web.research.official_resolver import is_official_source_url
 
-        if not is_official_source_url(value) and platform_readers.detect(value):
+        if mode != "browse" and not is_official_source_url(value) and platform_readers.detect(value):
             platform = platform_readers.read(value, timeout=remaining())
             if platform.get("ok"):
                 return platform
@@ -1365,6 +1371,7 @@ class GeneralWebGateway:
             return _browse_read(
                 value, max_chars, remaining(),
                 include_discussion=include_discussion, max_comments=position,
+                **({"browser_view": browser_view} if browser_view is not None else {}),
             )
 
         browse_allowed = mode != "http" and _browse_read_available()
