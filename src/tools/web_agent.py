@@ -379,7 +379,7 @@ def research_completion_gap(
         for frame in (call.get("result") or {}).get("frames") or []
         if isinstance(frame, dict)
     }
-    missing_batches: list[str] = []
+    latest_batches: dict[str, list[str]] = {}
     for call in evidence:
         if not isinstance(call, dict) or call.get("cross_task") or call.get("name") != "video_frames":
             continue
@@ -390,14 +390,22 @@ def research_completion_gap(
             str(frame["frame_id"]) for frame in result.get("frames") or []
             if isinstance(frame, dict) and re.fullmatch(r"F[0-9a-f]{20}", str(frame.get("frame_id") or ""))
         ]
-        if frames and not noted_frames.intersection(frames):
-            missing_batches.append(", ".join(frames))
+        if frames:
+            # Replaying an identical sampling request may produce a new digest
+            # (e.g. a resumed download). Its latest successful delivery
+            # supersedes the previous batch, so recovery cannot deadlock.
+            route = json.dumps(call.get("arguments") or {}, sort_keys=True, default=str)
+            latest_batches[route] = frames
+    missing_batches = [
+        ", ".join(frames) for frames in latest_batches.values()
+        if not noted_frames.intersection(frames)
+    ]
     if missing_batches:
         return (
             "Record the visible observations and uncertainty using research_visual_note "
             "for each still-unrecorded delivered batch. An irrelevant or inconclusive "
             "batch can be recorded as such. If the images are no longer available, "
-            "resample the relevant frame times; do not invent a note from frame metadata. "
+            "repeat the same sampling request; do not invent a note from frame metadata. "
             "Unrecorded batches (frame IDs): " + "; ".join(missing_batches[:6])
         )
     failed_reads = [
