@@ -515,7 +515,7 @@ def _research_messages(
     """
 
     system_prompt = (
-        f"{_TOOL_SYSTEM_PROMPT}\n"
+        f"{_TOOL_SYSTEM_PROMPT.replace('When research is sufficient, reply exactly TOOL_RESEARCH_COMPLETE.', '')}\n"
         f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
         f"{platform_map_instruction()}\n"
         f"Research mode: {'deep' if deep else 'standard'}.\n"
@@ -850,7 +850,7 @@ class _AutonomousExecution:
             query=self.user_input,
             calls=tuple(checkpoint_calls),
             run_id=self.run.id,
-            research_coverage=tuple(self.gate.coverage_snapshot()),
+            research_coverage=tuple(self.gate.reviewed_coverage(admitted_reference_keys(admitted))),
             evidence_calls=tuple(admitted),
             require_discovery=False,
         )
@@ -1375,7 +1375,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 query=user_input,
                 calls=tuple(all_calls),
                 run_id=run.id,
-                research_coverage=tuple(gate.coverage_snapshot()),
+                research_coverage=tuple(gate.reviewed_coverage(admitted_reference_keys(admitted))),
                 evidence_calls=tuple(admitted),
                 require_discovery=False,
             )
@@ -1411,7 +1411,7 @@ class PersistentWebToolAgent(WebToolAgent):
             rejected_evidence=tuple(rejected),
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
-            research_coverage=tuple(gate.coverage_snapshot()),
+            research_coverage=tuple(gate.reviewed_coverage(admitted_reference_keys(admitted))),
             synthesis_review={
                 "started": execution.synthesis_started,
                 "ready": bool(stop.get("synthesis_ready")),
