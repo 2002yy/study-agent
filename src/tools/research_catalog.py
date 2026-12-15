@@ -1,0 +1,140 @@
+"""Local, pageable inventory of research attempts and source identities.
+
+A catalog is a navigation aid, never answer evidence. Bodies remain in the
+existing read store. In particular, candidate snippets do not become facts.
+The caller serializes access with the existing research gate lock.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+
+RESEARCH_CATALOG_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "research_catalog",
+        "description": (
+            "Inspect all attempted search routes, discovered candidate URLs, "
+            "and stored read identities, including records omitted from the "
+            "short progress summary. Filter by keyword or status; use offset "
+            "and next_offset to page. This is local, not another network search. "
+            "Candidates and failed attempts are NOT evidence. Use web_read for "
+            "unread candidates and research_recall for stored bodies."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "view": {"type": "string", "enum": ["searches", "candidates", "reads"]},
+                "query": {"type": "string", "description": "Filter metadata by substring."},
+                "status": {"type": "string", "description": "Filter status, e.g. unread, usable, failed."},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30},
+            },
+            "required": ["view"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def _text(value: Any, limit: int = 500) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def page_rows(rows: list[dict[str, Any]], arguments: dict[str, Any]) -> dict[str, Any]:
+    """Page stable metadata, never silently substitute a different view."""
+    query = _text(arguments.get("query")).casefold()
+    status = _text(arguments.get("status")).casefold()
+    filtered = [
+        row for row in rows
+        if (not query or query in str(row).casefold())
+        and (not status or status == str(row.get("status") or "").casefold())
+    ]
+    try:
+        offset = max(0, int(arguments.get("offset", 0)))
+        limit = max(1, min(30, int(arguments.get("limit", 12))))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "invalid offset or limit"}
+    page = filtered[offset:offset + limit]
+    return {
+        "ok": True, "kind": "research_catalog", "total": len(filtered),
+        "offset": offset, "items": page,
+        "next_offset": offset + len(page) if offset + len(page) < len(filtered) else None,
+    }
+
+
+class ResearchCatalog:
+    """Compact search and read navigation metadata, rebuilt from real calls."""
+
+    def __init__(self) -> None:
+        self.searches: list[dict[str, Any]] = []
+        self.candidates: dict[str, dict[str, Any]] = {}
+        self.read_attempts: dict[str, dict[str, Any]] = {}
+
+    def record(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
+        if result.get("status") in {"duplicate", "budget_exhausted"} or result.get("cached"):
+            return
+        if name == "web_search":
+            query = _text(arguments.get("query"), 1000)
+            site = _text(arguments.get("site_key"), 100)
+            results = [item for item in result.get("results") or [] if isinstance(item, dict)]
+            row = {
+                "query": query, "site_key": site,
+                "status": _text(result.get("status") or ("ok" if results else "empty")),
+                "reason": _text(result.get("reason") or result.get("error"), 300),
+                "candidate_count": len(results),
+            }
+            if row not in self.searches:
+                self.searches.append(row)
+            for item in results:
+                url = str(item.get("url") or item.get("link") or "").strip()
+                if not url:
+                    continue
+                # No snippets: discovery is not evidence.
+                candidate = self.candidates.setdefault(url, {
+                    "url": url, "title": _text(item.get("title"), 300),
+                    "query": query, "site_key": site,
+                })
+                if not candidate["title"]:
+                    candidate["title"] = _text(item.get("title"), 300)
+        elif name == "web_read":
+            url = str(arguments.get("url") or result.get("url") or "").strip()
+            if not url:
+                return
+            usable = result.get("ok") is True and result.get("read_usable") is True
+            read_id = str(result.get("read_id") or "")
+            status = "usable" if usable else "failed" if not result.get("ok") else "unusable"
+            # A URL can have multiple actual reads; retain each stored read ID.
+            identity = read_id or str((url, arguments, status))
+            self.read_attempts[identity] = {
+                "url": url, "title": _text(result.get("title"), 300),
+                "source_id": str(result.get("source_id") or ""),
+                "read_id": read_id, "status": status,
+                "mode": _text(arguments.get("mode") or "auto"),
+                "start_seconds": arguments.get("start_seconds"),
+                "video_seconds": arguments.get("video_seconds"),
+                "comment_page": arguments.get("comment_page"),
+                "reason": _text(result.get("error_code") or result.get("error") or result.get("adequacy_reason"), 300),
+            }
+
+    def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        view = arguments.get("view")
+        if view == "searches":
+            rows = list(self.searches)
+        elif view == "reads":
+            rows = list(self.read_attempts.values())
+        elif view == "candidates":
+            # A usable read wins over any failed attempt, but the reads view
+            # still retains the history and each section/window separately.
+            statuses: dict[str, str] = {}
+            for read in self.read_attempts.values():
+                url = read["url"]
+                if statuses.get(url) != "usable":
+                    statuses[url] = read["status"]
+            rows = [
+                {**item, "status": statuses.get(url, "unread")}
+                for url, item in self.candidates.items()
+            ]
+        else:
+            return {"ok": False, "error": "view must be searches, candidates or reads"}
+        return page_rows(rows, arguments)

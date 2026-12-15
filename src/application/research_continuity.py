@@ -8,6 +8,7 @@ re-searching from zero.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 from typing import Any
@@ -29,51 +30,79 @@ _KEY_FIELDS = (
 )
 
 
+def _digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+
+
 def _call_key(call: dict[str, Any]) -> str:
-    """A stable identity for one stored call.
+    """Identity of an observed attempt, not just the intended request.
 
-    A persisted read id is authoritative. Legacy calls have none, so the
-    effective request (URL, section, mode, video window, OCR, comment page and
-    read depth) is the key; a shallow and a deep read of one document must not
-    collapse into one entry.
+    Stored read ids identify one immutable read. Search retries and legacy
+    reads can have different results for the same request; keep each distinct
+    outcome. A recall is not a read, even when it carries the same read id.
     """
-
+    name = str(call.get("name") or "")
     raw_result = call.get("result")
     result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
     read_id = str(result.get("read_id") or "")
-    if read_id:
+    if name == "web_read" and read_id:
         return f"read:{read_id}"
     raw_arguments = call.get("arguments")
-    arguments: dict[str, Any] = (
-        raw_arguments if isinstance(raw_arguments, dict) else {}
-    )
-    important = {name: arguments.get(name) for name in _KEY_FIELDS}
+    arguments: dict[str, Any] = raw_arguments if isinstance(raw_arguments, dict) else {}
+    if name in {"web_search", "web_read"}:
+        important = {key: arguments.get(key) for key in _KEY_FIELDS}
+        outcome: Any = (
+            result.get("status"), result.get("ok"), result.get("reason"),
+            result.get("error_code"), result.get("error"),
+            result.get("results") if name == "web_search" else
+            result.get("content") or result.get("readme"),
+        )
+    else:
+        # GitHub operations distinguish repo/ref/number/path/symbol, not just
+        # the web URL fields. Local task/coverage updates are distinct too.
+        important = arguments
+        outcome = {
+            key: value for key, value in result.items()
+            if key not in {"seconds", "duration_ms", "elapsed_seconds", "usage", "cached", "resumed"}
+        }
+    return f"{name}:{_digest((important, outcome))}"
+
+
+def _read_quality(call: dict[str, Any]) -> tuple[int, int, int]:
+    result = call.get("result") or {}
+    if not isinstance(result, dict):
+        return (0, 0, 0)
+    body = str(result.get("content") or result.get("readme") or "")
     return (
-        f"{str(call.get('name') or '')}:"
-        + json.dumps(important, sort_keys=True, ensure_ascii=False, default=str)
+        int(bool(result.get("ok") and not result.get("error"))),
+        int(not result.get("cached") and not result.get("preview")),
+        len(body),
     )
 
 
 def merge_calls(
     older: list[Any], newer: list[Any]
 ) -> list[dict[str, Any]]:
-    """Older resume layers first, newer calls last, one entry per identity.
+    """Merge observed attempts without dropping a later successful retry.
 
-    There is deliberately no count cap: every accumulated read is part of the
-    task's evidence. Deduplication by read id keeps repeated resumes from
-    growing the list; a second attempt's new reads append after the restored
-    ones.
+    Identical checkpoints deduplicate. For one immutable read id, keep the
+    best available representation rather than letting a preview or recall
+    overwrite the body. No count cap removes accumulated source evidence.
     """
-
-    seen: set[str] = set()
+    positions: dict[str, int] = {}
     merged: list[dict[str, Any]] = []
     for call in [*older, *newer]:
         if not isinstance(call, dict):
             continue
         key = _call_key(call)
-        if key in seen:
+        if key in positions:
+            index = positions[key]
+            if key.startswith("read:") and _read_quality(call) > _read_quality(merged[index]):
+                merged[index] = call
             continue
-        seen.add(key)
+        positions[key] = len(merged)
         merged.append(call)
     return merged
 

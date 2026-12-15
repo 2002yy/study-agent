@@ -160,7 +160,7 @@ def test_a_gap_blocked_by_the_model_call_budget_is_not_completed(monkeypatch) ->
     assert stop["completion_gap"] == "read an unread candidate"
 
 
-def test_a_broken_completion_check_does_not_end_the_loop(monkeypatch) -> None:
+def test_a_broken_completion_check_preserves_partial_status(monkeypatch) -> None:
     client = _Client([_text_only()])
     _install(monkeypatch, client)
     stop: dict = {}
@@ -175,8 +175,9 @@ def test_a_broken_completion_check_does_not_end_the_loop(monkeypatch) -> None:
         timeout=1.0,
     )
 
-    assert stop["reason"] == "completed"
+    assert stop["reason"] == "unfinished_gap"
     assert stop["completion_check_error"] == "RuntimeError: boom"
+    assert stop["completion_gap"] == "Research completion validation failed."
 
 
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
@@ -523,6 +524,22 @@ def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monke
     assert len(service.begun) == 1
     assert trace.synthesis_review["started"] and trace.synthesis_review["ready"]
     assert "20 ms" in trace.synthesis_review["outline"]
+    assert "20 ms" in trace.synthesis_review["draft"]
+    assert client.requests[3]["max_tokens"] == 4096
+    assert client.requests[4]["max_tokens"] == 8192
+    assert client.requests[-1]["max_tokens"] == 8192
+    first_draft = [
+        message["content"] for message in client.requests[4]["messages"]
+        if str(message.get("content") or "").startswith("DRAFT MODE")
+    ]
+    last_draft = [
+        message["content"] for message in client.requests[-1]["messages"]
+        if str(message.get("content") or "").startswith("DRAFT MODE")
+    ]
+    assert len(first_draft) == len(last_draft) == 1
+    assert docs in first_draft[0] and report not in first_draft[0]
+    assert docs in last_draft[0] and report in last_draft[0]
+    assert "Measured latency is 20 ms." in last_draft[0]
     assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}
     assert report in trace.context_block()
     assert docs in trace.context_block()

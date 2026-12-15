@@ -149,3 +149,20 @@ def test_resume_kwargs_prefers_trace_over_flag_for_variadic_resolvers():
     trace = {"calls": [{"name": "web_read"}]}
     assert resume_kwargs(flag_only, trace) == {"resume_requested": True}
     assert resume_kwargs(variadic, trace) == {"resume_trace": trace}
+
+
+def test_merge_keeps_successful_retry_and_original_body_not_a_recall():
+    from src.application.research_continuity import merge_calls
+
+    search = {"name": "web_search", "arguments": {"query": "benchmark"}}
+    failed = {**search, "result": {"status": "failed", "error": "timeout"}}
+    success = {**search, "result": {"status": "ok", "results": [{"url": "https://example.org/a"}]}}
+    read = {"name": "web_read", "arguments": {"url": "https://example.org/a"}}
+    preview = {**read, "result": {"ok": True, "read_id": "R01", "content": "preview", "preview": True}}
+    full = {**read, "result": {"ok": True, "read_id": "R01", "content": "complete body"}}
+    recall = {"name": "research_recall", "arguments": {"read_id": "R01"},
+              "result": {"ok": True, "read_id": "R01", "content": "recalled snippet"}}
+    merged = merge_calls([failed, preview], [success, full, recall, success])
+    assert len(merged) == 4
+    assert merged[1]["result"]["content"] == "complete body"
+    assert success in merged and recall in merged

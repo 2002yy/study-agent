@@ -18,6 +18,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from src.env_config import research_turn_model_call_ceiling
+from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_coverage import ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
@@ -154,6 +155,7 @@ class AutonomousToolBudget:
         self._reads = 0
         self._tool_calls = 0
         self._search_queries: set[str] = set()
+        self._resumed_searches: dict[str, dict[str, Any]] = {}
         self._searches_in_flight: set[str] = set()
         self._reads_in_flight: set[tuple[tuple[Any, ...], int]] = set()
         self._read_cache: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
@@ -163,6 +165,7 @@ class AutonomousToolBudget:
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._read_counter = 0
         self._coverage = ResearchCoverage()
+        self._catalog = ResearchCatalog()
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
 
@@ -404,6 +407,8 @@ class AutonomousToolBudget:
                 # Keep the deepest cached body for this request identity.
                 if previous is None or requested >= previous[1]:
                     self._read_cache[identity] = (seeded, requested)
+            with self._lock:
+                self._catalog.record("web_read", arguments, seeded)
             restored += 1
         with self._lock:
             for source_id in self._sources:
@@ -517,6 +522,44 @@ class AutonomousToolBudget:
         if active:
             line += "; in_progress: " + "; ".join(active[:3])
         return line
+
+    def seed_catalog(self, calls: list[dict[str, Any]], *, same_question: bool) -> None:
+        from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
+
+        with self._lock:
+            for call in calls:
+                name = str(call.get("name") or "")
+                arguments = call.get("arguments")
+                result = call.get("result")
+                if not isinstance(arguments, dict) or not isinstance(result, dict):
+                    continue
+                if name == "web_search":
+                    self._catalog.record(name, arguments, result)
+                    key = self._query_key(arguments)
+                    if same_question and key and self._search_completed(result):
+                        self._search_queries.add(key)
+                        self._resumed_searches[key] = dict(result)
+                elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
+                    self._catalog.record(name, arguments, result)
+
+    @staticmethod
+    def _search_completed(result: dict[str, Any]) -> bool:
+        # Network/verification failures may be transient. Repeating them is
+        # allowed if useful; completed searches still reject exact duplicates.
+        return (
+            result.get("status") in {"ok", "empty"}
+            and not result.get("provider_errors")
+            and not result.get("error")
+        )
+
+    def catalog_summary(self) -> str:
+        with self._lock:
+            return (
+                f"Local catalog: {len(self._catalog.searches)} search outcomes, "
+                f"{len(self._catalog.candidates)} candidate URLs, "
+                f"{len(self._catalog.read_attempts)} read records. "
+                "Use research_catalog to inspect older or unread entries."
+            )
 
     def source_state_line(self, limit: int = 12) -> str:
         with self._lock:
@@ -712,7 +755,7 @@ class AutonomousToolBudget:
             return "wall_time"
         if self._tool_calls >= self._budget.max_tool_calls:
             return "tool_quota"
-        if name == "web_search" and self._searches >= self._budget.max_searches:
+        if name == "web_search" and not cached and self._searches >= self._budget.max_searches:
             return "search_quota"
         if (
             name == "web_read"
@@ -723,7 +766,7 @@ class AutonomousToolBudget:
         return ""
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in {"research_recall", "research_tasks", "research_coverage"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -740,6 +783,9 @@ class AutonomousToolBudget:
                 return self._recall(arguments)
             if name == "research_coverage":
                 return self._update_coverage(dict(arguments or {}))
+            if name == "research_catalog":
+                with self._lock:
+                    return self._catalog.inspect(arguments)
             return self._update_tasks(dict(arguments or {}))
         query_key = self._query_key(arguments) if name == "web_search" else ""
         identity = self._read_identity(arguments) if name == "web_read" else ()
@@ -756,7 +802,15 @@ class AutonomousToolBudget:
             )
             # A cached body costs no network read. It may bypass the read
             # quota, but never the wall clock or the overall tool cap.
-            reason = self._refusal(name, cached=cache_hit)
+            prior_search = self._resumed_searches.get(query_key) if query_key else None
+            reason = self._refusal(name, cached=cache_hit or prior_search is not None)
+            # A resumed planner may intentionally ask for a result from its
+            # prior attempt. Replay the real candidates, without a network
+            # call or a provider warning. Current-attempt duplicate requests
+            # retain the normal duplicate-suppression contract.
+            if not reason and prior_search is not None:
+                self._tool_calls += 1
+                return {**prior_search, "cached": True, "resumed": True}
             if not reason and cache_hit and cached_entry is not None:
                 # The body was already read at this depth or deeper. Return it
                 # again: after context compression the model may no longer have
@@ -817,7 +871,7 @@ class AutonomousToolBudget:
             else:
                 result = self._execute_tool(name, arguments)
             if isinstance(result, dict):
-                if query_key and not result.get("provider_errors"):
+                if query_key and self._search_completed(result):
                     with self._lock:
                         self._search_queries.add(query_key)
                 if identity:
@@ -844,6 +898,8 @@ class AutonomousToolBudget:
                         read_id = str(result.get("read_id") or "")
                         if read_id:
                             self.preview_read(result, read_id)
+                with self._lock:
+                    self._catalog.record(name, arguments, result)
             return result
         finally:
             with self._lock:

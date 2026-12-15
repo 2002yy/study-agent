@@ -830,3 +830,55 @@ def test_parallel_admission_never_overspends_kind_quota(name, quota):
     assert sum(row.get("reason") == quota for row in results) == 13
     assert gate.snapshot()["tool_calls"] == 3
     assert gate.snapshot()["reads" if name == "web_read" else "searches"] == 3
+
+
+def test_catalog_recovers_old_candidates_without_network_or_read_quota():
+    executed = []
+
+    def execute(name, arguments):
+        executed.append((name, arguments))
+        if name == "web_search":
+            return {
+                "status": "ok",
+                "results": [
+                    {"url": f"https://example.org/{i}", "title": f"candidate {i}", "snippet": "not evidence"}
+                    for i in range(25)
+                ],
+            }
+        return {"ok": True, "url": arguments["url"], "content": "actual measured body " * 80}
+
+    gate = _budget_for(execute)
+    gate("web_search", {"query": "benchmark", "site_key": "github"})
+    gate("web_read", {"url": "https://example.org/0"})
+    page = gate("research_catalog", {"view": "candidates", "status": "unread", "offset": 20})
+    assert page["total"] == 24 and len(page["items"]) == 4
+    assert page["items"][-1]["url"] == "https://example.org/24"
+    assert "snippet" not in page["items"][-1]
+    reads = gate("research_catalog", {"view": "reads"})
+    assert reads["items"][0]["read_id"] == "R01"
+    assert reads["items"][0]["status"] == "usable"
+    assert gate.snapshot()["searches"] == 1 and gate.snapshot()["reads"] == 1
+    assert len(executed) == 2
+
+
+def test_catalog_and_duplicate_suppression_survive_same_question_resume():
+    calls = [
+        {"name": "web_search", "arguments": {"query": "old query"},
+         "result": {"status": "ok", "results": [{"url": "https://example.org/old", "title": "Old"}]}},
+        {"name": "web_search", "arguments": {"query": "retry query"},
+         "result": {"status": "failed", "error": "timeout"}},
+    ]
+    gate = _budget_for(lambda name, arguments: {
+        "status": "ok", "results": [{"url": "https://example.org/retry", "title": "Retry succeeded"}],
+    })
+    gate.seed_catalog(calls, same_question=True)
+    cached = gate("web_search", {"query": "old query"})
+    assert cached["status"] == "ok"
+    assert cached["cached"] and cached["resumed"]
+    assert cached["results"][0]["url"] == "https://example.org/old"
+    assert not cached.get("error")
+    assert gate.snapshot()["searches"] == 0
+    assert gate("web_search", {"query": "retry query"})["status"] == "ok"
+    assert gate("research_catalog", {"view": "candidates"})["total"] == 2
+    assert gate("research_catalog", {"view": "searches"})["total"] == 3
+    assert gate.snapshot()["searches"] == 1
