@@ -157,6 +157,7 @@ class AutonomousToolBudget:
         self._reads = 0
         self._tool_calls = 0
         self._search_queries: set[str] = set()
+        self._resumed_searches: dict[str, dict[str, Any]] = {}
         self._searches_in_flight: set[str] = set()
         self._reads_in_flight: set[tuple[tuple[Any, ...], int]] = set()
         self._read_cache: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
@@ -539,6 +540,7 @@ class AutonomousToolBudget:
                     key = self._query_key(arguments)
                     if same_question and key and self._search_completed(result):
                         self._search_queries.add(key)
+                        self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
                     self._catalog.record(name, arguments, result)
                 elif same_question and name.startswith("github_"):
@@ -779,7 +781,7 @@ class AutonomousToolBudget:
             return "wall_time"
         if self._tool_calls >= self._budget.max_tool_calls:
             return "tool_quota"
-        if name == "web_search" and self._searches >= self._budget.max_searches:
+        if name == "web_search" and not cached and self._searches >= self._budget.max_searches:
             return "search_quota"
         if (
             name == "web_read"
@@ -833,7 +835,15 @@ class AutonomousToolBudget:
             )
             # A cached body costs no network read. It may bypass the read
             # quota, but never the wall clock or the overall tool cap.
-            reason = self._refusal(name, cached=cache_hit)
+            prior_search = self._resumed_searches.get(query_key) if query_key else None
+            reason = self._refusal(name, cached=cache_hit or prior_search is not None)
+            # A resumed planner may intentionally ask for a result from its
+            # prior attempt. Replay the real candidates, without a network
+            # call or a provider warning. Current-attempt duplicate requests
+            # retain the normal duplicate-suppression contract.
+            if not reason and prior_search is not None:
+                self._tool_calls += 1
+                return {**prior_search, "cached": True, "resumed": True}
             if not reason and cache_hit and cached_entry is not None:
                 # The body was already read at this depth or deeper. Return it
                 # again: after context compression the model may no longer have
