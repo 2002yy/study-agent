@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 
@@ -26,7 +27,7 @@ RESEARCH_RESULT_TOOL = {
             "properties": {
                 "result_id": {"type": "string"},
                 "path": {"type": "string", "description": "JSON Pointer; empty is root."},
-                "query": {"type": "string", "description": "Filter the record inventory by metadata."},
+                "query": {"type": "string", "description": "Filter record inventory by metadata; with result_id, search literal text within the selected path."},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 12000},
             },
@@ -38,6 +39,41 @@ RESEARCH_RESULT_TOOL = {
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _pointer(parent: str, key: Any) -> str:
+    return parent + "/" + str(key).replace("~", "~0").replace("/", "~1")
+
+
+def _strings(value: Any, path: str):
+    """Iterate original scalar strings without flattening or inventing paths."""
+    stack = [(path, value)]
+    while stack:
+        location, node = stack.pop()
+        if isinstance(node, str):
+            yield location, node
+        elif isinstance(node, dict):
+            stack.extend((_pointer(location, key), child) for key, child in reversed(list(node.items())))
+        elif isinstance(node, list):
+            stack.extend((_pointer(location, index), node[index]) for index in range(len(node) - 1, -1, -1))
+
+
+def _find(value: Any, path: str, query: str, offset: int, limit: int) -> dict[str, Any]:
+    if len(query) > 500:
+        return {"ok": False, "error": "query must be at most 500 characters"}
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    total = 0
+    items = []
+    for location, text in _strings(value, path):
+        for hit in pattern.finditer(text):
+            if offset <= total < offset + limit:
+                start = max(0, hit.start() - 180)
+                end = min(len(text), hit.end() + 240)
+                items.append({"path": location, "match_offset": hit.start(), "match_end": hit.end(),
+                              "excerpt_offset": start, "excerpt": text[start:end]})
+            total += 1
+    return {"type": "matches", "total": total, "items": items,
+            "next_offset": offset + len(items) if offset + len(items) < total else None}
 
 
 def _describe(value: Any) -> dict[str, Any]:
@@ -77,7 +113,8 @@ class StructuredArchive:
         }
         return {
             **fields, "archive_preview": True,
-            "fields": {name: _describe(value) for name, value in result.items()},
+            "fields": {name: _describe(value) for name, value in list(result.items())[:40]},
+            "field_count": len(result),
             "recall_hint": f"Full retrieved payload stored as {key}; use research_result.",
         }
 
@@ -85,7 +122,10 @@ class StructuredArchive:
         record = self.records.get(str(result.get("archive_id") or ""))
         if record is None:
             return result
-        return dict(record["result"])
+        full = dict(record["result"])
+        if result.get("resumed"):
+            full["resumed"] = True
+        return full
 
     def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -126,6 +166,9 @@ class StructuredArchive:
         except (KeyError, IndexError, ValueError):
             return {"ok": False, "error": "path not found"}
         response = {"ok": True, "kind": "research_result", "result_id": key, "path": path}
+        query = str(arguments.get("query") or "").strip()
+        if query:
+            return {**response, **_find(value, path, query, offset, min(requested, 20))}
         if isinstance(value, str):
             limit = requested if "limit" in arguments else 8000
             page = value[offset:offset + limit]
