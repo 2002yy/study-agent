@@ -203,6 +203,19 @@ def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
         title = str(result.get("title") or "").strip()
         method = str(result.get("method") or result.get("status") or "web_read")
         return url, title, _clean(content), method
+    if name == "research_visual_note":
+        times = ", ".join(
+            str(frame.get("requested_seconds")) + "s"
+            for frame in result.get("frames") or [] if isinstance(frame, dict)
+        )
+        body = (
+            "【模型对真实采样画面的观察，不是视频原话，也不是独立核验】\n"
+            f"请求时间点（近似）：{times}\n"
+            f"观察：{result.get('content') or ''}\n"
+            f"不确定性：{result.get('uncertainty') or ''}\n"
+            "离散采样不能证明未显示的操作、连续运动或精确时间。"
+        )
+        return str(result.get("url") or ""), "视频采样画面的模型观察", body, "visual_observation"
     if name.startswith("github_"):
         payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         url = str(
@@ -247,7 +260,7 @@ def assemble_answer_evidence(
             continue
         digest = _digest(text)
         result = call.get("result") or {}
-        read_id = str(result.get("read_id") or result.get("archive_id") or "")
+        read_id = str(result.get("read_id") or result.get("archive_id") or result.get("observation_id") or "")
         source: dict[str, Any] = {
             "url": url,
             "title": (title or url)[:300],
