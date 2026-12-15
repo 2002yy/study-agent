@@ -925,7 +925,6 @@ class PersistentWebToolAgent(WebToolAgent):
                 and research_intent
                 and not explicit_deep
                 and not known_source
-                and not _requires_planned_tools(user_input)
                 and self.research_service is not None
             ):
                 deep = False
@@ -1299,7 +1298,10 @@ class PersistentWebToolAgent(WebToolAgent):
             ):
                 calls = self.run_loop(
                     messages,
-                    tools=[*WEB_TOOLS, _RESEARCH_RECALL_TOOL, _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL],
+                    tools=[
+                        *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
+                        _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL,
+                    ],
                     execute_tool=gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
