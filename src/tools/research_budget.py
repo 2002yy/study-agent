@@ -54,31 +54,31 @@ def autonomous_budget(deep: bool) -> AutonomousBudget:
 
     prefix = "WEB_AUTONOMOUS_DEEP" if deep else "WEB_AUTONOMOUS"
     max_model_calls = _env_int(
-        f"{prefix}_MAX_MODEL_CALLS", 30 if deep else 12, minimum=1, maximum=60
+        f"{prefix}_MAX_MODEL_CALLS", 96 if deep else 48, minimum=1, maximum=160
     )
     return AutonomousBudget(
         max_rounds=_env_int(
             f"{prefix}_MAX_ROUNDS",
             max_model_calls,
             minimum=1,
-            maximum=60,
+            maximum=160,
         ),
         max_searches=_env_int(
-            f"{prefix}_MAX_SEARCHES", 30 if deep else 12, minimum=1, maximum=60
+            f"{prefix}_MAX_SEARCHES", 96 if deep else 48, minimum=1, maximum=192
         ),
         max_reads=_env_int(
-            f"{prefix}_MAX_READS", 60 if deep else 20, minimum=1, maximum=80
+            f"{prefix}_MAX_READS", 192 if deep else 96, minimum=1, maximum=320
         ),
         max_model_calls=max_model_calls,
         max_tool_calls=_env_int(
-            f"{prefix}_MAX_TOOL_CALLS", 120 if deep else 40, minimum=1, maximum=200
+            f"{prefix}_MAX_TOOL_CALLS", 320 if deep else 160, minimum=1, maximum=512
         ),
         max_seconds=float(
             _env_int(
                 f"{prefix}_MAX_SECONDS",
-                1800 if deep else 300,
+                3600 if deep else 1200,
                 minimum=30,
-                maximum=3600,
+                maximum=7200,
             )
         ),
     )
