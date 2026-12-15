@@ -9,6 +9,7 @@ model calls and publication.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import time
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from src.env_config import research_turn_model_call_ceiling
 from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
@@ -56,13 +58,16 @@ def autonomous_budget(deep: bool) -> AutonomousBudget:
     max_model_calls = _env_int(
         f"{prefix}_MAX_MODEL_CALLS", 96 if deep else 48, minimum=1, maximum=160
     )
+    # Keep calls available for answer generation under an explicit small
+    # turn-wide ceiling. The spend ledger is unchanged.
+    max_model_calls = min(max_model_calls, research_turn_model_call_ceiling() - 4)
     return AutonomousBudget(
-        max_rounds=_env_int(
+        max_rounds=min(max_model_calls, _env_int(
             f"{prefix}_MAX_ROUNDS",
             max_model_calls,
             minimum=1,
             maximum=160,
-        ),
+        )),
         max_searches=_env_int(
             f"{prefix}_MAX_SEARCHES", 96 if deep else 48, minimum=1, maximum=192
         ),
@@ -817,3 +822,51 @@ class AutonomousToolBudget:
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than
 #: the retrieval loop and never counts against `max_seconds`.
 ANSWER_GENERATION_RESERVE_SECONDS = 180.0
+
+
+def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[str, str, str]]:
+    """Effective attempted routes and outcomes, not raw tool-call counts.
+
+    Failed but genuinely different attempts count as progress in investigation.
+    Duplicate/refused work does not; a changed outcome on a retried route does.
+    Local recall may advance the investigation after context compression.
+    """
+    signatures: set[tuple[str, str, str]] = set()
+    for row in calls:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "")
+        arguments = row.get("arguments")
+        result = row.get("result")
+        if not isinstance(arguments, dict) or not isinstance(result, dict):
+            continue
+        if not (name in {"web_search", "web_read", "research_recall"} or name.startswith("github_")):
+            continue
+        if result.get("status") in {"duplicate", "budget_exhausted"}:
+            continue
+        if name == "web_read" and result.get("cached"):
+            continue
+        if name == "web_search":
+            route = AutonomousToolBudget._query_key(arguments)
+            outcome: Any = sorted({
+                str(item.get("url") or item.get("link") or "")
+                for item in result.get("results") or []
+                if isinstance(item, dict)
+            })
+        elif name == "web_read":
+            try:
+                chars = int(arguments.get("max_chars") or 8000)
+            except (TypeError, ValueError):
+                chars = 8000
+            route = json.dumps((AutonomousToolBudget._read_identity(arguments), chars), default=str)
+            outcome = str(result.get("content") or result.get("readme") or "")
+        else:
+            route = json.dumps(arguments, sort_keys=True, default=str)
+            outcome = result.get("content") or result.get("readme") or result.get("read_id") or ""
+        summary = (
+            result.get("status"), result.get("ok"), result.get("reason"),
+            result.get("error_code"), result.get("error"), outcome,
+        )
+        digest = hashlib.sha256(json.dumps(summary, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        signatures.add((name, route, digest))
+    return frozenset(signatures)
