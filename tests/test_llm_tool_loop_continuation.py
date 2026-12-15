@@ -468,3 +468,123 @@ def test_long_research_state_retains_latest_read_and_next_action():
     assert "S99 R99" in state
     assert "48 searches" in state
     assert "next:" in state
+
+
+def _coverage_call(*items):
+    import json
+
+    return _tool_call("research_coverage", json.dumps({"items": list(items)}))
+
+
+def _claim(key, status, refs=(), next_route=""):
+    return {
+        "id": key,
+        "question": f"Check {key}",
+        "status": status,
+        "assessment": f"Assessment for {key}",
+        "evidence_refs": list(refs),
+        "next_route": next_route,
+    }
+
+
+def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    docs = "https://example.org/docs"
+    report = "https://example.org/benchmark"
+    client = _Client([
+        _coverage_call(_claim("api", "open", next_route="read docs")),
+        _tool_call("web_read", f'{{"url":"{docs}"}}'),
+        _coverage_call(_claim("api", "supported", ["R01"])),
+        _text_only("RESEARCH_COMPLETE: documented API is understood"),
+        _coverage_call(_claim("performance", "open", next_route="find measured report")),
+        _tool_call("web_read", f'{{"url":"{report}"}}'),
+        _coverage_call(_claim("performance", "supported", ["R02"])),
+        _text_only("RESEARCH_READY: API is documented; measured report says 20 ms."),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {
+                "ok": True, "url": url, "title": "Original source",
+                "content": "Measured latency is 20 ms." if url == report else "The API supports the documented operation.",
+            }
+
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research the API and benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason == "completed"
+    assert client.calls == 8
+    assert len(service.created) == 1
+    assert len(service.begun) == 1
+    assert trace.synthesis_review["started"] and trace.synthesis_review["ready"]
+    assert "20 ms" in trace.synthesis_review["outline"]
+    assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}
+    assert report in trace.context_block()
+    assert docs in trace.context_block()
+    assert any(
+        "Before publication, act as the answer writer" in message.get("content", "")
+        for message in client.requests[-1]["messages"]
+        if message["role"] == "user"
+    )
+    final = service.traces[-1][1]["continuity"]
+    assert final["research_stop"]["synthesis_ready"]
+    assert len(final["coverage"]) == 2
+
+
+def test_unresolved_coverage_is_not_hidden_by_a_completion_marker(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    source = "https://example.org/docs"
+    client = _Client([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _coverage_call(_claim("benchmark", "supported", ["R99"])),
+        _text_only("RESEARCH_COMPLETE: supposedly done"),
+        _text_only("RESEARCH_BLOCKED: routes_exhausted benchmark source unavailable"),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Documentation describes the API."}
+
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    trace = agent.resolve("Research benchmark latency", research_intent=True)
+
+    assert not client.responses and not trace.error
+    assert trace.stop_reason == "routes_exhausted"
+    assert not trace.synthesis_review["ready"]
+    assert any(
+        "invalid evidence references" in message.get("content", "")
+        for message in client.requests[-1]["messages"] if message["role"] == "user"
+    )
+
+
+def test_draft_review_shares_existing_call_ceiling(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "2")
+    source = "https://example.org/docs"
+    client = _Client([
+        _tool_call("web_read", f'{{"url":"{source}"}}'),
+        _text_only("RESEARCH_COMPLETE: preliminary answer"),
+    ])
+    _install(monkeypatch, client)
+
+    class Gateway:
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": "Read-backed material."}
+
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    trace = agent.resolve("Research API details", research_intent=True)
+
+    assert trace.stop_reason == "model_call_budget"
+    assert trace.synthesis_review["started"] and not trace.synthesis_review["ready"]
+    assert trace.model_calls == client.calls == 2
+    assert source in trace.context_block()
