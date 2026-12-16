@@ -1363,6 +1363,35 @@ class GeneralWebGateway:
         error = get_last_searxng_error() if not rows else ""
         return results, f"searxng:{error}" if error else ""
 
+    def autonomous_read_resource(
+        self, mode: str = "auto", url: str = "", *,
+        include_discussion: bool = False,
+    ) -> str:
+        """Classify independent research reads without changing their reader.
+
+        HTTP-first auto reads may upgrade through the existing process-wide
+        browser slot. Browser-first reads and media take separate outer lanes;
+        no lane bypasses the underlying transport or media admission.
+        """
+        normalized = str(mode or "auto").strip().lower()
+        if normalized not in {"auto", "http", "browse", "video", "comments", "audio"}:
+            return ""
+        if normalized in {"video", "audio"}:
+            return "media"
+        if normalized == "comments":
+            return "comments"
+        if normalized == "browse":
+            return "browser"
+        from src.web.audio_read import looks_like_audio_url
+
+        if looks_like_audio_url(url):
+            return "media"
+        if normalized == "auto" and (
+            include_discussion or self.search_strategy == "browser_first"
+        ):
+            return "browser"
+        return "http"
+
     def can_read_in_parallel(
         self, mode: str = "auto", url: str = "", *,
         include_discussion: bool = False,
