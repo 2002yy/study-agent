@@ -6,7 +6,7 @@ from threading import Event
 import time
 
 from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget
-from src.tools.research_deferred_media import DeferredMedia, deferred_tools
+from src.tools.research_deferred_reads import DeferredReads, deferred_tools
 from src.tools.web_agent import WEB_TOOLS
 from src.web.tool_evidence import admit_tool_evidence
 
@@ -22,7 +22,7 @@ def _gate(execute, *, reads=4, tools=20):
 
 
 def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False):
-    return DeferredMedia(
+    return DeferredReads(
         gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60, max_pending=max_pending,
         allow_pages=allow_pages,
     )
@@ -46,7 +46,7 @@ def test_ticket_allows_other_work_and_collects_original_read_only_once():
     manager = _manager(gate)
     token = scope.set("research-scope")
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert pending["status"] == "pending" and pending["ok"] is False
         assert started.wait(5)
         ticket = pending["async_ticket"]
@@ -55,7 +55,7 @@ def test_ticket_allows_other_work_and_collects_original_read_only_once():
             require_discovery=False,
         )[0]
         assert manager("web_search", {"query": "independent"})["status"] == "ok"
-        assert manager("research_media_submit", ARGS)["async_ticket"] == ticket
+        assert manager("research_read_submit", ARGS)["async_ticket"] == ticket
         assert manager("video_frames", {})["status"] == "pending"
         assert manager("web_read", {**ARGS, "async_ticket": ticket, "start_seconds": 1})["ok"] is False
         release.set()
@@ -80,7 +80,7 @@ def test_close_drains_uncollected_read_and_preserves_its_arguments():
         "ok": True, "url": args["url"], "content": "Actual source body. " * 80,
     })
     manager = _manager(gate)
-    assert manager("research_media_submit", ARGS)["status"] == "pending"
+    assert manager("research_read_submit", ARGS)["status"] == "pending"
     # Await the fixture future so cancellation of a not-yet-started job
     # is not a race with this test's intended completed-result case.
     assert next(iter(manager._jobs.values())).future is not None
@@ -96,7 +96,7 @@ def test_control_calls_and_worker_read_share_existing_quota():
     gate = _gate(lambda name, args: executed.append(name) or {"ok": True}, tools=1)
     manager = _manager(gate)
     try:
-        assert manager("research_media_submit", ARGS)["status"] == "pending"
+        assert manager("research_read_submit", ARGS)["status"] == "pending"
         assert next(iter(manager._jobs.values())).future is not None
         result = next(iter(manager._jobs.values())).future.result(timeout=5)
         assert result["reason"] == "tool_quota"
@@ -111,7 +111,7 @@ def test_schema_is_opt_in_and_does_not_mutate_default_tools():
     tools = deferred_tools(WEB_TOOLS)
     default_read = next(t["function"] for t in WEB_TOOLS if t["function"]["name"] == "web_read")
     read = next(t["function"] for t in tools if t["function"]["name"] == "web_read")
-    submit = next(t["function"] for t in tools if t["function"]["name"] == "research_media_submit")
+    submit = next(t["function"] for t in tools if t["function"]["name"] == "research_read_submit")
     assert "async_ticket" not in default_read["parameters"]["properties"]
     assert "async_ticket" in read["parameters"]["properties"]
     assert submit["parameters"]["properties"]["mode"]["enum"] == ["video", "audio"]
@@ -121,8 +121,8 @@ def test_ticket_cannot_cross_runs_and_closed_manager_cannot_reopen():
     first = _manager(_gate(lambda name, args: {"ok": True}))
     second = _manager(_gate(lambda name, args: {"ok": True}))
     try:
-        old = first("research_media_submit", ARGS)
-        new = second("research_media_submit", ARGS)
+        old = first("research_read_submit", ARGS)
+        new = second("research_read_submit", ARGS)
         assert old["async_ticket"] != new["async_ticket"]
         assert second("web_read", old["collect_arguments"])["ok"] is False
         assert new["async_ticket"] in second.state_line()
@@ -131,7 +131,7 @@ def test_ticket_cannot_cross_runs_and_closed_manager_cannot_reopen():
         first.close()
         second.close()
     assert first.close() == []
-    assert first("research_media_submit", ARGS)["error"] == "deferred media run is closed"
+    assert first("research_read_submit", ARGS)["error"] == "deferred read run is closed"
 
 
 def test_cancellation_refuses_collection_but_drains_started_actual_read():
@@ -145,7 +145,7 @@ def test_cancellation_refuses_collection_but_drains_started_actual_read():
     gate = _gate(execute)
     manager = _manager(gate, cancelled.is_set)
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert started.wait(5)
         cancelled.set()
         assert manager("web_read", pending["collect_arguments"])["status"] == "cancelled"
@@ -165,7 +165,7 @@ def test_exhausted_control_quota_does_not_discard_completed_read():
     }, tools=2)
     manager = _manager(gate)
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert next(iter(manager._jobs.values())).future is not None
         assert next(iter(manager._jobs.values())).future.result(timeout=5)["ok"]
         assert manager("web_read", pending["collect_arguments"])["reason"] == "tool_quota"
@@ -180,7 +180,7 @@ def test_collect_waits_internally_instead_of_consuming_another_control_round(mon
     gate = _gate(lambda name, args: {"ok": True, "url": args["url"], "content": "Body"})
     manager = _manager(gate)
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert next(iter(manager._jobs.values())).future is not None
         future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
@@ -206,7 +206,7 @@ def test_collect_observes_cancel_during_wait_and_preserves_owned_result(monkeypa
     cancelled = Event()
     manager = _manager(_gate(lambda name, args: {"ok": True}), cancelled.is_set)
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert next(iter(manager._jobs.values())).future is not None
         future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
@@ -231,14 +231,14 @@ def test_collect_observes_cancel_during_wait_and_preserves_owned_result(monkeypa
 def test_collect_respects_remaining_deadline_without_losing_ticket(monkeypatch):
     manager = _manager(_gate(lambda name, args: {"ok": True}))
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert next(iter(manager._jobs.values())).future is not None
         future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
         clock = [100.0]
         manager.deadline = 100.125
         monkeypatch.setattr(
-            "src.tools.research_deferred_media.time",
+            "src.tools.research_deferred_reads.time",
             SimpleNamespace(monotonic=lambda: clock[0]),
         )
         waits = []
@@ -275,7 +275,7 @@ def test_worker_propagates_media_cancel_scope_to_actual_read():
     gate = _gate(execute)
     manager = _manager(gate, cancelled.is_set)
     try:
-        pending = manager("research_media_submit", ARGS)
+        pending = manager("research_read_submit", ARGS)
         assert pending["status"] == "pending"
         assert entered.wait(5)
         cancelled.set()
@@ -311,15 +311,15 @@ def test_multiple_tickets_share_one_worker_and_capacity():
     gate = _gate(execute)
     manager = _manager(gate, max_pending=2)
     try:
-        first = manager("research_media_submit", ARGS)
+        first = manager("research_read_submit", ARGS)
         assert started.wait(5)
-        second = manager("research_media_submit", ARGS_B)
+        second = manager("research_read_submit", ARGS_B)
         assert second["phase"] == "queued"
         assert not second_started.is_set()
         assert first["async_ticket"] != second["async_ticket"]
-        assert manager("research_media_submit", ARGS_B)["async_ticket"] == second["async_ticket"]
-        full = manager("research_media_submit", ARGS_C)
-        assert full["reason"] == "media_tickets_full" and len(full["pending_tickets"]) == 2
+        assert manager("research_read_submit", ARGS_B)["async_ticket"] == second["async_ticket"]
+        full = manager("research_read_submit", ARGS_C)
+        assert full["reason"] == "read_tickets_full" and len(full["pending_tickets"]) == 2
         assert all(ticket["async_ticket"] in manager.state_line() for ticket in (first, second))
         assert not manager("web_read", {**ARGS, "async_ticket": second["async_ticket"]})["ok"]
         release.set()
@@ -348,12 +348,12 @@ def test_cancel_queued_ticket_without_running_or_cancelling_peer():
     gate = _gate(execute)
     manager = _manager(gate, max_pending=2)
     try:
-        first = manager("research_media_submit", ARGS)
+        first = manager("research_read_submit", ARGS)
         assert started.wait(5)
-        second = manager("research_media_submit", ARGS_B)
-        assert manager("research_media_cancel", {"async_ticket": second["async_ticket"]})["status"] == "pending"
+        second = manager("research_read_submit", ARGS_B)
+        assert manager("research_read_cancel", {"async_ticket": second["async_ticket"]})["status"] == "pending"
         assert manager("web_read", second["collect_arguments"]) == {
-            "ok": False, "status": "cancelled", "reason": "media_ticket_cancelled",
+            "ok": False, "status": "cancelled", "reason": "read_ticket_cancelled",
         }
         assert manager.pending()
         release.set()
@@ -381,14 +381,14 @@ def test_cancel_running_ticket_preserves_other_ticket_and_completed_result():
     gate = _gate(execute)
     manager = _manager(gate, max_pending=2)
     try:
-        first = manager("research_media_submit", ARGS)
+        first = manager("research_read_submit", ARGS)
         assert started.wait(5)
-        second = manager("research_media_submit", ARGS_B)
-        manager("research_media_cancel", {"async_ticket": first["async_ticket"]})
+        second = manager("research_read_submit", ARGS_B)
+        manager("research_read_cancel", {"async_ticket": first["async_ticket"]})
         check.set()
-        assert manager("web_read", first["collect_arguments"])["reason"] == "media_ticket_cancelled"
+        assert manager("web_read", first["collect_arguments"])["reason"] == "read_ticket_cancelled"
         manager._jobs[second["async_ticket"]].future.result(timeout=5)
-        manager("research_media_cancel", {"async_ticket": second["async_ticket"]})
+        manager("research_read_cancel", {"async_ticket": second["async_ticket"]})
         assert manager("web_read", second["collect_arguments"])["url"] == ARGS_B["url"]
         assert gate.snapshot()["reads"] == 2
     finally:
@@ -409,10 +409,10 @@ def test_close_cancels_all_queued_before_draining_started_work():
     gate = _gate(execute)
     manager = _manager(gate, max_pending=3)
     try:
-        manager("research_media_submit", ARGS)
+        manager("research_read_submit", ARGS)
         assert started.wait(5)
-        manager("research_media_submit", ARGS_B)
-        third = manager("research_media_submit", ARGS_C)
+        manager("research_read_submit", ARGS_B)
+        third = manager("research_read_submit", ARGS_C)
         manager._jobs[third["async_ticket"]].future.add_done_callback(lambda _: release.set())
         rows = manager.close()
         assert len(rows) == 1 and rows[0]["arguments"] == ARGS and rows[0]["result"]["ok"]
@@ -430,14 +430,16 @@ BROWSE = {"url": "https://example.net/discussion", "mode": "browse"}
 def test_page_schema_and_submit_are_separately_opt_in():
     default = deferred_tools(WEB_TOOLS)
     enabled = deferred_tools(WEB_TOOLS, allow_pages=True)
-    assert not any(tool["function"]["name"] == "research_page_submit" for tool in default)
-    schema = next(tool["function"] for tool in enabled if tool["function"]["name"] == "research_page_submit")
-    assert schema["parameters"]["properties"]["mode"]["enum"] == ["http", "browse"]
+    default_submit = next(tool["function"] for tool in default if tool["function"]["name"] == "research_read_submit")
+    assert default_submit["parameters"]["properties"]["mode"]["enum"] == ["video", "audio"]
+    schema = next(tool["function"] for tool in enabled if tool["function"]["name"] == "research_read_submit")
+    assert schema["parameters"]["properties"]["mode"]["enum"] == ["video", "audio", "http", "browse"]
+    assert len([tool for tool in enabled if tool["function"]["name"].endswith("_submit")]) == 1
     assert "browser_view" not in schema["parameters"]["properties"]
     gate = _gate(lambda name, args: {"ok": True})
     manager = _manager(gate)
     try:
-        assert not manager("research_page_submit", PAGE)["ok"]
+        assert not manager("research_read_submit", PAGE)["ok"]
         assert not manager.pending()
         assert gate.snapshot()["reads"] == 0
     finally:
@@ -453,11 +455,12 @@ def test_page_submit_rejects_ambiguous_and_stateful_modes():
             {**PAGE, "mode": "auto"},
             {**PAGE, "mode": "comments"},
             {**BROWSE, "browser_view": {}},
+            {**ARGS, "browser_view": {}},
             {"url": ARGS["url"], "mode": "http"},
             {**PAGE, "async_ticket": "forged"},
             {"url": "http://127.0.0.1/private", "mode": "http"},
         ):
-            assert not manager("research_page_submit", args)["ok"]
+            assert not manager("research_read_submit", args)["ok"]
             assert not manager.pending()
         assert not executed
     finally:
@@ -478,7 +481,7 @@ def test_deferred_http_blocks_same_host_but_overlaps_other_hosts():
     gate = _gate(execute)
     manager = _manager(gate, allow_pages=True)
     try:
-        ticket = manager("research_page_submit", PAGE)
+        ticket = manager("research_read_submit", PAGE)
         assert ticket["status"] == "pending"
         assert started.wait(5)
         same_host = {"url": "https://example.org/second-article", "mode": "http"}
@@ -521,14 +524,14 @@ def test_deferred_browse_preserves_browser_lane_and_shares_media_queue():
     gate = _gate(execute)
     manager = _manager(gate, max_pending=2, allow_pages=True)
     try:
-        page = manager("research_page_submit", BROWSE)
+        page = manager("research_read_submit", BROWSE)
         assert started.wait(5)
-        media = manager("research_media_submit", ARGS)
+        media = manager("research_read_submit", ARGS)
         assert media["phase"] == "queued"
         assert manager("web_read", {**PAGE, "mode": "browse"})["reason"] == "deferred_resource_busy"
         assert manager("web_read", {**PAGE, "mode": "auto"})["reason"] == "deferred_resource_busy"
         assert manager("web_read", PAGE)["ok"]
-        assert manager("research_page_submit", PAGE)["reason"] == "media_tickets_full"
+        assert manager("research_read_submit", PAGE)["reason"] == "read_tickets_full"
         release.set()
         assert manager("web_read", page["collect_arguments"])["url"] == BROWSE["url"]
         assert manager("web_read", media["collect_arguments"])["url"] == ARGS["url"]
@@ -549,9 +552,9 @@ def test_running_page_cancel_preserves_actual_completed_result():
     gate = _gate(execute)
     manager = _manager(gate, allow_pages=True)
     try:
-        ticket = manager("research_page_submit", PAGE)
+        ticket = manager("research_read_submit", PAGE)
         assert started.wait(5)
-        manager("research_media_cancel", {"async_ticket": ticket["async_ticket"]})
+        manager("research_read_cancel", {"async_ticket": ticket["async_ticket"]})
         release.set()
         result = manager("web_read", ticket["collect_arguments"])
         assert result["ok"] and result["url"] == PAGE["url"]
