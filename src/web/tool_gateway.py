@@ -46,6 +46,12 @@ _SEARCH_ADMISSION = build_search_admission()
 _SEARCH_ADMISSION_WAIT_SECONDS = 0.25
 # Optional browser enrichment must not grow an unbounded backlog of lane threads.
 _BROWSER_LANE_SLOT = Lock()
+# Transient provider contention is recoverable; it is not an empty search.
+_SEARCH_BUSY_HINT = (
+    "Search providers were temporarily busy (resource contention, not empty "
+    "results). Choose whether to retry later, use another provider/site_key, "
+    "or try a different query or research route."
+)
 
 
 def _env_float(
@@ -664,6 +670,10 @@ class GeneralWebGateway:
                 if f"browse:{code}" in provider_errors:
                     reason = code
                     break
+        busy_observed = any(
+            "provider_busy" in error for error in provider_errors
+        ) or any(row.get("reason") == "provider_busy" for row in outcomes)
+        recoverable = not results and busy_observed
         trace = merge_trace(outcome)
         if trace:
             # The delivered order, after the local domain constraint. Reporting
@@ -686,6 +696,10 @@ class GeneralWebGateway:
                 for key in ("site_outcomes", "site_route", "dual_channel")
                 if key in outcome
             },
+            **(
+                {"recoverable": True, "recovery_hint": _SEARCH_BUSY_HINT}
+                if recoverable else {}
+            ),
             **trace,
             "searched_at": current.isoformat(),
         }
@@ -948,6 +962,7 @@ class GeneralWebGateway:
         results: list[dict[str, str]] = []
         saw_available_provider = False
         unavailable_reason = ""
+        unavailable_recoverable = False
         variant_traces: list[dict[str, Any]] = []
         dual_channel_traces: list[dict[str, Any]] = []
         adopted_query: str | None = None
@@ -976,6 +991,7 @@ class GeneralWebGateway:
                 saw_available_provider = True
             else:
                 unavailable_reason = str(exact.get("reason") or "")
+                unavailable_recoverable = bool(exact.get("recoverable"))
             for error in exact.get("provider_errors", []):
                 if error and error not in provider_errors:
                     provider_errors.append(str(error))
@@ -1014,6 +1030,12 @@ class GeneralWebGateway:
             "results": results,
             "provider_errors": provider_errors,
             "provider_outcomes": provider_outcomes,
+            **(
+                {"recoverable": True, "recovery_hint": _SEARCH_BUSY_HINT}
+                if status == "unavailable"
+                and (unavailable_recoverable or reason == "providers_busy")
+                else {}
+            ),
             "searched_at": current.isoformat(),
         }
         if dual_channel_traces:

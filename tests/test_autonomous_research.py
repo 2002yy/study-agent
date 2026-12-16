@@ -132,6 +132,9 @@ def test_ordinary_research_runs_autonomously_when_the_loop_is_wired(monkeypatch)
 
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
     assert service.created[0][1]["research_mode"] == "standard"
+    prompt = loop.messages[0][0]["content"]
+    assert "providers_busy" in prompt
+    assert "This is not an empty" in prompt
 
 
 def test_no_wired_loop_uses_shared_web_tool_path(monkeypatch):

@@ -6,6 +6,11 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-17 基础设施收口：#876 已合并，#880 最终集成
+
+- #876 已合并 `8f1001a0`，精确 Head `65da9f92` 的 CI `49832651530` 成功。#880 原 Head `5934ffcb` 的 CI `49833959702` 成功；与 #876 合并后仅本交接文档冲突，业务文件无重叠。保留双方历史记录，重新执行集成 CI 后再合并 #880。
+- #880 同步 #879 后的本地交互回归 153 passed；#876 同步 #879 后影响集 129 passed（据本地交接报告）。#881 已合并 `1e4c3f8a`；#846、#877、#878 已关闭归档。未进行付费调用。下一阶段以真实体验和研究质量为主，暂停扩大基础设施改造。
+
 ### 2026-12-16 续四：三 PR 收口与最新 main 集成（P0/P1/P2）
 
 - **远程合并**：#881 已合并 `1e4c3f8a`（离线 benchmark 资产），历史 PR #846 已关闭；#879 已合并 `c453df0c`（资源感知延迟调度、完成日志与恢复），取代 #877/#878（随后关闭并归档）。#876、#880 精确提交 CI 均已通过，现各自合并最新 `origin/main`（含 #879）后重新做影响集验证。
@@ -23,6 +28,15 @@
 - **验证**：`test_test_isolation` + `test_deepseek_web_tools` **24 passed**；隔离/网络/网关/浏览器/HTTP/读取器/studyctl/spend/API 影响集（22 文件）**319 passed**；`test_original_reading` + `test_python_isolation` **13 passed, 6 skipped**；改动文件 Ruff 与 `git diff --check` 通过；改动文件 focused mypy 无新增错误。全量 mypy 本地因 main 既有 Windows-only `media_interrupt.py`（`SIGKILL`/`killpg`）报 2 项平台差异，非本批文件。无 L3、无付费调用。
 - **#862 审查**：当前 main 已包含 `b7caf359` 的浏览器独立候选保留逻辑（fast 优先、满额时保留最多约 1/3 独立浏览器候选，仅显式双通道路径）及回归 `test_full_fast_channel_preserves_distinct_browser_candidate`；#862 其余提供方准入/诊断与已合入 #861 重复且分支冲突，不建议整体合并。本批未改 #862。
 - **未做/下一片**：`provider_busy` 目前仍是单次调用内短暂等待后跳过并返回 `providers_busy` 诊断，模型尚无“稍后重试/换提供方/换检索方式”的显式临时资源信号，留待搜索调度后续切片；P1 异步读取集成 #875 已合并 `fada6935`，待关闭重复历史 PR #871–874；#846 的 benchmark 资产与无付费调度性能基线待后续。原有未跟踪文件保持未动。
+
+### 2026-12-16 临时资源竞争：provider_busy 可恢复状态（P1，已合并 main 重新验证）
+
+- 分支 `refactor/provider-busy-recoverable-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`（含 #875 异步读取集成）；提交 `9948fecb`；PR **#880**（`https://github.com/2002yy/study-agent/pull/880`），已并入最新 `origin/main`（含 #879），exact-head CI 以合并后提交为准。
+- `GeneralWebGateway.search_exact` / `search_detailed` 在无结果且观察到 `provider_busy` 时返回 `recoverable: true` 与 `recovery_hint`；不再把提供方暂时繁忙等同于普通空结果或永久失败。
+- 研究进度块把对应查询显示为 `-> busy` 并增加 `search_busy` 说明；`research_completion_gap` 使用可恢复资源竞争文案，明确可选稍后重试、换提供方/站点或换查询/路线；自主研究提示与 `web_search` 工具说明同步解释 `recoverable=true / providers_busy`。不加入固定次数自动重试；现有搜索配额与墙钟仍只作上界。
+- **验证**：定向搜索/状态/完成/自主提示测试 **66 passed**；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无真实外网请求。
+- **关联收口**：已合并的 #875（`fada6935`）取代异步读取历史 PR #871–874，已关闭这些重复历史 PR；#862 已由 #861/#863 取代并关闭。PR #876 的 16 项 DNS 相关失败已在分支补齐确定性 DNS mock（不放宽网络护栏）并清理环境凭据，exact-head CI 以 #876 为准。
+- **下一片**：已并入 #881 合并收口；随后进入研究质量与异步执行效率验收。
 
 ### 2026-12-16 历史资产收口：迁移 #846 离线 benchmark 资产（P2，已合并）
 
