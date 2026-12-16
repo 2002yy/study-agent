@@ -832,7 +832,7 @@ class GeneralWebGateway:
     ) -> dict[str, Any]:
         """Merge browser rows into one outcome, keeping provenance.
 
-        Fast rows keep priority; browser rows add new candidates only.
+        Fast rows keep priority; reserve a bounded share for independent browser candidates.
         Every row still needs an ordinary ``web_read`` to support an answer.
         """
 
@@ -863,8 +863,8 @@ class GeneralWebGateway:
         ]
         merged: list[dict[str, str]] = []
         seen_urls: set[str] = set()
-        # Fast rows keep their order and provenance; the browser only adds
-        # candidates the fast channel did not already return.
+        # Preserve each channel's order and provenance; only distinct URLs
+        # compete for the bounded candidate list.
         for item in [*list(outcome.get("results") or []), *clean]:
             url = str(item.get("url") or "")
             if not url or url in seen_urls:
@@ -1154,7 +1154,7 @@ class GeneralWebGateway:
                 attempted.append(name)
                 rows, error = fetch(query, limit, timeout)
             else:
-                provider_deadline = time.monotonic() + timeout
+                provider_deadline = min(deadline, time.monotonic() + timeout)
                 # A busy provider should not consume the whole fallback budget.
                 with _SEARCH_ADMISSION.acquire(
                     name, min(provider_deadline, time.monotonic() + 0.25)
