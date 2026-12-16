@@ -738,11 +738,13 @@ WEB_TOOLS = [
 
 def _parallel_read_limit(env_name: str) -> int:
     """Bound independent read concurrency; callers still enforce tool safety."""
+    if env_name == "WEB_AUTONOMOUS_MAX_PARALLEL_READS":
+        return _env_int(env_name, 16, minimum=1, maximum=32)
     return _env_int(env_name, 8, minimum=1, maximum=16)
 
 
 def _parallel_host_limit() -> int:
-    return _env_int("WEB_TOOL_MAX_PARALLEL_PER_HOST", 2, minimum=1, maximum=4)
+    return _env_int("WEB_TOOL_MAX_PARALLEL_PER_HOST", 4, minimum=1, maximum=8)
 
 
 def _parallel_resource_key(name: str, arguments: dict[str, Any]) -> str:
