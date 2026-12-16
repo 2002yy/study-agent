@@ -28,7 +28,6 @@ def merge_deferred_journal(
     trace = _dict(merged.get("tool_trace"))
     calls = trace.get("calls")
     stored = {_read_key(call) for call in calls} if isinstance(calls, list) else set()
-    stored.discard(None)
     completed = _dict(durable.get("deferred_read_completions"))
     requested = _dict(durable.get("deferred_read_requests"))
     dispositions = _dict(durable.get("deferred_read_dispositions"))
@@ -54,7 +53,6 @@ def recover_deferred_journal(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return separate unreconciled bodies and requests with no durable outcome."""
     seen = {_read_key(call) for call in prior_calls}
-    seen.discard(None)
     recovered: list[dict[str, Any]] = []
     completed = _dict(context.get("deferred_read_completions"))
     dispositions = _dict(context.get("deferred_read_dispositions"))
