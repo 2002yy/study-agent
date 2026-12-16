@@ -216,9 +216,9 @@ class DeferredReads:
                     return {"ok": False, "error": "deferred read mode not enabled"}
                 if mode == "http" and looks_like_media_url(str(arguments.get("url") or "")):
                     return {"ok": False, "error": "use explicit media mode for media URLs"}
-            for ticket, job in self._jobs.items():
-                if job.arguments == arguments:
-                    return self._pending_result(ticket)
+            for existing_ticket, existing_job in self._jobs.items():
+                if existing_job.arguments == arguments:
+                    return self._pending_result(existing_ticket)
             if len(self._jobs) >= self.max_pending:
                 return self._capacity_result()
             self.sequence += 1
@@ -235,22 +235,22 @@ class DeferredReads:
             refused = self._control()
             if refused is not None:
                 return refused
-            ticket = arguments.get("async_ticket")
-            job = self._jobs.get(ticket) if isinstance(ticket, str) else None
-            if job is None:
+            cancel_ticket = arguments.get("async_ticket")
+            cancel_job = self._jobs.get(cancel_ticket) if isinstance(cancel_ticket, str) else None
+            if cancel_job is None or not isinstance(cancel_ticket, str):
                 return {"ok": False, "error": "unknown read ticket"}
-            if not job.future.done():
-                job.cancel.set()
-                job.future.cancel()
-            return self._pending_result(ticket)
+            if not cancel_job.future.done():
+                cancel_job.cancel.set()
+                cancel_job.future.cancel()
+            return self._pending_result(cancel_ticket)
         if name == "web_read" and "async_ticket" in arguments:
             refused = self._control()
             if refused is not None:
                 return refused
             supplied = {key: value for key, value in arguments.items() if key != "async_ticket"}
-            ticket = arguments["async_ticket"]
-            job = self._jobs.get(ticket) if isinstance(ticket, str) else None
-            if job is None or supplied != job.arguments:
+            collect_ticket = arguments["async_ticket"]
+            collect_job = self._jobs.get(collect_ticket) if isinstance(collect_ticket, str) else None
+            if not isinstance(collect_ticket, str) or collect_job is None or supplied != collect_job.arguments:
                 return {"ok": False, "error": "unknown read ticket or changed read arguments"}
             # An explicit collect means the planner is ready to use the
             # result. Wait within the existing run deadline, not in repeated
@@ -262,14 +262,14 @@ class DeferredReads:
                 if remaining <= 0:
                     return {"ok": False, "status": "budget_exhausted", "reason": "wall_time"}
                 try:
-                    result = (self._cancelled_result() if job.future.cancelled() else
-                              job.future.result(timeout=min(0.25, remaining)))
+                    result = (self._cancelled_result() if collect_job.future.cancelled() else
+                              collect_job.future.result(timeout=min(0.25, remaining)))
                 except FutureTimeout:
                     continue
                 if self.cancelled():
                     return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
                 break
-            del self._jobs[ticket]
+            del self._jobs[collect_ticket]
             return result
         return self._foreground(name, arguments)
 
