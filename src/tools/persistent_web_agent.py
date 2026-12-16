@@ -1420,6 +1420,7 @@ class PersistentWebToolAgent(WebToolAgent):
         worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
         media = DeferredMedia(
             gate, gate.admit_deferred_control, execution.should_cancel, deadline,
+            max_pending=_env_int("WEB_AUTONOMOUS_DEFERRED_MEDIA_MAX_PENDING", 2, minimum=1, maximum=4),
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
@@ -1429,13 +1430,15 @@ class PersistentWebToolAgent(WebToolAgent):
             *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
         ]
         if media is not None:
-            research_tools = deferred_tools(research_tools)
+            research_tools = deferred_tools(research_tools, media.max_pending)
             messages[0]["content"] += (
                 "\nExperimental deferred media: submit a long video/audio read with "
                 "research_media_submit when you have independent investigation to do. "
                 "A pending ticket is not evidence. Continue other research, then call "
                 "web_read with the exact original arguments plus async_ticket. "
-                "Collect before finishing; do not submit a second media job while pending."
+                f"Up to {media.max_pending} tickets share one media worker. Collect ready tickets first. "
+                "Use research_media_cancel to cancel a single ticket, then collect it. "
+                "Collect all tickets before finishing."
             )
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
