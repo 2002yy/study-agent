@@ -162,18 +162,20 @@ class DeferredReads:
         """Only dispatched jobs own a worker and a resource lease."""
         try:
             result = job.context.run(self._run, deepcopy(job.arguments), job.cancel)
+        except Exception as exc:
+            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         except BaseException as exc:
             with self._lock:
                 lease.close()
                 self._running -= 1
                 job.future.set_exception(exc)
                 self._dispatch_locked()
-        else:
-            with self._lock:
-                lease.close()
-                self._running -= 1
-                job.future.set_result(result)
-                self._dispatch_locked()
+            return
+        with self._lock:
+            lease.close()
+            self._running -= 1
+            job.future.set_result(result)
+            self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:
         """Scan queued jobs in order, skipping saturated resource keys.
