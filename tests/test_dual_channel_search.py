@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import time
+from threading import Event, Lock
 from typing import Any
+
+import pytest
 
 from src.web import tool_gateway
 from src.web.search_router import DUAL, FAST, route_search
 from src.web.tool_gateway import GeneralWebGateway
+
+
+@pytest.fixture(autouse=True)
+def isolated_lane(monkeypatch):
+    # Future completion callbacks may run just after result() returns.
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", Lock())
 
 
 def _outcome(results: list[dict[str, str]]) -> dict[str, Any]:
@@ -134,8 +143,12 @@ def test_both_waits_share_one_deadline(monkeypatch) -> None:
     monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
     monkeypatch.setenv("WEB_DUAL_CHANNEL_TOTAL_SECONDS", "1.0")
 
+    release = Event()
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+
     def slow(query: str, limit: int, timeout: float, engine: str):
-        time.sleep(1.6)
+        release.wait(5)
         return [_row("慢结果", "https://example.com/slow")], ""
 
     monkeypatch.setattr(tool_gateway, "_browser_search", slow)
@@ -149,6 +162,14 @@ def test_both_waits_share_one_deadline(monkeypatch) -> None:
     started = time.monotonic()
     outcome = gateway.search_exact("劳动合同 试用期 最长 规定", max_results=5)
     elapsed = time.monotonic() - started
+    try:
+        assert slot.locked()
+        # A second optional lane must not start while the timed-out one runs.
+        assert gateway._start_browser_lane("劳动合同 试用期 最长 规定", 5) is None
+    finally:
+        release.set()
+    assert slot.acquire(timeout=5)
+    slot.release()
 
     assert elapsed < 1.5
     assert [row["url"] for row in outcome["results"]] == ["https://example.com/fast"]
@@ -182,6 +203,8 @@ def test_source_label_follows_the_configured_engine(monkeypatch) -> None:
     assert seen == ["brave"]
     assert outcome["results"][0]["source"] == "browser_brave"
     assert outcome["dual_channel"]["engine"] == "brave"
+    assert "browser_brave" in outcome["providers_attempted"]
+    assert any(row["provider"] == "browser_brave" for row in outcome["provider_outcomes"])
 
 
 def test_the_lane_does_not_start_when_disabled_or_irrelevant(monkeypatch) -> None:
@@ -206,3 +229,57 @@ def test_the_lane_does_not_start_when_disabled_or_irrelevant(monkeypatch) -> Non
     gateway.search_exact("site:sqlite.org Sqlite WAL", max_results=5)
 
     assert calls == []
+
+
+def test_full_fast_results_keep_independent_browser_candidates(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+    started, release = Event(), Event()
+
+    def browser(*args):
+        started.set()
+        assert release.wait(5)
+        return [_row("browser", "https://example.org/browser")], ""
+
+    monkeypatch.setattr(tool_gateway, "_browser_search", browser)
+    gateway = GeneralWebGateway(search_strategy="fallback")
+
+    def fast(self, query, limit):
+        assert started.wait(5)
+        release.set()
+        return _outcome([
+            _row("fast1", "https://example.org/fast1"),
+            _row("fast2", "https://example.org/fast2"),
+            _row("fast3", "https://example.org/fast3"),
+        ])
+
+    monkeypatch.setattr(GeneralWebGateway, "_search_single", fast)
+    try:
+        result = gateway.search_exact("劳动合同 试用期 最长 规定", max_results=3)
+        assert [row["url"] for row in result["results"]] == [
+            "https://example.org/fast1", "https://example.org/fast2",
+            "https://example.org/browser",
+        ]
+        assert result["dual_channel"]["browser_rows"] == 1
+    finally:
+        release.set()
+    assert slot.acquire(timeout=5)
+    slot.release()
+
+
+def test_busy_lane_is_visible_in_exact_and_detailed_search(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
+    slot = Lock()
+    monkeypatch.setattr(tool_gateway, "_BROWSER_LANE_SLOT", slot)
+    monkeypatch.setattr(GeneralWebGateway, "_search_single", lambda self, query, limit:
+                        _outcome([_row("fast", "https://example.org/fast")]))
+    gateway = GeneralWebGateway(search_strategy="fallback")
+    with slot:
+        result = gateway.search_exact("劳动合同 试用期 最长 规定")
+        assert result["dual_channel"]["reason"] == "browser_lane_busy"
+        assert result["providers_attempted"] == ["searxng"]
+        assert any(row["reason"] == "browser_lane_busy" for row in result["provider_outcomes"])
+        detailed = gateway.search_detailed("劳动合同 试用期 最长 规定")
+        assert detailed["dual_channel"]["reason"] == "browser_lane_busy"
+        assert detailed["dual_channel_traces"][0]["reason"] == "browser_lane_busy"
