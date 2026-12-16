@@ -15,6 +15,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from src.web.media_interrupt import run_media_process
+
 _DEFAULT_SCRIPT = (
     r"C:\Users\Zhang\.config\opencode\skills\z-video-study-webpage\scripts\video_study.py"
 )
@@ -79,7 +81,7 @@ def _probe_media_script(script: Path) -> dict[str, Any]:
             "error": f"{script.name} is not installed",
         }
     try:
-        done = subprocess.run(
+        done = run_media_process(
             [*_python(), str(script), "describe"],
             input="", capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=10.0, env=_env(),
@@ -193,7 +195,7 @@ def _run_cli(
         out_dir.mkdir(parents=True, exist_ok=True)
         command.extend(["--out-dir", str(out_dir)])
     try:
-        done = subprocess.run(
+        done = run_media_process(
             command, input=json.dumps(request, ensure_ascii=False),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=max(1.0, max(0.0, float(timeout)) + 5.0), env=_env(),
@@ -274,7 +276,7 @@ def asr_transcript(
     if not Path(asr_python).exists() or not Path(script).exists():
         return {"error_code": "video_asr_unavailable",
                 "error": "SenseVoice runtime is not installed"}
-    done = subprocess.run(
+    done = run_media_process(
         [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
          "--language", language],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
