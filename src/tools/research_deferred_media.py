@@ -23,13 +23,15 @@ def deferred_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "Start one bounded video/audio read without waiting. Returns a run-local ticket, "
         "not evidence. Continue independent searches or page reads. To collect, call "
         "web_read with the exact same arguments plus async_ticket. Only one outstanding "
-        "media ticket is permitted; collect it before requesting other media or finishing."
+        "media ticket is permitted. Do independent work first, then collect; collection "
+        "waits within the existing research deadline. Collect before requesting other media or finishing."
     )
     submit["parameters"]["properties"]["mode"]["enum"] = ["video", "audio"]
     submit["parameters"]["required"] = ["url", "mode"]
     read["parameters"]["properties"]["async_ticket"] = {
         "type": "string",
-        "description": "Collect a prior research_media_submit ticket; repeat its exact read arguments.",
+        "description": "Collect a prior research_media_submit ticket after independent work; "
+        "repeat its exact read arguments. Waits within the existing research deadline.",
     }
     result.append({"type": "function", "function": submit})
     return result
@@ -135,10 +137,22 @@ class DeferredMedia:
             supplied = {key: value for key, value in arguments.items() if key != "async_ticket"}
             if self.future is None or arguments["async_ticket"] != self.ticket or supplied != self.arguments:
                 return {"ok": False, "error": "unknown media ticket or changed read arguments"}
-            try:
-                result = self.future.result(timeout=max(0.0, min(3.0, self.deadline - time.monotonic())))
-            except FutureTimeout:
-                return self._pending_result()
+            # An explicit collect means the planner is ready to use the
+            # result. Wait within the existing run deadline, not in repeated
+            # model/tool rounds. Poll internally only to observe cancellation.
+            while True:
+                if self.cancelled():
+                    return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"ok": False, "status": "budget_exhausted", "reason": "wall_time"}
+                try:
+                    result = self.future.result(timeout=min(0.25, remaining))
+                except FutureTimeout:
+                    continue
+                if self.cancelled():
+                    return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
+                break
             self.future = None
             self.arguments = {}
             self.ticket = ""
