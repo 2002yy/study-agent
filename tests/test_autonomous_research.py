@@ -1042,3 +1042,70 @@ def test_browser_views_have_distinct_cached_read_identities():
     assert again["cached"] is True
     assert executed == [{"scroll_steps": 1}, {"scroll_steps": 2}]
     assert budget.snapshot()["reads"] == 2
+
+
+def test_stalled_retrieval_gets_strategy_review_and_new_route_resets(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    monkeypatch.setenv("WEB_AUTONOMOUS_DEFERRED_MEDIA", "0")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research a public topic", research_intent=True)
+    callbacks = loop.kwargs[0]
+    state = callbacks["state_provider"]
+    stop = callbacks["round_stop_check"]
+    calls = [{"name": "web_search", "arguments": {"query": "first route"},
+              "result": {"status": "empty", "results": []}}]
+    state(calls, 2)
+    duplicate = {"name": "web_search", "arguments": {"query": "first route"},
+                 "result": {"status": "duplicate", "reason": "duplicate_query"}}
+    for index in range(6):
+        calls.append(duplicate)
+        block = state(calls, index + 3)
+        assert stop() is None
+    assert "Strategy review:" in block
+    # A control-only turn must not consume the remaining stall allowance.
+    calls.append({"name": "research_tasks", "arguments": {}, "result": {"ok": True}})
+    assert "Strategy review:" in state(calls, 9)
+    assert stop() is None
+    calls.append({"name": "web_search", "arguments": {"query": "different language route"},
+                  "result": {"status": "empty", "results": []}})
+    assert "Strategy review:" not in state(calls, 10)
+    assert stop() is None
+    for index in range(9):
+        calls.append(duplicate)
+        state(calls, index + 11)
+        if index < 8:
+            assert stop() is None
+    assert stop() == "repeated_routes"
+
+
+def test_repeated_completion_advice_allows_one_strategy_review(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    monkeypatch.setenv("WEB_AUTONOMOUS_DEFERRED_MEDIA", "0")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research a public topic", research_intent=True)
+    check = loop.kwargs[0]["completion_check"]
+    reply = "RESEARCH_NEXT: missing measurements; investigate an independent source."
+    first = check([], reply, "stop")
+    second = check([], reply, "stop")
+    assert first and second and "Strategy review:" in second
+    assert check([], reply, "stop") is None
+    # A genuinely new attempted route earns another review even if it failed.
+    rows = [{"name": "web_search", "arguments": {"query": "new route"},
+             "result": {"status": "empty", "results": []}}]
+    assert check(rows, reply, "stop") is not None
+    assert "Strategy review:" in check(rows, reply, "stop")
+    assert check(rows, reply, "stop") is None
+
+
+def test_stall_strategy_review_does_not_override_model_budget(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    monkeypatch.setenv("WEB_AUTONOMOUS_DEFERRED_MEDIA", "0")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research a public topic", research_intent=True)
+    callbacks = loop.kwargs[0]
+    check = callbacks["completion_check"]
+    reply = "RESEARCH_NEXT: missing measurements; investigate an independent source."
+    assert check([], reply, "stop")
+    callbacks["stop_state"]["model_calls"] = callbacks["max_model_calls"]
+    assert check([], reply, "stop") is None
+    assert callbacks["stop_state"]["blocked_completion_reason"] == "model_call_budget"
