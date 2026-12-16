@@ -21,9 +21,10 @@ def _gate(execute, *, reads=4, tools=20):
     )
 
 
-def _manager(gate, cancelled=lambda: False, max_pending=1):
+def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False):
     return DeferredMedia(
         gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60, max_pending=max_pending,
+        allow_pages=allow_pages,
     )
 
 
