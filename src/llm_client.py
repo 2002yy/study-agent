@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
@@ -916,7 +917,9 @@ def _dispatch_prepared_tools(
                             cancelled_mid_round = True
                             break
                         item, key = waiting.pop(index)
-                        pending[pool.submit(run_one, item)] = (item, key)
+                        # Each worker gets its own snapshot of the caller's
+                        # spend/send-budget and other context-local bindings.
+                        pending[pool.submit(copy_context().run, run_one, item)] = (item, key)
                         active_keys[key] += 1
                     if not pending:
                         break

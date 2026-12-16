@@ -1425,7 +1425,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     parallel_key=_parallel_resource_key,
                     max_parallel_per_key=_parallel_host_limit(),
                     parallel_key_limits={"search": _env_int(
-                        "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 4, minimum=1, maximum=8,
+                        "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 8, minimum=1, maximum=16,
                     )},
                     state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),

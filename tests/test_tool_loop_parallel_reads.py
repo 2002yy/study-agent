@@ -257,10 +257,10 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-        def submit(self, fn, entry):
+        def submit(self, fn, run_one, entry):
             self.ids.append(entry["arguments"]["i"])
             future = Future()
-            future.set_result(fn(entry))
+            future.set_result(fn(run_one, entry))
             return future
 
     def execute(_name, arguments):
@@ -279,16 +279,19 @@ def test_invalid_and_unsafe_calls_split_parallel_groups(monkeypatch):
     assert [row["result"]["i"] for row in evidence if "i" in row["result"]] == executed
 
 
-@pytest.mark.parametrize("key", ["WEB_TOOL_MAX_PARALLEL_READS", "WEB_AUTONOMOUS_MAX_PARALLEL_READS"])
-@pytest.mark.parametrize("raw,expected", [(None, 8), ("bad", 8), ("0", 1), ("3", 3), ("12", 12), ("99", 16)])
-def test_parallel_read_limit_is_configurable(monkeypatch, key, raw, expected):
+@pytest.mark.parametrize("key,default,maximum", [
+    ("WEB_TOOL_MAX_PARALLEL_READS", 8, 16),
+    ("WEB_AUTONOMOUS_MAX_PARALLEL_READS", 16, 32),
+])
+@pytest.mark.parametrize("raw,expected", [(None, None), ("bad", None), ("0", 1), ("3", 3), ("12", 12), ("99", -1)])
+def test_parallel_read_limit_is_configurable(monkeypatch, key, default, maximum, raw, expected):
     from src.tools.web_agent import _parallel_read_limit
 
     if raw is None:
         monkeypatch.delenv(key, raising=False)
     else:
         monkeypatch.setenv(key, raw)
-    assert _parallel_read_limit(key) == expected
+    assert _parallel_read_limit(key) == (default if expected is None else maximum if expected == -1 else expected)
 
 
 def test_dynamic_refill_does_not_wait_for_the_slowest_call(monkeypatch):
@@ -422,8 +425,8 @@ def test_parallel_resource_key_and_host_limit(monkeypatch):
     assert _parallel_resource_key("web_search", {"query": "q"}) == "search"
     assert _parallel_resource_key("research_tasks", {}) == ""
     monkeypatch.delenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", raising=False)
-    assert _parallel_host_limit() == 2
-    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "99")
     assert _parallel_host_limit() == 4
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "99")
+    assert _parallel_host_limit() == 8
     monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "0")
     assert _parallel_host_limit() == 1

@@ -72,6 +72,6 @@ class HttpAdmission:
 
 # Read once: changes require a process restart, not a new competing limiter.
 HTTP_ADMISSION = HttpAdmission(
-    _limit("WEB_HTTP_GLOBAL_MAX_CONNECTIONS", 16, 64),
-    _limit("WEB_HTTP_GLOBAL_MAX_PER_HOST", 4, 16),
+    _limit("WEB_HTTP_GLOBAL_MAX_CONNECTIONS", 32, 64),
+    _limit("WEB_HTTP_GLOBAL_MAX_PER_HOST", 8, 16),
 )
