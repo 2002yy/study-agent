@@ -21,10 +21,10 @@ def _gate(execute, *, reads=4, tools=20):
     )
 
 
-def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False, host_limit=4):
+def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False, host_limit=4, workers=1):
     return DeferredReads(
         gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60, max_pending=max_pending,
-        allow_pages=allow_pages, host_limit=host_limit,
+        allow_pages=allow_pages, host_limit=host_limit, workers=workers,
     )
 
 
