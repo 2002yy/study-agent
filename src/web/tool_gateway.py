@@ -836,7 +836,7 @@ class GeneralWebGateway:
     ) -> dict[str, Any]:
         """Merge browser rows into one outcome, keeping provenance.
 
-        Fast rows keep priority; browser rows add new candidates only.
+        Fast rows keep priority; independent browser candidates receive a bounded share.
         Every row still needs an ordinary ``web_read`` to support an answer.
         """
 
@@ -844,7 +844,7 @@ class GeneralWebGateway:
         rows: list[dict[str, str]] = []
         error = ""
         try:
-            if merge_seconds <= 0:
+            if merge_seconds <= 0 and not lane.future.done():
                 raise FutureTimeout()
             rows, error = lane.future.result(timeout=merge_seconds)
         except FutureTimeout:
@@ -868,15 +868,21 @@ class GeneralWebGateway:
         ]
         merged: list[dict[str, str]] = []
         seen_urls: set[str] = set()
-        # Fast rows keep their order and provenance; the browser only adds
-        # candidates the fast channel did not already return.
+        # Preserve channel order and provenance while deduplicating URLs.
         for item in [*list(outcome.get("results") or []), *clean]:
             url = str(item.get("url") or "")
             if not url or url in seen_urls:
                 continue
             seen_urls.add(url)
             merged.append(item)
-        outcome["results"] = merged[:limit]
+        fast_count = len({str(row.get("url") or "") for row in outcome.get("results", []) if row.get("url")})
+        browser_unique = merged[fast_count:]
+        # Only explicit dual-channel searches use this policy. One result
+        # retains fast priority; larger lists reserve up to one third for
+        # independent browser candidates rather than discard them all.
+        reserve = min(len(browser_unique), max(1, limit // 3)) if limit > 1 else 0
+        fast_take = min(fast_count, limit - reserve)
+        outcome["results"] = (merged[:fast_take] + browser_unique)[:limit]
         kind = _search_failure_kind(error) if error else "no_results"
         outcomes = list(outcome.get("provider_outcomes") or [])
         outcomes.append(
@@ -1154,7 +1160,7 @@ class GeneralWebGateway:
                 fallback_used = fallback_used or index > 0
                 rows, error = fetch(query, limit, timeout)
             else:
-                provider_deadline = time.monotonic() + timeout
+                provider_deadline = min(deadline, time.monotonic() + timeout)
                 # A busy provider should not consume the whole fallback budget.
                 with _SEARCH_ADMISSION.acquire(
                     name,
