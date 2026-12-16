@@ -258,3 +258,33 @@ def test_collect_respects_remaining_deadline_without_losing_ticket(monkeypatch):
         assert manager.close()[0]["result"] == expected
     finally:
         manager.close()
+
+
+def test_worker_propagates_media_cancel_scope_to_actual_read():
+    from src.web.media_interrupt import check_media_interrupt
+
+    entered, cancelled = Event(), Event()
+
+    def execute(name, args):
+        entered.set()
+        assert cancelled.wait(5)
+        check_media_interrupt()
+        raise AssertionError("cancelled media work continued")
+
+    gate = _gate(execute)
+    manager = _manager(gate, cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert pending["status"] == "pending"
+        assert entered.wait(5)
+        cancelled.set()
+        rows = manager.close()
+        assert len(rows) == 1
+        assert rows[0]["result"] == {
+            "ok": False, "status": "cancelled", "reason": "user_cancelled",
+        }
+        assert gate.snapshot()["reads"] == 1
+        assert not manager.pending()
+    finally:
+        cancelled.set()
+        manager.close()
