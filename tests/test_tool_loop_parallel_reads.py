@@ -430,3 +430,64 @@ def test_parallel_resource_key_and_host_limit(monkeypatch):
     assert _parallel_host_limit() == 8
     monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "0")
     assert _parallel_host_limit() == 1
+
+
+def test_progress_checkpoint_saves_fast_peer_before_slow_peer_finishes(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(2)]
+    started = threading.Barrier(2, timeout=5)
+    checkpointed = threading.Event()
+    progress, rounds = [], []
+    coordinator = threading.get_ident()
+
+    def execute(_name, arguments):
+        started.wait()
+        if arguments["i"] == 0:
+            assert checkpointed.wait(5), "slow peer blocked the partial checkpoint"
+        return {"i": arguments["i"]}
+
+    def checkpoint(rows):
+        assert threading.get_ident() == coordinator
+        progress.append(rows)
+        assert [row["result"]["i"] for row in rows] == [1]
+        checkpointed.set()
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda *args: True,
+        on_tool_progress=checkpoint,
+        on_round=rounds.append,
+    )
+    assert len(progress) == 1
+    assert [row["result"] for row in evidence] == [{"i": 0}, {"i": 1}]
+    assert rounds == [evidence]
+
+
+def test_partial_checkpoint_error_does_not_discard_tool_results(monkeypatch):
+    calls = [_call(i, "web_read", {"i": i}) for i in range(2)]
+    started = threading.Barrier(2, timeout=5)
+    released = threading.Event()
+    stop, rounds = {}, []
+
+    def execute(_name, arguments):
+        started.wait()
+        if arguments["i"] == 0:
+            assert released.wait(5)
+        return {"i": arguments["i"]}
+
+    def checkpoint(rows):
+        released.set()
+        raise OSError("checkpoint fixture failure")
+
+    evidence = _run(
+        monkeypatch, calls, execute,
+        max_parallel_tools=2,
+        parallel_safe=lambda *args: True,
+        on_tool_progress=checkpoint,
+        on_round=rounds.append,
+        stop_state=stop,
+    )
+    assert stop["checkpoint_error"] == "OSError: checkpoint fixture failure"
+    assert stop["reason"] == "completed"
+    assert [row["result"] for row in evidence] == [{"i": 0}, {"i": 1}]
+    assert rounds == [evidence]
