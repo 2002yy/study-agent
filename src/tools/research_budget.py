@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from src.env_config import research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
@@ -1099,3 +1099,70 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
         digest = hashlib.sha256(json.dumps(summary, sort_keys=True, default=str).encode("utf-8")).hexdigest()
         signatures.add((name, route, digest))
     return frozenset(signatures)
+
+
+
+def _information_url(raw: Any) -> str:
+    """A candidate identity, not a new fetch identity or a trust decision."""
+    key = AutonomousToolBudget._url_key({"url": raw})
+    try:
+        parts = urlsplit(key)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return ""
+    except ValueError:
+        return ""
+    # Only remove well-known tracking parameters. Preserve version, page,
+    # language, object identifiers and unknown query fields verbatim.
+    query = "&".join(
+        item for item in parts.query.split("&")
+        if item and not (
+            unquote_plus(item.split("=", 1)[0]).casefold().startswith("utm_")
+            or unquote_plus(item.split("=", 1)[0]).casefold() in {"gclid", "fbclid", "msclkid"}
+        )
+    )
+    return parts._replace(query=query, fragment="").geturl()
+
+
+def research_information_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[str, str, str]]:
+    """Conservative observable progress signals, not a semantic evidence score.
+
+    Nonempty search results contribute individual candidate identities, so a
+    different query, rank or overlapping result list alone does not reset a
+    stall. Usable reads contribute their body and meaningful read scope,
+    independent of fetch method or requested character cap. Distinct empty
+    searches, failed reads and other genuine attempted routes retain their
+    original signatures: a negative investigation can still be valuable.
+    """
+    from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
+
+    signals: set[tuple[str, str, str]] = set()
+    for row in calls:
+        signatures = research_route_signatures([row])
+        if not signatures:
+            continue
+        name = row.get("name")
+        arguments = row.get("arguments") or {}
+        result = row.get("result") or {}
+        if name == "web_search":
+            urls = {
+                _information_url(item.get("url") or item.get("link"))
+                for item in result.get("results") or []
+                if isinstance(item, dict)
+            } - {""}
+            if urls:
+                signals.update(("candidate", url, "") for url in urls)
+                continue
+        elif name == "web_read" and classify_read_outcome(result) == READ_USABLE:
+            url = _information_url(result.get("url") or arguments.get("url"))
+            body = " ".join(str(result.get("content") or result.get("readme") or "").split())
+            if url and body:
+                identity = AutonomousToolBudget._read_identity(arguments)
+                # Keep anchor, windows, comment and browser-view distinctions.
+                # The route's mode and requested character cap are not new
+                # evidence when the actual returned body is identical.
+                scope = json.dumps((url, identity[1], *identity[3:]), default=str)
+                digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                signals.add(("body", scope, digest))
+                continue
+        signals.update(signatures)
+    return frozenset(signals)
