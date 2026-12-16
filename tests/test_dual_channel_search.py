@@ -292,3 +292,23 @@ def test_the_lane_does_not_start_when_disabled_or_irrelevant(monkeypatch) -> Non
     gateway.search_exact("site:sqlite.org Sqlite WAL", max_results=5)
 
     assert calls == []
+
+
+def test_full_fast_channel_preserves_distinct_browser_candidate(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_DUAL_CHANNEL", "on")
+    monkeypatch.setattr(tool_gateway, "_browser_search", lambda *args: (
+        [_row("duplicate", "https://example.org/one"),
+         _row("independent", "https://example.org/browser")], "",
+    ))
+    monkeypatch.setattr(GeneralWebGateway, "_search_single", lambda self, query, limit: _outcome([
+        _row("first", "https://example.org/one"),
+        _row("second", "https://example.org/two"),
+        _row("third", "https://example.org/three"),
+    ]))
+    result = GeneralWebGateway(search_strategy="fallback").search_exact(
+        "劳动合同 试用期 最长 规定", max_results=3,
+    )
+    assert [row["url"] for row in result["results"]] == [
+        "https://example.org/one", "https://example.org/two",
+        "https://example.org/browser",
+    ]
