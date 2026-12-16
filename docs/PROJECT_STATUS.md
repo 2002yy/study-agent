@@ -6,6 +6,13 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 续四：三 PR 收口与最新 main 集成（P0/P1/P2）
+
+- **远程合并**：#881 已合并 `1e4c3f8a`（离线 benchmark 资产），历史 PR #846 已关闭；#879 已合并 `c453df0c`（资源感知延迟调度、完成日志与恢复），取代 #877/#878（随后关闭并归档）。#876、#880 精确提交 CI 均已通过，现各自合并最新 `origin/main`（含 #879）后重新做影响集验证。
+- **#876 集成**：分支 `refactor/paid-tool-guard-hermetic-tests-20261216` 合并 `origin/main`（含 `.env.example` 自动合并与 handoff 冲突解决）；保持启动隔离、默认断网、确定性 DNS mock、显式付费 Search/Fetch 授权审计不变，重新跑隔离/付费工具/读取器与 #879 deferred 相关影响集后再推 CI。
+- **#880 集成重点**：分支 `refactor/provider-busy-recoverable-20261216` 需与 #879 对 `src/tools/persistent_web_agent.py` 的改动合并，重点验证 `providers_busy` 可恢复文案/状态与异步读取、延迟完成日志、自主研究提示的交互。
+- **收尾原则**：本轮基础设施改造冻结；下一阶段以真实使用问题驱动研究质量、视频理解、性能、人格、UI 与本地模型协同，不再开启大规模架构重构。仍不执行任何付费模型/Search/Fetch 调用。
+
 ### 2026-12-16 续三：测试启动隔离、默认断网与 Search/Fetch 显式授权审计（P0，离线候选）
 
 - 分支 `refactor/paid-tool-guard-hermetic-tests-20261216`，基线 `main` `b9fa99604cd000801d571fc87dfe5b5c744c4790`（已合入 `origin/main` `fada6935`，含 #875 异步读取集成；#860、#861、#870、#875 已合并）。提交 `6a9d592b`（测试导入隔离/网络护栏）、`81b80cae`（付费 Search/Fetch 授权与审计）、`c5cd119e`（确定性 DNS mock 与环境凭据清理）；PR **#876**（`https://github.com/2002yy/study-agent/pull/876`），exact-head CI 以 PR 最新提交为准。
@@ -16,6 +23,14 @@
 - **验证**：`test_test_isolation` + `test_deepseek_web_tools` **24 passed**；隔离/网络/网关/浏览器/HTTP/读取器/studyctl/spend/API 影响集（22 文件）**319 passed**；`test_original_reading` + `test_python_isolation` **13 passed, 6 skipped**；改动文件 Ruff 与 `git diff --check` 通过；改动文件 focused mypy 无新增错误。全量 mypy 本地因 main 既有 Windows-only `media_interrupt.py`（`SIGKILL`/`killpg`）报 2 项平台差异，非本批文件。无 L3、无付费调用。
 - **#862 审查**：当前 main 已包含 `b7caf359` 的浏览器独立候选保留逻辑（fast 优先、满额时保留最多约 1/3 独立浏览器候选，仅显式双通道路径）及回归 `test_full_fast_channel_preserves_distinct_browser_candidate`；#862 其余提供方准入/诊断与已合入 #861 重复且分支冲突，不建议整体合并。本批未改 #862。
 - **未做/下一片**：`provider_busy` 目前仍是单次调用内短暂等待后跳过并返回 `providers_busy` 诊断，模型尚无“稍后重试/换提供方/换检索方式”的显式临时资源信号，留待搜索调度后续切片；P1 异步读取集成 #875 已合并 `fada6935`，待关闭重复历史 PR #871–874；#846 的 benchmark 资产与无付费调度性能基线待后续。原有未跟踪文件保持未动。
+
+### 2026-12-16 历史资产收口：迁移 #846 离线 benchmark 资产（P2，已合并）
+
+- 分支 `chore/migrate-offline-search-benchmarks-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`；提交 `db5b5c80`；PR **#881**（`https://github.com/2002yy/study-agent/pull/881`）。
+- 从 #846 只迁移仍有价值的离线资产：`tools/benchmark_tool_dispatch.py`（适配当前 dispatcher 的 `copy_context` 依赖）、`tools/research_benchmark_pairs.py`、`docs/research_quality/R63P6_DISPATCH_BENCHMARK.md`（明确标注历史基准、不衡量当前 main）及对应测试；不恢复旧调度实现。
+- 旧 paid live research runner/资格协议固定于旧提交且需付费执行，本批不迁移；相关历史 PR #862、#871–874 已关闭，异步读取集成 #875 已合并 `fada6935`。
+- **验证**：`test_benchmark_tool_dispatch` + `test_research_benchmark_pairs` **6 passed**；离线 loopback smoke `--repeats 1` 每 trial 16/16 valid；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无外网请求。
+- **下一片**：已并入 #881 合并收口；随后进入研究质量与异步执行效率验收。
 
 ### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
 
