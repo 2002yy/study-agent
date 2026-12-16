@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
-from src.web import video_read
+from src.web import video_read, video_skill
 from src.web.tool_evidence import tool_source_items, trusted_tool_calls
 
 URL = "https://www.bilibili.com/video/BV1Va4y167wd"
@@ -91,27 +89,20 @@ def test_subtitles_are_clipped_to_a_zero_start_window(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_media_compute_budget", lambda *_:
         (_ for _ in ()).throw(AssertionError("unexpected compute admission")))
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-
-    def fake_run(args, timeout):
-        if "--dump-single-json" in args:
-            return SimpleNamespace(
-                returncode=0, stderr="",
-                stdout=json.dumps({
-                    "title": "T", "duration": 300,
-                    "subtitles": {"zh-CN": [{"ext": "vtt"}]},
-                }),
-            )
-        if "--write-subs" in args:
-            target = args[args.index("-o") + 1]
-            Path(target + ".zh-CN.vtt").write_text(
-                "WEBVTT\n\n00:00:10.000 --> 00:00:12.000\n前六十秒\n\n"
-                "00:02:00.000 --> 00:02:02.000\n两分钟以后\n",
-                encoding="utf-8",
-            )
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(video_read, "_run", fake_run)
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True,
+        "meta": {
+            "title": "T", "duration": 300,
+            "subtitles": {"zh-CN": True},
+        },
+    })
+    monkeypatch.setattr(video_skill, "subtitles", lambda url, kind, language, work, *, timeout: {
+        "ok": True,
+        "vtt": (
+            "WEBVTT\n\n00:00:10.000 --> 00:00:12.000\n前六十秒\n\n"
+            "00:02:00.000 --> 00:02:02.000\n两分钟以后\n"
+        ),
+    })
     result = video_read.read_video(URL, max_seconds=60, timeout=30)
     assert result["ok"] is True
     assert [row["text"] for row in result["transcript"]] == ["前六十秒"]
@@ -127,17 +118,17 @@ def test_a_different_part_does_not_hit_the_first_part_cache(monkeypatch, tmp_pat
                     "scope": {"start": 0, "seconds": 60}}, ensure_ascii=False),
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        video_read, "_run",
-        lambda args, timeout: SimpleNamespace(returncode=1, stdout="", stderr="blocked"),
-    )
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": False, "error_code": "video_unavailable",
+        "error": "yt-dlp could not read the video (exit 1)",
+    })
     result = video_read.read_video(URL + "?p=2", max_seconds=60)
     assert result.get("cached") is not True
     assert result["ok"] is False
 
 
 def test_a_tiny_budget_is_not_inflated(monkeypatch):
-    monkeypatch.setattr(video_read, "_run", lambda *a, **k: (_ for _ in ()).throw(
+    monkeypatch.setattr(video_skill, "metadata", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("must not start work with no budget")))
     result = video_read.read_video(URL, timeout=2)
     assert result["error_code"] == "video_no_budget"
@@ -157,7 +148,9 @@ def test_the_transcript_stops_at_the_character_cap():
 
 def test_punctuation_only_asr_is_not_evidence_even_from_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(returncode=0, stdout="{}"))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"title": "T", "duration": 300},
+    })
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {"path": tmp_path / "v"})
     monkeypatch.setattr(video_read, "_transcribe_media", lambda *a: {
         "rows": [{"start": t, "end": t + 20, "text": "。"} for t in (0, 20, 40)],
@@ -165,7 +158,6 @@ def test_punctuation_only_asr_is_not_evidence_even_from_cache(monkeypatch, tmp_p
     for _ in range(2):
         result = video_read.read_video(URL)
         assert not result["ok"] and result["error_code"] == "video_no_transcript"
-        monkeypatch.setattr(video_read, "_run", lambda *a: None)
     monkeypatch.setattr(video_read, "_ocr_media", lambda *a: {
         "ok": True, "segments": [{"start": 1, "text": "按下 A"}],
     })
@@ -174,9 +166,14 @@ def test_punctuation_only_asr_is_not_evidence_even_from_cache(monkeypatch, tmp_p
 
 def test_video_errors_do_not_publish_downloader_stderr(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
-        returncode=1, stdout="", stderr="signed URL ?buvid=private",
-    ))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": False, "error_code": "video_unavailable",
+        "error": "yt-dlp could not read the video (exit 1)",
+    })
+    monkeypatch.setattr(video_skill, "download_section", lambda *a, **k: {
+        "ok": False, "error_code": "video_no_media",
+        "error": "no media track (exit 1)",
+    })
     result = video_read.read_video(URL)
     assert result["error_code"] == "video_unavailable"
     assert "private" not in str(result)
@@ -186,13 +183,9 @@ def test_video_errors_do_not_publish_downloader_stderr(monkeypatch, tmp_path):
 
 def test_ocr_is_returned_as_a_separate_source(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(
-        video_read, "_run",
-        lambda *args, **kwargs: SimpleNamespace(
-            returncode=0, stderr="",
-            stdout=json.dumps({"title": "T", "duration": 300}),
-        ),
-    )
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"title": "T", "duration": 300},
+    })
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {"path": tmp_path / "clip.mp4"})
     monkeypatch.setattr(video_read, "_transcribe_media", lambda *a, **k: {
         "rows": [{"start": 0, "end": 20, "text": "语音内容"}],
@@ -302,15 +295,17 @@ def test_youtube_prefers_manual_and_labels_machine_tracks():
 
 def test_youtube_without_subtitles_never_downloads_media(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-
-    def fake_run(args, timeout):
-        if "--dump-single-json" in args:
-            return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({
-                "title": "T", "duration": 100, "subtitles": {}, "automatic_captions": {},
-            }))
-        raise AssertionError("must not download audio or video")
-
-    monkeypatch.setattr(video_read, "_run", fake_run)
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True,
+        "meta": {
+            "title": "T", "duration": 100,
+            "subtitles": {}, "automatic_captions": {},
+        },
+    })
+    monkeypatch.setattr(video_skill, "subtitles", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not download subtitles without a track")))
+    monkeypatch.setattr(video_skill, "download_section", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not download audio or video")))
     result = video_read.read_video("https://www.youtube.com/watch?v=aircAruvnKk")
     assert result["ok"] is False
     assert result["error_code"] == "video_no_subtitles"
@@ -318,24 +313,26 @@ def test_youtube_without_subtitles_never_downloads_media(monkeypatch, tmp_path):
 
 def test_youtube_subtitles_respect_the_window(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True,
+        "meta": {
+            "title": "T", "duration": 300, "language": "en",
+            "subtitles": {"en": True}, "automatic_captions": {},
+        },
+    })
+    calls = []
 
-    def fake_run(args, timeout):
-        if "--dump-single-json" in args:
-            return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({
-                "title": "T", "duration": 300, "language": "en",
-                "subtitles": {"en": [{"ext": "vtt"}]}, "automatic_captions": {},
-            }))
-        if "--write-subs" in args:
-            target = args[args.index("-o") + 1]
-            Path(target + ".en.vtt").write_text(
+    def fake_subtitles(url, kind, language, work, *, timeout):
+        calls.append((kind, language))
+        return {
+            "ok": True,
+            "vtt": (
                 "WEBVTT\n\n00:00:10.000 --> 00:00:12.000\n前六十秒\n\n"
-                "00:02:00.000 --> 00:02:02.000\n两分钟以后\n",
-                encoding="utf-8",
-            )
-            return SimpleNamespace(returncode=0, stderr="", stdout="")
-        raise AssertionError("unexpected command")
+                "00:02:00.000 --> 00:02:02.000\n两分钟以后\n"
+            ),
+        }
 
-    monkeypatch.setattr(video_read, "_run", fake_run)
+    monkeypatch.setattr(video_skill, "subtitles", fake_subtitles)
     result = video_read.read_video(
         "https://www.youtube.com/watch?v=aircAruvnKk", max_seconds=60, timeout=30
     )
@@ -347,6 +344,7 @@ def test_youtube_subtitles_respect_the_window(monkeypatch, tmp_path):
         "https://www.youtube.com/watch?v=aircAruvnKk", max_seconds=60, timeout=30
     )
     assert second["cached"] is True
+    assert calls == [("manual", "en")]
 
 
 def test_a_video_read_is_citable_evidence():
@@ -384,9 +382,9 @@ def test_long_video_start_is_not_silently_clamped_to_one_hour(monkeypatch, tmp_p
 
 def test_asr_failure_does_not_discard_successful_requested_ocr(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
-        returncode=0, stdout=json.dumps({"duration": 60, "title": "Silent tutorial"})
-    ))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"duration": 60, "title": "Silent tutorial"},
+    })
     monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
         "path": tmp_path / "clip.mp4",
@@ -419,9 +417,9 @@ def test_asr_failure_does_not_discard_successful_requested_ocr(monkeypatch, tmp_
 
 def test_empty_speech_with_ocr_failure_remains_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(video_read, "_cache_root", lambda: tmp_path)
-    monkeypatch.setattr(video_read, "_run", lambda *a: SimpleNamespace(
-        returncode=0, stdout="{}"
-    ))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"duration": 60, "title": "T"},
+    })
     monkeypatch.setattr(video_read, "_transcript_from_subtitles", lambda *a: None)
     monkeypatch.setattr(video_read, "_download_section", lambda *a, **k: {
         "path": tmp_path / "clip.mp4",

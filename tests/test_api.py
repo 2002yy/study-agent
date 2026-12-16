@@ -21,6 +21,30 @@ def test_health_endpoint_reports_ok():
     assert data["status"] == "ok"
     assert data["service"] == "study-agent"
     assert isinstance(data["rag_index_exists"], bool)
+    assert isinstance(data["video_skill"], dict)
+    assert "ok" in data["video_skill"]
+
+
+def test_health_exposes_video_skill_capability_without_local_paths(monkeypatch):
+    monkeypatch.setattr(
+        "src.web.video_skill.media_skill_status",
+        lambda: {
+            "ok": True, "script": r"C:\secret\clip_media.py",
+            "interface": "clip-media/1", "version": 1,
+            "operations": ["metadata", "ocr"], "missing_operations": [],
+            "error_code": "", "error": "",
+        },
+    )
+    client = TestClient(app)
+    response = client.get("/health")
+    assert response.status_code == 200
+    video_skill = response.json()["video_skill"]
+    assert video_skill == {
+        "ok": True, "interface": "clip-media/1", "version": 1,
+        "operations": ["metadata", "ocr"], "missing_operations": [],
+        "error_code": "", "error": "",
+    }
+    assert "secret" not in response.text
 
 
 def test_provider_health_endpoint_exposes_bounded_diagnostics(monkeypatch):
