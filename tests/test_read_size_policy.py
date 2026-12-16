@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
+
 from src.news import article_fetcher
 from src.web import safe_http
+from tests.support.dns import install_public_dns
+
+
+@pytest.fixture(autouse=True)
+def _offline_public_dns(monkeypatch):
+    install_public_dns(monkeypatch)
 
 
 def test_document_caps_are_tiered_and_bounded():

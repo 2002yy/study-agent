@@ -1,8 +1,10 @@
 """Opt-in DeepSeek Search/Fetch transports (no model requests).
 
-The two independent tool APIs are billable. Both the feature flag and a
-positive per-process request cap must be set before any request can leave the
-process. The cap is a local safety guard, *not* a durable multi-worker ledger.
+The two independent tool APIs are billable. A call leaves the process only when
+the feature flag, API key, explicit authorization id and positive per-process
+request cap are all present, and the append-only paid-tool audit log records
+the attempt before the network request. The cap remains a local safety guard,
+*not* a durable multi-worker billing ledger.
 """
 
 from __future__ import annotations
@@ -11,12 +13,14 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlparse
 from urllib.request import Request, urlopen
 
 from src.news.url_normalizer import is_public_http_url
+from src.web import paid_tool_guard
 
 _SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 _FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -43,33 +47,52 @@ def _enabled(kind: str) -> bool:
     }
 
 
-def _reserve_request(kind: str) -> str:
-    """Return an opaque reason when a paid call is not permitted."""
+def _reserve_request(
+    kind: str, payload: dict[str, Any]
+) -> tuple[str, str, str]:
+    """Return ``(refusal, call_id, authorization_id)`` for one paid attempt."""
 
     if not _enabled(kind):
-        return "disabled"
+        return "disabled", "", ""
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not key or key == "your_api_key_here":
-        return "missing_api_key"
+        return "missing_api_key", "", ""
     try:
         cap = int(os.getenv(f"WEB_DEEPSEEK_{kind.upper()}_MAX_REQUESTS", "0"))
     except ValueError:
-        return "invalid_request_cap"
+        return "invalid_request_cap", "", ""
     if cap <= 0:
-        return "request_cap_disabled"
+        return "request_cap_disabled", "", ""
+    authorization_id, authorization_refusal = paid_tool_guard.authorization(kind)
+    if authorization_refusal:
+        return authorization_refusal, "", ""
     with _request_lock:
         if _used_requests[kind] >= cap:
-            return "request_cap_exhausted"
+            return "request_cap_exhausted", "", ""
+        call_id = paid_tool_guard.new_call_id()
+        digest = paid_tool_guard.request_digest(payload)
+        try:
+            paid_tool_guard.record_admitted(
+                call_id=call_id,
+                kind=kind,
+                authorization_id=authorization_id,
+                request_digest=digest,
+                max_requests=cap,
+                used_after=_used_requests[kind] + 1,
+            )
+        except OSError:
+            return "audit_log_unavailable", "", ""
         _used_requests[kind] += 1
-    return ""
+    return "", call_id, authorization_id
 
 
 def _request_json(
     kind: str, payload: dict[str, Any], timeout: float
 ) -> tuple[dict[str, Any], str]:
-    refusal = _reserve_request(kind)
+    refusal, call_id, authorization_id = _reserve_request(kind, payload)
     if refusal:
         return {}, refusal
+    started = time.monotonic()
     request = Request(
         _SEARCH_URL if kind == "search" else _FETCH_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -80,25 +103,48 @@ def _request_json(
         },
         method="POST",
     )
+    data: dict[str, Any] = {}
+    error = "provider_error"
     try:
-        with urlopen(request, timeout=max(0.25, timeout)) as response:
-            raw = response.read(_MAX_RESPONSE_BYTES + 1)
-    except HTTPError as exc:
-        # Never emit exception strings, response bodies or the credential.
-        return {}, f"http_status:{exc.code}"
-    except (URLError, TimeoutError, OSError):
-        return {}, "transport_failed"
-    if len(raw) > _MAX_RESPONSE_BYTES:
-        return {}, "response_too_large"
-    try:
-        decoded = json.loads(raw)
-    except (UnicodeError, ValueError):
-        return {}, "invalid_json"
-    if not isinstance(decoded, dict):
-        return {}, "invalid_response_shape"
-    if "error" in decoded:
-        return {}, "provider_error"
-    return decoded, ""
+        try:
+            with urlopen(request, timeout=max(0.25, timeout)) as response:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        except HTTPError as exc:
+            # Never emit exception strings, response bodies or the credential.
+            error = f"http_status:{exc.code}"
+        except (URLError, TimeoutError, OSError):
+            error = "transport_failed"
+        else:
+            if len(raw) > _MAX_RESPONSE_BYTES:
+                error = "response_too_large"
+            else:
+                try:
+                    decoded = json.loads(raw)
+                except (UnicodeError, ValueError):
+                    error = "invalid_json"
+                else:
+                    if not isinstance(decoded, dict):
+                        error = "invalid_response_shape"
+                    elif "error" in decoded:
+                        error = "provider_error"
+                    else:
+                        data = decoded
+                        error = ""
+    finally:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        try:
+            paid_tool_guard.record_completed(
+                call_id=call_id,
+                kind=kind,
+                authorization_id=authorization_id,
+                outcome=error or "ok",
+                duration_ms=elapsed_ms,
+            )
+        except OSError:
+            if not error:
+                data = {}
+                error = "audit_log_unavailable"
+    return data, error
 
 
 def search_deepseek(
