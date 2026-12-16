@@ -21,10 +21,10 @@ def _gate(execute, *, reads=4, tools=20):
     )
 
 
-def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False):
+def _manager(gate, cancelled=lambda: False, max_pending=1, *, allow_pages=False, host_limit=4):
     return DeferredReads(
         gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60, max_pending=max_pending,
-        allow_pages=allow_pages,
+        allow_pages=allow_pages, host_limit=host_limit,
     )
 
 
@@ -467,7 +467,7 @@ def test_page_submit_rejects_ambiguous_and_stateful_modes():
         manager.close()
 
 
-def test_deferred_http_blocks_same_host_but_overlaps_other_hosts():
+def test_deferred_http_at_host_limit_one_blocks_same_host_but_overlaps_other_hosts():
     started, release = Event(), Event()
     executed = []
 
@@ -479,7 +479,7 @@ def test_deferred_http_blocks_same_host_but_overlaps_other_hosts():
         return {"ok": True, "url": args.get("url"), "content": "Actual source body. " * 80}
 
     gate = _gate(execute)
-    manager = _manager(gate, allow_pages=True)
+    manager = _manager(gate, allow_pages=True, host_limit=1)
     try:
         ticket = manager("research_read_submit", PAGE)
         assert ticket["status"] == "pending"
