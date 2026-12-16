@@ -130,3 +130,104 @@ def test_journal_failure_is_visible_and_does_not_destroy_body():
         assert not manager.pending()
     finally:
         manager.close()
+
+
+def test_recovery_replays_saved_body_without_network_or_automatic_evidence(tmp_path):
+    from src.tools.persistent_web_agent import _resume_plan, _continuation_block
+    from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget
+
+    repo, run = _repository(tmp_path)
+    call = _call(1)
+    call["result"]["url"] = call["arguments"]["url"]
+    repo.record_deferred_read_request(
+        run.id, operation_id="fixture-op", ticket="done", arguments=call["arguments"],
+    )
+    repo.record_deferred_read_completion(
+        run.id, operation_id="fixture-op", ticket="done", call=call,
+    )
+    repo.record_deferred_read_request(
+        run.id, operation_id="fixture-op", ticket="interrupted", arguments=PAGE,
+    )
+    repo.record_deferred_read_request(
+        run.id, operation_id="fixture-op", ticket="cancelled",
+        arguments={**PAGE, "url": "https://example.org/cancelled"},
+    )
+    repo.record_deferred_read_disposition(
+        run.id, operation_id="fixture-op", ticket="cancelled", disposition="cancel_requested",
+    )
+    saved = repo.get(run.id)
+    plan = _resume_plan(None, {**saved.research_context, "query": "report"}, "report")
+    assert plan.calls == [] and plan.checkpoint_calls == []
+    assert len(plan.recovered_reads) == 1
+    assert plan.interrupted_reads == [PAGE]
+    network = []
+    gate = AutonomousToolBudget(
+        lambda name, args: network.append(args) or {"ok": False},
+        AutonomousBudget(20, 4, 8, 20, 20, 60),
+        time.monotonic() + 60,
+    )
+    assert gate.seed_from_calls(plan.recovered_reads) == 1
+    prompt = _continuation_block(plan, gate)
+    assert "unreviewed" in prompt and "no durable usable outcome" in prompt
+    cached = gate("web_read", call["arguments"])
+    assert cached["ok"] and cached["cached"] and cached["content"] == BODY
+    assert cached["read_id"] == "R01" and gate.snapshot()["reads"] == 0
+    assert not network
+    other = _resume_plan(None, {**saved.research_context, "query": "report"}, "different question")
+    assert not other.recovered_reads and not other.interrupted_reads
+
+
+def test_checkpoint_prunes_only_body_identical_durable_completion(tmp_path):
+    repo, run = _repository(tmp_path)
+    call = _call(1)
+    repo.record_deferred_read_request(
+        run.id, operation_id="fixture-op", ticket="done", arguments=call["arguments"],
+    )
+    repo.record_deferred_read_completion(
+        run.id, operation_id="fixture-op", ticket="done", call=call,
+    )
+    old = repo.get(run.id).research_context
+
+    def checkpoint(calls, context):
+        return repo.checkpoint(
+            run.id, operation_id="fixture-op",
+            research_context={**context, "tool_trace": {"calls": calls}},
+            query_attempts=[], selected_sources=[], rejected_sources=[], items=[], warnings=[],
+        )
+
+    short = {**call, "result": {**call["result"], "content": BODY[:30]}}
+    partial = checkpoint([short], old)
+    assert "done" in partial.research_context["deferred_read_completions"]
+    full = checkpoint([call], partial.research_context)
+    assert full.research_context["deferred_read_completions"] == {}
+    assert full.research_context["deferred_read_requests"] == {}
+    # Even an older incoming context must not resurrect the retired event.
+    again = checkpoint([call], old)
+    assert again.research_context["deferred_read_completions"] == {}
+
+
+def test_submission_checkpoint_precedes_execution_and_failure_prevents_read():
+    events = []
+
+    def submitted(ticket, arguments):
+        events.append(("submitted", arguments))
+
+    def execute(name, args):
+        events.append(("execute", args))
+        return {"ok": True, "content": BODY}
+
+    manager = DeferredReads(
+        execute, lambda: "", lambda: False, time.monotonic() + 10,
+        allow_pages=True, on_submitted=submitted,
+    )
+    try:
+        ticket = manager("research_read_submit", PAGE)
+        assert manager("web_read", ticket["collect_arguments"])["ok"]
+        assert events == [("submitted", PAGE), ("execute", PAGE)]
+        def fail(ticket, arguments):
+            raise RuntimeError("no durable intent")
+        manager.on_submitted = fail
+        assert "no durable intent" in manager("research_read_submit", PAGE)["error"]
+        assert len(events) == 2 and not manager.pending()
+    finally:
+        manager.close()
