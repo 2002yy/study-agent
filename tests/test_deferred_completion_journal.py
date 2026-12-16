@@ -172,6 +172,18 @@ def test_recovery_replays_saved_body_without_network_or_automatic_evidence(tmp_p
     cached = gate("web_read", call["arguments"])
     assert cached["ok"] and cached["cached"] and cached["content"] == BODY
     assert cached["read_id"] == "R01" and gate.snapshot()["reads"] == 0
+    assert cached["recovered_replay"] and not cached["duplicate"]
+    assert gate("web_read", call["arguments"])["duplicate"]
+    # After the journal is pruned, a second restart must still seed from
+    # the first replay in the normal trace rather than lose its sole body.
+    second = AutonomousToolBudget(
+        lambda name, args: network.append(args) or {"ok": False},
+        AutonomousBudget(20, 4, 8, 20, 20, 60),
+        time.monotonic() + 60,
+    )
+    assert second.seed_from_calls([{**call, "result": cached}]) == 1
+    assert second("web_read", call["arguments"])["content"] == BODY
+    assert second.snapshot()["reads"] == 0
     assert not network
     other = _resume_plan(None, {**saved.research_context, "query": "report"}, "different question")
     assert not other.recovered_reads and not other.interrupted_reads
