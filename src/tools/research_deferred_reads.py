@@ -87,6 +87,8 @@ class DeferredReads:
         host_limit: int = 4,
         workers: int = 1,
         on_completed: Callable[[str, dict[str, Any]], None] | None = None,
+        on_submitted: Callable[[str, dict[str, Any]], None] | None = None,
+        on_cancelled: Callable[[str], None] | None = None,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
@@ -98,6 +100,8 @@ class DeferredReads:
         self._lock = RLock()
         self._running = 0
         self.on_completed = on_completed
+        self.on_submitted = on_submitted
+        self.on_cancelled = on_cancelled
         self.allow_pages = allow_pages
         self.admission = ReadAdmission(host_limit)
         self._jobs: dict[str, _ReadJob] = {}
@@ -176,7 +180,7 @@ class DeferredReads:
             return
         # Keep IO outside the scheduler mutex. Publish the future only
         # after the journal write has succeeded or the failure is reported.
-        if self.on_completed is not None and result.get("ok") is True:
+        if self.on_completed is not None:
             try:
                 self.on_completed(job.ticket, {
                     "name": "web_read", "arguments": deepcopy(job.arguments), "result": deepcopy(result),
@@ -308,6 +312,13 @@ class DeferredReads:
             ticket = f"M{self.run_token}-{self.sequence:04d}"
             original = deepcopy(arguments)
             cancel = Event()
+            # Submission intent is durable before dispatch. Failure is explicit
+            # and no network work starts for an unrecorded intent.
+            if self.on_submitted is not None:
+                try:
+                    self.on_submitted(ticket, deepcopy(original))
+                except Exception as exc:
+                    return {"ok": False, "error": f"deferred submission checkpoint failed: {type(exc).__name__}: {exc}"}
             with self._lock:
                 future: Future[dict[str, Any]] = Future()
                 self._jobs[ticket] = _ReadJob(original, future, cancel, copy_context(), ticket)
@@ -321,6 +332,11 @@ class DeferredReads:
             cancel_job = self._jobs.get(cancel_ticket) if isinstance(cancel_ticket, str) else None
             if cancel_job is None or not isinstance(cancel_ticket, str):
                 return {"ok": False, "error": "unknown read ticket"}
+            if not cancel_job.future.done() and self.on_cancelled is not None:
+                try:
+                    self.on_cancelled(cancel_ticket)
+                except Exception as exc:
+                    return {"ok": False, "error": f"deferred cancellation checkpoint failed: {type(exc).__name__}: {exc}"}
             with self._lock:
                 if not cancel_job.future.done():
                     cancel_job.cancel.set()
