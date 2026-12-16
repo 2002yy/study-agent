@@ -180,7 +180,7 @@ class DeferredReads:
             return
         # Keep IO outside the scheduler mutex. Publish the future only
         # after the journal write has succeeded or the failure is reported.
-        if self.on_completed is not None:
+        if self.on_completed is not None and result.get("ok") is True:
             try:
                 self.on_completed(job.ticket, {
                     "name": "web_read", "arguments": deepcopy(job.arguments), "result": deepcopy(result),
