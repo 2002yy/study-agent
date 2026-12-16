@@ -143,6 +143,25 @@ def _hermetic_deployment_env(monkeypatch):
         # opener path, so an ambient value would both defeat the monkeypatch and
         # send real traffic from tests.
         "WEB_DUCKDUCKGO_PROXY",
+        "WEB_ENABLE_SEARXNG",
+        "NEWS_ENABLE_SEARXNG",
+        "WEB_ENABLE_BING_RSS",
+        "WEB_ENABLE_DUCKDUCKGO",
+        # A local .env with paid Search/Fetch enabled or a model key must not
+        # make a unit test spend money or hit a real provider.
+        "WEB_DEEPSEEK_SEARCH_ENABLED",
+        "WEB_DEEPSEEK_SEARCH_MAX_REQUESTS",
+        "WEB_DEEPSEEK_FETCH_ENABLED",
+        "WEB_DEEPSEEK_FETCH_MAX_REQUESTS",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "LLM_SPEND_CAP_CNY",
+        "LLM_SPEND_INPUT_CNY_PER_MTOK",
+        "LLM_SPEND_OUTPUT_CNY_PER_MTOK",
+        "LLM_SPEND_DEFAULT_MAX_TOKENS",
+        "LLM_SPEND_EXPERIMENT_ID",
+        "LLM_SPEND_EXPERIMENT_CAP_CNY",
+        "LLM_SPEND_LEDGER_DB",
     ):
         monkeypatch.delenv(name, raising=False)
 
