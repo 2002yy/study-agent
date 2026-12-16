@@ -525,6 +525,22 @@ class WebLookupService:
             operation_id=operation_id,
         )
 
+    def record_deferred_read_completion(
+        self, run_id: str, *, operation_id: str, ticket: str, call: dict[str, Any],
+    ) -> None:
+        """Durably retain usable bodies without marking them reviewed or selected."""
+        result = call.get("result")
+        if (
+            call.get("name") != "web_read" or not isinstance(result, dict)
+            or result.get("ok") is not True or not result.get("read_id")
+            or result.get("read_usable") is not True
+            or not result.get("content")
+        ):
+            return
+        self.repository.record_deferred_read_completion(
+            run_id, operation_id=operation_id, ticket=ticket, call=call,
+        )
+
     def begin_tool_trace(self, run_id: str) -> str:
         operation_id = new_id("web_tool")
         self.repository.begin_operation(
