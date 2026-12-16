@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 历史资产收口：迁移 #846 离线 benchmark 资产（P2，离线候选）
+
+- 分支 `chore/migrate-offline-search-benchmarks-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`；提交 `db5b5c80`；PR **#881**（`https://github.com/2002yy/study-agent/pull/881`）。
+- 从 #846 只迁移仍有价值的离线资产：`tools/benchmark_tool_dispatch.py`（适配当前 dispatcher 的 `copy_context` 依赖）、`tools/research_benchmark_pairs.py`、`docs/research_quality/R63P6_DISPATCH_BENCHMARK.md`（明确标注历史基准、不衡量当前 main）及对应测试；不恢复旧调度实现。
+- 旧 paid live research runner/资格协议固定于旧提交且需付费执行，本批不迁移；相关历史 PR #862、#871–874 已关闭，异步读取集成 #875 已合并 `fada6935`。
+- **验证**：`test_benchmark_tool_dispatch` + `test_research_benchmark_pairs` **6 passed**；离线 loopback smoke `--repeats 1` 每 trial 16/16 valid；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无外网请求。
+- **下一片**：等待 #876 精确提交 CI（修复 16 项 DNS mock/环境凭据问题）与 #880 精确提交 CI；随后进入研究质量与异步执行效率验收。
+
 ### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
 
 - **远程交付**：#858 已合并 `f2607d41`；#859 retarget 到 `main` 后合并 `bed28b8d`。Skill 两个提交 `6f02a45`、`ecc0782` 已推送到 `2002yy/z-skills` `fork/main`，本地原有 11 个已修改文件与 5 个未跟踪文件仍未提交、未动。Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入 `origin/main`（`bed28b8d`），提交 ASR 单点/健康诊断 `7cf7d149`、合并提交 `ee2a0565`，推送并创建 PR **#860**（`https://github.com/2002yy/study-agent/pull/860`）。首次 CI 查询 run `49747704718` head `ee2a0565` 进行中，未轮询。
