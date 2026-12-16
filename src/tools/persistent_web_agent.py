@@ -1417,9 +1417,10 @@ class PersistentWebToolAgent(WebToolAgent):
         )
 
         gate.cancel_requested = execution.should_cancel
+        worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
         media = DeferredMedia(
             gate, gate.admit_deferred_control, execution.should_cancel, deadline,
-        ) if _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
+        ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
             _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
@@ -1439,8 +1440,16 @@ class PersistentWebToolAgent(WebToolAgent):
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
             if media is not None and media.pending():
-                return "Collect the outstanding media ticket before declaring research complete."
+                return "Collect the outstanding media ticket before declaring research complete. " + media.state_line()
             return execution.completion_check(rows, final_text, finish_reason)
+
+        def request_context(rows: list[dict[str, Any]]) -> str:
+            # Recompute immediately before each model request, including
+            # continuations, rather than relying on a compressed old reply.
+            return "\n".join(part for part in (
+                execution.writer_context(rows),
+                media.state_line() if media is not None else "",
+            ) if part)
 
         calls: list[dict[str, Any]] = []
         trace_error = ""
@@ -1463,7 +1472,9 @@ class PersistentWebToolAgent(WebToolAgent):
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
                     auxiliary_model_calls=gate.local_vision_calls,
-                    max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
+                    # Reserve one worker for deferred media throughout this
+                    # experimental run; total concurrency never exceeds the cap.
+                    max_parallel_tools=worker_limit - int(media is not None),
                     parallel_safe=self._autonomous_parallel_safe,
                     parallel_key=self._autonomous_parallel_key,
                     max_parallel_per_key=_parallel_host_limit(),
@@ -1486,7 +1497,7 @@ class PersistentWebToolAgent(WebToolAgent):
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
                     round_stop_check=execution.round_stop_reason,
-                    request_context_provider=execution.writer_context,
+                    request_context_provider=request_context if media is not None else execution.writer_context,
                     request_media_provider=gate.visual.messages,
                     on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
@@ -1501,9 +1512,14 @@ class PersistentWebToolAgent(WebToolAgent):
             if media is not None:
                 uncollected = media.pending()
                 calls.extend(media.close())
-                if uncollected and stop.get("reason", "completed") == "completed":
-                    stop["reason"] = "unfinished_gap"
+                if uncollected:
+                    if stop.get("reason", "completed") == "completed":
+                        stop["reason"] = "unfinished_gap"
                     stop["completion_gap"] = "Media result drained at shutdown without planner review."
+                    # A draft from before the outstanding read was reviewed
+                    # cannot be published as a ready synthesis.
+                    for key in ("model_declared_sufficient", "synthesis_ready", "synthesis_draft", "synthesis_outline"):
+                        stop.pop(key, None)
 
         stop_reason = str(stop.get("reason") or "completed")
         quota_refusals = sorted({
