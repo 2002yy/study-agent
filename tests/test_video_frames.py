@@ -3,15 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
-import subprocess
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from src.tools.research_visual import VisualWorkspace, visual_model_enabled
-from src.web import video_frames
+from src.web import video_frames, video_skill
 from src.web.tool_evidence import admit_tool_evidence
 from src.web.answer_evidence import assemble_answer_evidence
 
@@ -91,50 +89,48 @@ def test_vision_requires_exact_explicit_model_opt_in(monkeypatch):
 
 def test_frame_reader_keeps_partial_failures_and_cleans_work(monkeypatch, tmp_path):
     monkeypatch.setattr(video_frames, "_cache_root", lambda: tmp_path)
-    def download(url, work, start, seconds, **kwargs):
-        assert start == 5400
-        path = work / "clip.mp4"
-        path.write_bytes(b"fixture")
-        return {"path": path}
-    def extract(media, target, offset, deadline):
-        if offset > 1:
-            raise ValueError("no frame")
-        return DATA
-    monkeypatch.setattr(video_frames, "_download_section", download)
-    monkeypatch.setattr(video_frames, "extract_frame", extract)
+    seen = {}
+
+    def fake_frames(request, out_dir, *, timeout):
+        seen["request"] = request
+        path = out_dir / "frame-0.jpg"
+        path.write_bytes(DATA)
+        return {
+            "ok": True,
+            "frames": [{
+                "requested_seconds": 5400.5, "clip_offset_seconds": .5,
+                "clip_requested_start": 5400, "sha256": DIGEST,
+                "mime_type": "image/jpeg", "view": "overview", "crop": None,
+                "file": str(path),
+            }],
+            "failed": [{"requested_seconds": 5402, "error": "ValueError"}],
+            "windows": [{"clip_requested_start": 5400, "clip_seconds": 15}],
+        }
+
+    monkeypatch.setattr(video_skill, "frames", fake_frames)
     result, images = video_frames.read_frames(
         {"url": URL, "timestamps": [5400.5, 5402]}, time.monotonic() + 20
     )
+    assert seen["request"]["url"] == URL
+    assert seen["request"]["times"] == [5400.5, 5402.0]
     assert result["ok"] and len(images) == 1
-    assert result["frames"][0]["requested_seconds"] == 5400.5
-    assert result["failed"][0]["requested_seconds"] == 5402
+    frame = result["frames"][0]
+    assert frame["requested_seconds"] == 5400.5
+    assert frame["sha256"] == DIGEST
+    assert frame["clip_offset_seconds"] == .5
+    assert frame["frame_id"] in images
+    assert result["failed"] == [{"requested_seconds": 5402, "error": "ValueError"}]
+    assert result["scope"]["sampled_only"] is True
+    assert result["scope"]["windows"] == [{"clip_requested_start": 5400, "clip_seconds": 15}]
     assert not list(tmp_path.glob("*.work-*"))
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="local ffmpeg unavailable")
-def test_extract_frame_reads_different_actual_frames(tmp_path):
-    clip = tmp_path / "clip.mp4"
-    subprocess.run([
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "color=c=red:s=160x120:r=10:d=1",
-        "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=10:d=1",
-        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[out]",
-        "-map", "[out]", "-c:v", "mpeg4", str(clip),
-    ], check=True, timeout=20)
-    first = video_frames.extract_frame(clip, tmp_path / "first.jpg", .3, time.monotonic() + 20)
-    second = video_frames.extract_frame(clip, tmp_path / "second.jpg", 1.3, time.monotonic() + 20)
-    assert first.startswith(b"\xff\xd8") and second.startswith(b"\xff\xd8")
-    assert first != second
-
-
-def test_sparse_scan_and_dense_samples_use_bounded_windows():
+def test_sparse_scan_and_bounds_are_validated_in_the_adapter():
     plan = video_frames.build_frame_plan({
         "url": URL, "start_seconds": 0, "end_seconds": 1800, "sample_count": 6,
     })
     assert plan.sampling == "uniform_scan"
     assert plan.times == [0, 360, 720, 1080, 1440, 1800]
-    assert video_frames.sample_groups(plan.times) == [[t] for t in plan.times]
-    assert video_frames.sample_groups([5, 5.1, 5.3, 7, 300]) == [[5, 5.1, 5.3, 7], [300]]
     assert video_frames.validate_request({"url": URL, "timestamps": [0, 61]})[1] == [0, 61]
 
 
@@ -153,27 +149,38 @@ def test_invalid_multiscale_request_is_rejected(args):
 
 def test_sparse_read_preserves_success_after_a_failed_window(monkeypatch, tmp_path):
     monkeypatch.setattr(video_frames, "_cache_root", lambda: tmp_path)
-    calls = []
-    def download(url, work, start, seconds, **kwargs):
-        calls.append((start, seconds, kwargs["visual_height"]))
-        if start == 600:
-            return {"error_code": "video_no_media"}
-        path = work / "clip.mp4"
-        path.write_bytes(b"fixture")
-        return {"path": path}
-    def extract(media, target, offset, deadline, **kwargs):
-        assert kwargs["view"] == "detail"
-        assert kwargs["crop"] == {"x": .5, "y": 0, "width": .5, "height": .5}
-        return DATA
-    monkeypatch.setattr(video_frames, "_download_section", download)
-    monkeypatch.setattr(video_frames, "extract_frame", extract)
+
+    def fake_frames(request, out_dir, *, timeout):
+        assert request["view"] == "detail"
+        assert request["crop"] == {"x": .5, "y": 0, "width": .5, "height": .5}
+        paths = []
+        for index, requested in ((0, 0), (1, 1200)):
+            path = out_dir / f"frame-{index}.jpg"
+            path.write_bytes(DATA)
+            paths.append({
+                "requested_seconds": requested, "clip_offset_seconds": 0.0,
+                "clip_requested_start": requested, "sha256": DIGEST,
+                "mime_type": "image/jpeg", "view": "detail",
+                "crop": {"x": .5, "y": 0, "width": .5, "height": .5},
+                "file": str(path),
+            })
+        return {
+            "ok": True, "frames": paths,
+            "failed": [{"requested_seconds": 600, "error": "video_no_media"}],
+            "windows": [
+                {"clip_requested_start": 0, "clip_seconds": 15},
+                {"clip_requested_start": 600, "clip_seconds": 15},
+                {"clip_requested_start": 1200, "clip_seconds": 15},
+            ],
+        }
+
+    monkeypatch.setattr(video_skill, "frames", fake_frames)
     result, images = video_frames.read_frames({
         "url": URL, "timestamps": [0, 600, 1200],
         "view": "detail", "crop": {"x": .5, "y": 0, "width": .5, "height": .5},
     }, time.monotonic() + 30)
-    assert calls == [(0, 15, 1080), (600, 15, 1080), (1200, 15, 1080)]
     assert result["ok"] and len(images) == 2
-    assert [f["requested_seconds"] for f in result["frames"]] == [0, 1200]
+    assert [f["requested_seconds"] for f in result["frames"]] == [0.0, 1200.0]
     assert result["failed"] == [{"requested_seconds": 600, "error": "video_no_media"}]
     assert result["scope"]["sampled_only"]
     assert len(result["scope"]["windows"]) == 3
@@ -181,28 +188,17 @@ def test_sparse_read_preserves_success_after_a_failed_window(monkeypatch, tmp_pa
     assert not list(tmp_path.glob("*.work-*"))
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="local media tools unavailable")
-def test_crop_is_taken_from_source_before_resize(tmp_path):
-    clip = tmp_path / "split.mp4"
-    subprocess.run([
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "color=c=red:s=320x240:r=1:d=2",
-        "-vf", "drawbox=x=160:y=0:w=160:h=240:color=blue:t=fill",
-        "-c:v", "mpeg4", str(clip),
-    ], check=True, timeout=20)
-    images = []
-    for name, x in (("left", 0.0), ("right", .5)):
-        data = video_frames.extract_frame(
-            clip, tmp_path / f"{name}.jpg", 0, time.monotonic() + 20,
-            view="detail", crop={"x": x, "y": 0, "width": .5, "height": 1},
-        )
-        images.append(data)
-    assert images[0] != images[1]
-    # Both regions are 160x240 source pixels, not an upscaled full frame.
-    for name in ("left", "right"):
-        out = subprocess.run([
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height", "-of", "csv=p=0",
-            str(tmp_path / f"{name}.jpg"),
-        ], check=True, capture_output=True, text=True, timeout=20)
-        assert out.stdout.strip() == "160,240"
+def test_missing_media_skill_fails_loudly_and_cleans_work(monkeypatch, tmp_path):
+    monkeypatch.setattr(video_frames, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(video_skill, "frames", lambda *a, **k: {
+        "ok": False, "error_code": "video_skill_unavailable",
+        "error": "clip_media.py is not installed",
+    })
+    result, images = video_frames.read_frames(
+        {"url": URL, "timestamps": [0]}, time.monotonic() + 20,
+    )
+    assert not result["ok"]
+    assert result["error_code"] == "video_skill_unavailable"
+    assert result["delivery"] == "no_frames"
+    assert images == {}
+    assert not list(tmp_path.glob("*.work-*"))

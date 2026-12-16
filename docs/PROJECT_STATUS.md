@@ -6,6 +6,36 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
+
+- **远程交付**：#858 已合并 `f2607d41`；#859 retarget 到 `main` 后合并 `bed28b8d`。Skill 两个提交 `6f02a45`、`ecc0782` 已推送到 `2002yy/z-skills` `fork/main`，本地原有 11 个已修改文件与 5 个未跟踪文件仍未提交、未动。Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入 `origin/main`（`bed28b8d`），提交 ASR 单点/健康诊断 `7cf7d149`、合并提交 `ee2a0565`，推送并创建 PR **#860**（`https://github.com/2002yy/study-agent/pull/860`）。首次 CI 查询 run `49747704718` head `ee2a0565` 进行中，未轮询。
+- **P1 ASR 单点**：`video_skill.asr_transcript()` 接管 SenseVoice 运行时、参数、结果解析与时间平移；`video_read._transcribe_media` 只保留共享计算槽预算后转调，删除 `video_read._run`。`src` 已无直接 yt-dlp/FFmpeg 调用。
+- **P2 `/health`**：新增脱敏 `video_skill` 能力字段（不暴露本机路径），前端类型同步；`test_api` 新增覆盖。
+- **P1 人工字幕 / YouTube / 语义验收**：
+  - YouTube `aircAruvnKk` 真实 metadata 40 秒超时，直接连接 `www.youtube.com:443` `ConnectTimeout`，无代理；阻塞于网络。
+  - Bilibili 热门 30 条 + 5 条搜索候选公开 `x/player/v2` 均无字幕轨；Skill 文档确认公开元数据无独立字幕轨/需登录态；未用 cookie、未绕过。
+  - 语义验收未执行：本机无本地视觉服务配置，未获付费模型调用授权；验收场景、自主行为判据与阻塞记录在 [VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md](research_quality/VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md)。没有把确定性编排测试当作语义验收。
+- **验证**：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_api`、`test_api_auth_required` → **129 passed**；Ruff 通过；无 L3、无付费调用。历史 Skill 测试 16/8、三文件 42 passed 保留有效。
+- **#846 复审**：`6291e767` + `73a078c8` 的搜索提供方并发准入与 browser lane 单槽/提前取消/诊断在当前 main 仍无对应实现，具有独立价值；R63P6 benchmark 资产依赖旧架构需另审。建议从当前 main 新建小分支只迁移这两笔并发改动，不合并旧分支。本批未改 #846。
+- **下一片**：取得明确模型与预算授权后，先用人物采访 + 一个动作教学视频执行真实语义验收；YouTube/人工字幕真实路径需网络或登录态安排；PR #860 等待 exact-head CI 结果。
+
+### 2026-12-16 续：保存重构、合并 #858/#859、OCR 接口与真实视频验收（P2，离线候选）
+
+- **分支与提交**：Study Agent 分支 `refactor/video-skill-media-execution-20261216`，基线 `main`/`origin/main` = `18f7764d`。`b6a1186a` 第一轮执行层收回；`af4240de` 合并 `origin/chatgpt/research-acceptance-media-20261216`（含 #858、#859）；`12af6e06` 接口版本检测、OCR 独立 JSON 入口、#859 测试适配层迁移。原有未跟踪文件未动。Skill 仓库 `main` 提交 `6f02a45`、`ecc0782`（仅本批新增/修改 4 文件）；原有 11 个已修改和 5 个未跟踪文件保持未提交；部署副本对应脚本/测试哈希一致。
+- **远程兼容**：#858 批次完成判定与验收测试进入分支并通过；#859 语音/OCR 独立失败语义完整保留（`speech_error`、`allow_ocr_only`、空语音不拼接 `[语音转写]`），其测试从已移除的 `video_read._run` 边界改为 mock `video_skill.metadata`，避免绕过适配层/触网。
+- **新增能力**：Skill `clip_media.py` 增加 `describe`（`clip-media/1` v1，列出 6 个操作）与 `ocr` 独立 JSON 操作，脱离 `--mock-analysis --skip-transcribe`；适配层 `media_skill_status` 启动/调用前探测并显式报 `video_skill_unavailable`/`video_skill_incompatible`（含 `missing_operations`，无旧实现回退），`src/api/app.py` lifespan 记录 warning。`asr_sensevoice.py` 识别 canonical 16k mono wav 并跳过二次 FFmpeg 提取（`audio_extracted` 统计）。
+- **真实无付费验收**：BV1Va4y167wd 30 秒窗口：`read_video` 18.1 秒成功，SenseVoice 2 段 187 字 + RapidOCR 10 段、完整性 11/11；`read_frames` overview 2 帧 640×361 与 detail 裁剪 1 帧 960×540 均成功；裁剪 wav 交 ASR 真实返回 `audio_extracted: false`。证据在 `D:/study-agent-validation/video-skill-acceptance-20261216/`（`video-read-report.json`、`frames-report.json`、`frames/`）。未调用付费模型。
+- **验证**：Skill 新/改测试 `test_clip_media.py` 16 + `test_asr_sensevoice.py` 8；三文件合集 42 passed。Study Agent 影响集（含 `test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_research_video_timeline`、`test_read_budget`、`test_tool_gateway_read_codes`、`test_browse_read`）**124 passed**；Ruff 通过；无 L3。详见 [VIDEO_SKILL_AUDIT_20261216.md](research_quality/VIDEO_SKILL_AUDIT_20261216.md)。
+- **去重核查**：`src` 已无直接 yt-dlp/FFmpeg 调用；#858/#859 未新增媒体执行代码；唯一剩余直接 Skill 脚本调用为 `video_read._transcribe_media` 调 `asr_sensevoice.py`（适配层封装，非重复实现）。下一片：可选把 ASR 调用并入 `video_skill` 单点；再补一条带人工字幕视频的无付费验收；按需把接口诊断加入 `/health`。
+
+### 2026-12-16 本地 Video Study Skill 审计与媒体执行层收回（P2，离线候选）
+
+- **基线**：`origin/main` = `18f7764d3318d726eb1dd54965562fc00fee4bb4`；本地 `main` 已快进到该提交。工作区保留原有未跟踪文件，新增本批未提交改动，未 push、未建 PR。
+- **审计结论**：本地 `video-study` Skill 实际只接受本地视频文件；URL 下载被文档明确交给 `z-video-downloader`（整段/播放列表，非限时分段 JSON）。Skill 已有 ASR、OCR、均匀抽帧/联系表/裁剪页面区，但没有跨运行媒体缓存；Study Agent 的读取结果缓存携带 `max_chars/scope/OCR 升级` 等证据语义，留在适配层。证据时间线/自主调查本来就不是媒体执行，保留在 Study Agent。详见 [VIDEO_SKILL_AUDIT_20261216.md](research_quality/VIDEO_SKILL_AUDIT_20261216.md)。
+- **改动**：在本地 Skill 规范副本与部署副本新增 `scripts/clip_media.py`（`metadata/subtitles/download/frames/trim-audio` JSON 协议）和 `tests/test_clip_media.py`；Study Agent `video_skill.py` 成为统一适配入口，`video_read.py` 删除 yt-dlp 直接调用，`video_frames.py` 删除采样分组/裁剪/FFmpeg 实现，`audio_read.py` 删除 FFmpeg 裁剪。规范 Skill 仓库原有未提交改动与部署副本 5 个漂移文件未触碰（`win_ocr.ps1` 部署副本较新，其余 4 个规范副本较新），未运行全量同步。
+- **验证**：Skill 新测试 `14 passed`；Study Agent 影响集（`test_video_skill/test_video_read/test_video_frames/test_media_cache_concurrency/test_media_resource_admission/test_audio_read/test_research_video_timeline/test_read_budget/test_tool_gateway_read_codes/test_browse_read`）`114 passed`；Ruff 通过；`git diff --check` 无空白错误。未做真实 Bilibili 联网验收，未跑 L3，无付费调用。
+- **已知限制 / 下一片**：OCR 仍通过 `video_study.py --mock-analysis --skip-transcribe --ocr-subtitles` prep 入口；`asr_sensevoice.py` 仍会对已裁剪 wav 再提取一次音频；真实视频链路验收未跑。下一片优先用一条公开短 Bilibili 视频做无付费真实链路验收，再补 OCR 专用 JSON 入口。
+
 ### 2026-12-15 社区搜索访问状态保真（P2，离线候选）
 
 - 基线 `be1d9c1`。主动补查社区复用站内浏览器，但只有显式指定平台保留

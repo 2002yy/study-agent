@@ -5,11 +5,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Barrier, Event
-from types import SimpleNamespace
 
 import pytest
 
-from src.web import audio_read, media_cache, video_read
+from src.web import audio_read, media_cache, video_read, video_skill
 
 URL = "https://www.bilibili.com/video/BV1Va4y167wd"
 
@@ -109,8 +108,9 @@ def test_ocr_waiter_upgrades_speech_without_retranscribing(monkeypatch, tmp_path
             yield ok
     monkeypatch.setattr(video_read, "media_section", observed)
     calls = []
-    monkeypatch.setattr(video_read, "_run", lambda *a, **kw:
-        SimpleNamespace(returncode=0, stdout='{"title":"T"}', stderr=""))
+    monkeypatch.setattr(video_skill, "metadata", lambda url, *, timeout: {
+        "ok": True, "meta": {"title": "T"},
+    })
     def subtitles(*a, **kw):
         calls.append("speech")
         entered.set()
