@@ -332,17 +332,21 @@ class DeferredReads:
             cancel_job = self._jobs.get(cancel_ticket) if isinstance(cancel_ticket, str) else None
             if cancel_job is None or not isinstance(cancel_ticket, str):
                 return {"ok": False, "error": "unknown read ticket"}
+            checkpoint_error = ""
             if not cancel_job.future.done() and self.on_cancelled is not None:
                 try:
                     self.on_cancelled(cancel_ticket)
                 except Exception as exc:
-                    return {"ok": False, "error": f"deferred cancellation checkpoint failed: {type(exc).__name__}: {exc}"}
+                    checkpoint_error = f"{type(exc).__name__}: {exc}"
             with self._lock:
                 if not cancel_job.future.done():
                     cancel_job.cancel.set()
                     cancel_job.future.cancel()
                 self._dispatch_locked()
-                return self._pending_result(cancel_ticket)
+                response = self._pending_result(cancel_ticket)
+                if checkpoint_error:
+                    response["deferred_checkpoint_error"] = checkpoint_error
+                return response
         if name == "web_read" and "async_ticket" in arguments:
             refused = self._control()
             if refused is not None:
