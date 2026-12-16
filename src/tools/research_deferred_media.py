@@ -1,4 +1,4 @@
-"""Run-local, opt-in deferred media reads. Tickets are not evidence."""
+"""Run-local, opt-in deferred reads. Tickets are not evidence."""
 from __future__ import annotations
 
 import json
@@ -10,13 +10,16 @@ from copy import deepcopy
 from dataclasses import dataclass
 from threading import Event
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from src.web.media_interrupt import MediaInterrupted, check_media_interrupt, media_interrupt_scope
 from src.web.read_budget import looks_like_media_url
 from src.web.tool_evidence import _public_url
 
 
-def deferred_tools(tools: list[dict[str, Any]], max_pending: int = 1) -> list[dict[str, Any]]:
+def deferred_tools(
+    tools: list[dict[str, Any]], max_pending: int = 1, *, allow_pages: bool = False,
+) -> list[dict[str, Any]]:
     """Extend only the experimental autonomous tool schema."""
     result = deepcopy(tools)
     read = next(tool["function"] for tool in result if tool["function"]["name"] == "web_read")
@@ -38,12 +41,25 @@ def deferred_tools(tools: list[dict[str, Any]], max_pending: int = 1) -> list[di
         "repeat its exact read arguments. Waits within the existing research deadline.",
     }
     result.append({"type": "function", "function": submit})
+    if allow_pages:
+        page = deepcopy(submit)
+        page["name"] = "research_page_submit"
+        page["description"] = (
+            "Start an independent public page read in explicit http or browse mode. "
+            "Shares the bounded deferred queue with media. No browser_view, automatic "
+            "routing or standalone comments mode. Continue independent work, then collect "
+            "with web_read and the exact original arguments plus async_ticket."
+        )
+        page["parameters"]["properties"]["mode"]["enum"] = ["http", "browse"]
+        page["parameters"]["properties"].pop("browser_view", None)
+        result.append({"type": "function", "function": page})
     result.append({
         "type": "function",
         "function": {
             "name": "research_media_cancel",
-            "description": "Request cancellation of one media ticket, not the whole research. "
-                           "Collect the ticket afterwards; completed evidence is preserved.",
+            "description": "Request cancellation of one deferred ticket, not the whole research. "
+                           "Collect the ticket afterwards; completed evidence is preserved. "
+                           "Running page reads may need to finish within their original timeout.",
             "parameters": {
                 "type": "object",
                 "properties": {"async_ticket": {"type": "string"}},
@@ -72,6 +88,8 @@ class DeferredMedia:
         cancelled: Callable[[], bool],
         deadline: float,
         max_pending: int = 1,
+        *,
+        allow_pages: bool = False,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
@@ -79,6 +97,7 @@ class DeferredMedia:
         self.deadline = deadline
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-media")
         self.max_pending = max(1, min(4, max_pending))
+        self.allow_pages = allow_pages
         self._jobs: dict[str, _MediaJob] = {}
         self.run_token = uuid4().hex
         self.sequence = 0
@@ -97,11 +116,22 @@ class DeferredMedia:
     def state_line(self) -> str:
         """Re-emit all authoritative handles after context compression."""
         return "\n".join(
-            f"Deferred media is {self._phase(job)}; not yet admitted to planner evidence. "
+            f"Deferred {self._kind(job.arguments)} is {self._phase(job)}; not yet admitted to planner evidence. "
             "Collect with web_read arguments: "
             + json.dumps({**job.arguments, "async_ticket": ticket}, ensure_ascii=False)
             for ticket, job in self._jobs.items()
         )
+
+    @staticmethod
+    def _kind(arguments: dict[str, Any]) -> str:
+        return "page" if arguments.get("mode") in {"http", "browse"} else "media"
+
+    @staticmethod
+    def _host(arguments: dict[str, Any]) -> str:
+        try:
+            return (urlparse(str(arguments.get("url") or "")).hostname or "").casefold().rstrip(".")
+        except ValueError:
+            return ""
 
     @staticmethod
     def _cancelled_result() -> dict[str, Any]:
@@ -147,7 +177,7 @@ class DeferredMedia:
     def _capacity_result(self) -> dict[str, Any]:
         return {"ok": False, "status": "pending", "reason": "media_tickets_full",
                 "pending_tickets": [self._pending_result(ticket) for ticket in self._jobs],
-                "message": "Collect outstanding media tickets before adding more or doing synchronous media work."}
+                "message": "Collect outstanding tickets before adding more or doing competing synchronous work."}
 
     @staticmethod
     def _media(name: str, arguments: dict[str, Any]) -> bool:
@@ -159,10 +189,35 @@ class DeferredMedia:
             )
         )
 
+    def _conflicting_page_jobs(self, name: str, arguments: dict[str, Any]) -> list[str]:
+        """Keep deferred page reads inside the original per-run resource limits.
+
+        Explicit HTTP reads can overlap other hosts; auto may upgrade to browse.
+        Reserve the whole matching lane rather than inventing a second host counter.
+        """
+        if not self.allow_pages or name != "web_read":
+            return []
+        mode = str(arguments.get("mode") or "auto").strip().lower()
+        host = self._host(arguments)
+        conflicts = []
+        for ticket, job in self._jobs.items():
+            if job.future.done() or self._kind(job.arguments) != "page":
+                continue
+            deferred_mode = job.arguments["mode"]
+            if deferred_mode == "browse" and mode in {"auto", "browse"}:
+                conflicts.append(ticket)
+            elif deferred_mode == "http" and mode in {"auto", "http", "comments"}:
+                job_host = self._host(job.arguments)
+                if not host or not job_host or host == job_host:
+                    conflicts.append(ticket)
+        return conflicts
+
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.closed:
             return {"ok": False, "error": "deferred media run is closed"}
-        if name == "research_media_submit":
+        if name == "research_page_submit" and not self.allow_pages:
+            return {"ok": False, "error": "deferred page reads are disabled"}
+        if name in {"research_media_submit", "research_page_submit"}:
             refused = self._control()
             if refused is not None:
                 return refused
@@ -170,8 +225,17 @@ class DeferredMedia:
                 valid_url = _public_url(arguments.get("url"))
             except ValueError:
                 valid_url = ""
-            if arguments.get("mode") not in {"video", "audio"} or not valid_url or "async_ticket" in arguments:
-                return {"ok": False, "error": "deferred media requires an explicit public video/audio read"}
+            mode = arguments.get("mode")
+            if not valid_url or "async_ticket" in arguments:
+                return {"ok": False, "error": "deferred read requires a public URL without an existing ticket"}
+            if name == "research_media_submit":
+                if mode not in {"video", "audio"}:
+                    return {"ok": False, "error": "deferred media requires explicit video/audio mode"}
+            elif (
+                mode not in {"http", "browse"} or "browser_view" in arguments
+                or (mode == "http" and looks_like_media_url(str(arguments.get("url") or "")))
+            ):
+                return {"ok": False, "error": "deferred page requires independent explicit http/browse mode"}
             for ticket, job in self._jobs.items():
                 if job.arguments == arguments:
                     return self._pending_result(ticket)
@@ -230,6 +294,13 @@ class DeferredMedia:
         if self.pending() and self._media(name, arguments):
             refused = self._control()
             return refused if refused is not None else self._capacity_result()
+        conflicts = self._conflicting_page_jobs(name, arguments)
+        if conflicts:
+            refused = self._control()
+            if refused is not None:
+                return refused
+            return {"ok": False, "status": "pending", "reason": "deferred_resource_busy",
+                    "pending_tickets": [self._pending_result(ticket) for ticket in conflicts]}
         return self.execute(name, arguments)
 
     def close(self) -> list[dict[str, Any]]:
