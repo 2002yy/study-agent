@@ -9,6 +9,7 @@ from contextvars import copy_context
 from copy import deepcopy
 from typing import Any, Callable
 
+from src.web.media_interrupt import MediaInterrupted, check_media_interrupt, media_interrupt_scope
 from src.web.read_budget import looks_like_media_url
 from src.web.tool_evidence import _public_url
 
@@ -83,7 +84,17 @@ class DeferredMedia:
         if self.cancelled():
             return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
         try:
-            return self.execute("web_read", arguments)
+            with media_interrupt_scope(self.cancelled, self.deadline):
+                check_media_interrupt()
+                result = self.execute("web_read", arguments)
+                # Preserve a genuine completed result, but don't misreport a
+                # swallowed cancellation as an ordinary provider failure.
+                if not result.get("ok"):
+                    check_media_interrupt()
+                return result
+        except MediaInterrupted as exc:
+            status = "cancelled" if exc.reason == "user_cancelled" else "budget_exhausted"
+            return {"ok": False, "status": status, "reason": exc.reason}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
