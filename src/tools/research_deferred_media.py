@@ -1,7 +1,9 @@
 """Run-local, opt-in deferred media reads. Tickets are not evidence."""
 from __future__ import annotations
 
+import json
 import time
+from uuid import uuid4
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextvars import copy_context
 from copy import deepcopy
@@ -51,10 +53,23 @@ class DeferredMedia:
         self.future: Future[dict[str, Any]] | None = None
         self.arguments: dict[str, Any] = {}
         self.ticket = ""
+        self.run_token = uuid4().hex
         self.sequence = 0
+        self.closed = False
 
     def pending(self) -> bool:
         return self.future is not None
+
+    def state_line(self) -> str:
+        """Re-emit the authoritative handle after context compression."""
+        if self.future is None:
+            return ""
+        phase = "ready for collection" if self.future.done() else "running"
+        args = {**self.arguments, "async_ticket": self.ticket}
+        return (
+            f"Deferred media is {phase}; not yet admitted to planner evidence. "
+            "Collect with web_read arguments: " + json.dumps(args, ensure_ascii=False)
+        )
 
     def _control(self) -> dict[str, Any] | None:
         if self.cancelled():
@@ -72,6 +87,7 @@ class DeferredMedia:
 
     def _pending_result(self) -> dict[str, Any]:
         return {"ok": False, "status": "pending", "async_ticket": self.ticket,
+                "collect_arguments": {**deepcopy(self.arguments), "async_ticket": self.ticket},
                 "reason": "collect_media_ticket",
                 "message": "Repeat the submitted web_read arguments with async_ticket to collect."}
 
@@ -86,6 +102,8 @@ class DeferredMedia:
         )
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.closed:
+            return {"ok": False, "error": "deferred media run is closed"}
         if name == "research_media_submit":
             refused = self._control()
             if refused is not None:
@@ -99,11 +117,16 @@ class DeferredMedia:
             if arguments.get("mode") not in {"video", "audio"} or not valid_url or "async_ticket" in arguments:
                 return {"ok": False, "error": "deferred media requires an explicit public video/audio read"}
             self.sequence += 1
-            self.ticket = f"M{self.sequence:04d}"
+            self.ticket = f"M{self.run_token}-{self.sequence:04d}"
             self.arguments = deepcopy(arguments)
             # The existing gate admits the actual read in the worker; the
             # control call itself never spends or reserves a second read.
-            self.future = self.pool.submit(copy_context().run, self._run, deepcopy(arguments))
+            try:
+                self.future = self.pool.submit(copy_context().run, self._run, deepcopy(arguments))
+            except RuntimeError:
+                self.arguments = {}
+                self.ticket = ""
+                return {"ok": False, "error": "deferred media worker unavailable"}
             return self._pending_result()
         if name == "web_read" and "async_ticket" in arguments:
             refused = self._control()
@@ -127,6 +150,9 @@ class DeferredMedia:
 
     def close(self) -> list[dict[str, Any]]:
         """Drain the owned worker before finalizing; preserve uncollected real results."""
+        if self.closed:
+            return []
+        self.closed = True
         try:
             if self.future is None:
                 return []
