@@ -74,7 +74,10 @@ def _terminate_tree(process: subprocess.Popen[str]) -> None:
         pass
     finally:
         if process.poll() is None:
-            process.kill()
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
         # Drain captured pipes after termination; an escaped descendant
         # can retain handles, so pipe draining itself must remain bounded.
         try:
@@ -89,7 +92,9 @@ def run_media_process(
     """Run a Skill command, with scoped cancellation and a bounded deadline."""
     scope = _SCOPE.get()
     if scope is None:
-        return subprocess.run(command, input=input, timeout=timeout, **kwargs)
+        if input is not None:
+            kwargs["input"] = input
+        return subprocess.run(command, timeout=timeout, **kwargs)
     check_media_interrupt()
     deadline = min(scope[1], time.monotonic() + timeout)
     options = dict(kwargs)
