@@ -12,15 +12,15 @@ from src.web.http_admission import HttpAdmission, _limit
 
 # Initial bounded defaults; tune per deployment/provider after measuring limits.
 SEARCH_PROVIDER_DEFAULTS: dict[str, int] = {
-    "searxng": 4,
+    "searxng": 6,
     "bing_rss": 3,
     "duckduckgo_html": 1,
     "deepseek": 4,
 }
-SEARCH_GLOBAL_DEFAULT = 8
+SEARCH_GLOBAL_DEFAULT = 12
 SEARCH_PER_PROVIDER_FALLBACK = 4
-_SEARCH_GLOBAL_MAX = 16
-_SEARCH_PROVIDER_MAX = 8
+_SEARCH_GLOBAL_MAX = 32
+_SEARCH_PROVIDER_MAX = 16
 
 
 def provider_search_limit(provider: str, default: int) -> int:
