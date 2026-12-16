@@ -1212,16 +1212,41 @@ class PersistentWebToolAgent(WebToolAgent):
             answer_deadline=answer_deadline, run_id=(run.id if run else ""),
         )
 
+    def _autonomous_resource(self, name: str, arguments: dict[str, Any]) -> str:
+        """Independent outer lanes; stateful evidence tools remain barriers."""
+        if not _env_flag("WEB_AUTONOMOUS_RESOURCE_LANES", True):
+            return ""
+        if name == "video_frames":
+            # The visual workspace admits only one pending batch. Serialize
+            # sampling with media reads; observation/delivery remain barriers.
+            return "media"
+        if name != "web_read":
+            return ""
+        classify = getattr(self.gateway, "autonomous_read_resource", None)
+        if not callable(classify):
+            return ""
+        resource = classify(
+            str(arguments.get("mode", "auto") or "auto"),
+            str(arguments.get("url", "") or ""),
+            include_discussion=bool(arguments.get("include_discussion", False)),
+        )
+        return resource if resource in {"http", "browser", "media", "comments"} else ""
+
     def _autonomous_parallel_safe(
         self, name: str, arguments: dict[str, Any],
     ) -> bool:
-        """Page reads may overlap; search overlap is opt-in on shared providers."""
-
-        if name == "web_read":
-            return self._parallel_read_safe(name, arguments)
+        """Only independent retrieval may overlap; search remains opt-in."""
         if name == "web_search":
             return _env_flag("WEB_AUTONOMOUS_PARALLEL_SEARCH", False)
-        return False
+        if self._autonomous_resource(name, arguments):
+            return True
+        return name == "web_read" and self._parallel_read_safe(name, arguments)
+
+    def _autonomous_parallel_key(self, name: str, arguments: dict[str, Any]) -> str:
+        resource = self._autonomous_resource(name, arguments)
+        if resource in {"browser", "media", "comments"}:
+            return f"resource:{resource}"
+        return _parallel_resource_key(name, arguments)
 
     def _resolve_autonomous(
         self,
@@ -1422,11 +1447,16 @@ class PersistentWebToolAgent(WebToolAgent):
                     auxiliary_model_calls=gate.local_vision_calls,
                     max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
                     parallel_safe=self._autonomous_parallel_safe,
-                    parallel_key=_parallel_resource_key,
+                    parallel_key=self._autonomous_parallel_key,
                     max_parallel_per_key=_parallel_host_limit(),
-                    parallel_key_limits={"search": _env_int(
-                        "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 8, minimum=1, maximum=16,
-                    )},
+                    parallel_key_limits={
+                        "search": _env_int(
+                            "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 8, minimum=1, maximum=16,
+                        ),
+                        "resource:browser": 1,
+                        "resource:media": 1,
+                        "resource:comments": 1,
+                    },
                     state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),
                     should_cancel=execution.should_cancel,
