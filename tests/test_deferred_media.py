@@ -839,18 +839,15 @@ def test_dispatch_worker_exception_releases_slot_and_starts_next():
         assert queued["phase"] == "queued"
         release.set()
         assert next_started.wait(5)
-        import pytest
-        with pytest.raises(RuntimeError, match="fixture worker exception"):
-            manager("web_read", first["collect_arguments"])
+        failed = manager("web_read", first["collect_arguments"])
+        assert failed["ok"] is False and "fixture worker exception" in failed["error"]
         assert manager("web_read", queued["collect_arguments"])["ok"]
-        # Collect failed future still raises, but its resource was released.
+        # Failed work is collectable and its resource was released.
         with manager.admission.acquire(
             read_resource_keys("web_read", ARGS), deadline=time.monotonic() + 5,
             cancelled=lambda: False, wait=False,
         ) as reason:
             assert not reason
-        # Remove the synthetic exception future to avoid raising again at teardown.
-        del manager._jobs[first["async_ticket"]]
     finally:
         release.set()
         manager.close()
