@@ -525,6 +525,20 @@ class WebLookupService:
             operation_id=operation_id,
         )
 
+    def record_deferred_read_request(
+        self, run_id: str, *, operation_id: str, ticket: str, arguments: dict[str, Any],
+    ) -> None:
+        self.repository.record_deferred_read_request(
+            run_id, operation_id=operation_id, ticket=ticket, arguments=arguments,
+        )
+
+    def record_deferred_read_disposition(
+        self, run_id: str, *, operation_id: str, ticket: str, disposition: str,
+    ) -> None:
+        self.repository.record_deferred_read_disposition(
+            run_id, operation_id=operation_id, ticket=ticket, disposition=disposition,
+        )
+
     def record_deferred_read_completion(
         self, run_id: str, *, operation_id: str, ticket: str, call: dict[str, Any],
     ) -> None:
