@@ -676,3 +676,193 @@ def test_queued_media_does_not_reserve_media_slot_behind_page():
     finally:
         release.set()
         manager.close()
+
+
+def test_resource_dispatch_skips_blocked_media_and_refills_without_model_call():
+    media_started, page_started, browse_started, second_started = (Event() for _ in range(4))
+    release_media, release_page, release_browse = (Event() for _ in range(3))
+    lock = Lock()
+    active = 0
+    peak = 0
+    scope = ContextVar("dispatch-test-scope", default="")
+    contexts = {}
+
+    def execute(name, args):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            contexts[args["url"]] = scope.get()
+        try:
+            if args == ARGS:
+                media_started.set()
+                assert release_media.wait(5)
+            elif args == ARGS_B:
+                second_started.set()
+            elif args == PAGE:
+                page_started.set()
+                assert release_page.wait(5)
+            elif args == BROWSE:
+                browse_started.set()
+                assert release_browse.wait(5)
+            return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+        finally:
+            with lock:
+                active -= 1
+
+    gate = _gate(execute, reads=8)
+    manager = _manager(gate, allow_pages=True, max_pending=4, workers=3)
+    try:
+        scope.set("first")
+        first = manager("research_read_submit", ARGS)
+        assert media_started.wait(5)
+        scope.set("second")
+        second = manager("research_read_submit", ARGS_B)
+        assert second["phase"] == "queued"
+        scope.set("page")
+        page = manager("research_read_submit", PAGE)
+        scope.set("browse")
+        browse = manager("research_read_submit", BROWSE)
+        assert page_started.wait(5) and browse_started.wait(5)
+        assert not second_started.is_set()
+        assert gate.snapshot()["reads"] == 3
+        release_media.set()
+        # No model call, submit, collect or foreground activity triggers this refill.
+        assert second_started.wait(5)
+        release_page.set()
+        release_browse.set()
+        for ticket in (first, second, page, browse):
+            assert manager("web_read", ticket["collect_arguments"])["ok"]
+        assert peak == 3
+        assert contexts == {ARGS["url"]: "first", ARGS_B["url"]: "second",
+                            PAGE["url"]: "page", BROWSE["url"]: "browse"}
+        assert gate.snapshot()["reads"] == 4
+    finally:
+        release_media.set()
+        release_page.set()
+        release_browse.set()
+        manager.close()
+
+
+def test_foreground_resource_release_automatically_dispatches_queued_read():
+    foreground_started, foreground_release, page_started = Event(), Event(), Event()
+    foreground = {"url": "https://example.org/foreground", "mode": "http"}
+
+    def execute(name, args):
+        if args == foreground:
+            foreground_started.set()
+            assert foreground_release.wait(5)
+        elif args == PAGE:
+            page_started.set()
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, allow_pages=True, max_pending=3, host_limit=1, workers=2)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fg = pool.submit(manager, "web_read", foreground)
+            try:
+                assert foreground_started.wait(5)
+                page = manager("research_read_submit", PAGE)
+                assert page["phase"] == "queued"
+                assert manager._running == 0
+                browse = manager("research_read_submit", BROWSE)
+                assert manager("web_read", browse["collect_arguments"])["ok"]
+                assert not page_started.is_set()
+            finally:
+                foreground_release.set()
+            assert fg.result(timeout=5)["ok"]
+        assert page_started.wait(5)
+        assert manager("web_read", page["collect_arguments"])["ok"]
+        assert gate.snapshot()["reads"] == 3
+    finally:
+        foreground_release.set()
+        manager.close()
+
+
+def test_dispatch_cancel_queued_does_not_execute_or_hold_slot():
+    started, release, page_started = Event(), Event(), Event()
+    calls = []
+
+    def execute(name, args):
+        calls.append(args["url"])
+        if args == ARGS:
+            started.set()
+            assert release.wait(5)
+        elif args == PAGE:
+            page_started.set()
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, allow_pages=True, max_pending=3, workers=2)
+    try:
+        first = manager("research_read_submit", ARGS)
+        assert started.wait(5)
+        queued = manager("research_read_submit", ARGS_B)
+        assert queued["phase"] == "queued"
+        manager("research_read_cancel", {"async_ticket": queued["async_ticket"]})
+        cancelled = manager("web_read", queued["collect_arguments"])
+        assert cancelled["reason"] == "read_ticket_cancelled"
+        page = manager("research_read_submit", PAGE)
+        assert page_started.wait(5)
+        release.set()
+        assert manager("web_read", first["collect_arguments"])["ok"]
+        assert manager("web_read", page["collect_arguments"])["ok"]
+        assert ARGS_B["url"] not in calls
+        assert gate.snapshot()["reads"] == 2
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_dispatch_worker_exception_releases_slot_and_starts_next():
+    from src.tools.research_read_admission import read_resource_keys
+
+    first_started, release, next_started = Event(), Event(), Event()
+    gate = _gate(lambda name, args: {"ok": True, "url": args["url"]})
+    manager = _manager(gate, allow_pages=True, max_pending=3, workers=2)
+    original = manager._run
+
+    def fail_first(args, cancel):
+        if args == ARGS:
+            first_started.set()
+            assert release.wait(5)
+            raise RuntimeError("fixture worker exception")
+        next_started.set()
+        return original(args, cancel)
+
+    manager._run = fail_first
+    try:
+        first = manager("research_read_submit", ARGS)
+        assert first_started.wait(5)
+        queued = manager("research_read_submit", ARGS_B)
+        assert queued["phase"] == "queued"
+        release.set()
+        assert next_started.wait(5)
+        import pytest
+        with pytest.raises(RuntimeError, match="fixture worker exception"):
+            manager("web_read", first["collect_arguments"])
+        assert manager("web_read", queued["collect_arguments"])["ok"]
+        # Collect failed future still raises, but its resource was released.
+        with manager.admission.acquire(
+            read_resource_keys("web_read", ARGS), deadline=time.monotonic() + 5,
+            cancelled=lambda: False, wait=False,
+        ) as reason:
+            assert not reason
+        # Remove the synthetic exception future to avoid raising again at teardown.
+        del manager._jobs[first["async_ticket"]]
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_dispatch_worker_count_is_bounded_by_tickets_and_media_only_mode():
+    gate = _gate(lambda name, args: {"ok": True})
+    media = _manager(gate, max_pending=4, workers=4)
+    pages = _manager(gate, allow_pages=True, max_pending=2, workers=4)
+    try:
+        assert media.workers == 1
+        assert pages.workers == 2
+    finally:
+        media.close()
+        pages.close()
