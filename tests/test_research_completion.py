@@ -61,6 +61,29 @@ def test_zero_result_search_is_not_proof_of_nonexistence() -> None:
     assert "platform" in message
 
 
+def test_busy_provider_search_is_recoverable_not_zero_results() -> None:
+    evidence = [
+        {
+            "name": "web_search",
+            "arguments": {"query": "obscure thing"},
+            "result": {
+                "status": "unavailable",
+                "reason": "providers_busy",
+                "recoverable": True,
+                "results": [],
+            },
+        }
+    ]
+    message = research_completion_gap(
+        evidence, "I could not find anything.", "stop"
+    )
+    assert message is not None
+    assert "temporarily busy" in message
+    assert "not zero results" in message
+    assert "retry" in message and "provider" in message
+    assert "All searches returned zero results" not in message
+
+
 def test_found_candidates_but_read_nothing_is_continued() -> None:
     message = research_completion_gap(
         [_search("godot jolt", ["https://docs.example/jolt"])],

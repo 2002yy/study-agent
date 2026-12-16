@@ -297,6 +297,11 @@ Rules:
   returned only navigation/challenge text, retry once with mode="browse" or
   read another candidate; a failed tool is not a failed research task. If every
   route fails, name the source and the access problem that blocked it.
+- If a web_search result says recoverable=true / providers_busy, search
+  providers were temporarily busy (resource contention). This is not an empty
+  search and does not prove absence. Choose whether to retry after a pause or
+  other work, use another provider/site_key, or change the query or source route;
+  do not end research solely because providers were busy.
 - After context compression, use research_recall with the source_id shown in
   research_state (S01, S02...) to fetch the stored body again; pass a read_id
   (R01, R02...) when one section or video window is what you need. Recall is
