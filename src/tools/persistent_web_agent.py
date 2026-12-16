@@ -36,6 +36,7 @@ from src.tools.research_budget import (
     autonomous_budget,
     autonomous_deep_enabled,
     research_route_signatures,
+    research_information_signatures,
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
 from src.tools.research_deferred_reads import DeferredReads, deferred_tools
@@ -630,6 +631,7 @@ class _AutonomousExecution:
     repeated_advice_reviewed: bool = False
     stall_reviews: int = 0
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
+    last_round_information: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
     round_call_count: int = 0
     synthesis_started: bool = False
@@ -751,7 +753,7 @@ class _AutonomousExecution:
                     "No admitted source body supports the proposed answer. "
                     "Find and read the material evidence, or report the concrete blocker."
                 )
-        paths = research_route_signatures(all_evidence)
+        paths = research_information_signatures(all_evidence)
         if not gap and (proposed_completion or ready or coverage or self.synthesis_started):
             if not self.synthesis_started:
                 self.synthesis_started = True
@@ -848,6 +850,7 @@ class _AutonomousExecution:
     ) -> str:
         all_evidence = [*self.checkpoint_resume, *evidence]
         paths = research_route_signatures(all_evidence)
+        information = research_information_signatures(all_evidence)
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
         # Deferred tickets and resource-busy responses are not attempted
@@ -866,11 +869,12 @@ class _AutonomousExecution:
             )
             for row in recent_calls if isinstance(row, dict)
         )
-        if paths - self.last_round_paths:
+        if information - self.last_round_information:
             self.repeated_rounds = 0
         elif retrieval_round:
             self.repeated_rounds += 1
         self.last_round_paths = paths
+        self.last_round_information = information
         state = build_research_state(
             all_evidence,
             next_round=next_round,
@@ -890,7 +894,8 @@ class _AutonomousExecution:
             self.stall_reviews += 1
         if self.repeated_rounds >= 6:
             warning = (
-                "Strategy review: repeated effective retrieval routes have produced no changed outcome. "
+                "Strategy review: repeated retrievals have added no observable information. "
+                "Different queries returning the same candidate URLs or repeated identical bodies do not count as progress. "
                 "Identify which material claim remains unresolved and why the previous route failed. "
                 "Try a genuinely different permitted route if it can change the answer "
                 "(original source, alternate platform/language, version, deeper section, or counterexample). "
@@ -942,7 +947,7 @@ class _AutonomousExecution:
             return None
         self.stop.setdefault(
             "completion_gap",
-            "Repeated effective retrieval routes without a changed outcome even after "
+            "Repeated retrievals without observable information gain even after "
             "strategy review; investigate a different route on resume.",
         )
         return "repeated_routes"
@@ -959,6 +964,7 @@ class _AutonomousExecution:
             "repeated_rounds": self.repeated_rounds,
             "stall_reviews": self.stall_reviews,
             "distinct_route_outcomes": len(self.last_round_paths),
+            "distinct_information_signals": len(self.last_round_information),
             "synthesis_started": self.synthesis_started,
             "synthesis_ready": bool(self.stop.get("synthesis_ready")),
             "synthesis_outline": str(self.stop.get("synthesis_outline") or ""),
