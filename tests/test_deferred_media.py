@@ -1,5 +1,7 @@
 """Deferred media contract: bounded ownership, actual read evidence and cleanup."""
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import ContextVar
+from types import SimpleNamespace
 from threading import Event
 import time
 
@@ -169,5 +171,90 @@ def test_exhausted_control_quota_does_not_discard_completed_read():
         rows = manager.close()
         assert len(rows) == 1 and rows[0]["result"]["ok"]
         assert gate.snapshot()["tool_calls"] == 2
+    finally:
+        manager.close()
+
+
+def test_collect_waits_internally_instead_of_consuming_another_control_round(monkeypatch):
+    gate = _gate(lambda name, args: {"ok": True, "url": args["url"], "content": "Body"})
+    manager = _manager(gate)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+        waits = []
+
+        def result(timeout=None):
+            waits.append(timeout)
+            if len(waits) <= 2:
+                raise FutureTimeout()
+            return expected
+
+        monkeypatch.setattr(future, "result", result)
+        collected = manager("web_read", pending["collect_arguments"])
+        assert collected == expected
+        assert len(waits) == 3 and all(0 < wait <= 0.25 for wait in waits)
+        assert gate.snapshot()["tool_calls"] == 3  # submit, actual read, collect
+        assert not manager.pending()
+    finally:
+        manager.close()
+
+
+def test_collect_observes_cancel_during_wait_and_preserves_owned_result(monkeypatch):
+    cancelled = Event()
+    manager = _manager(_gate(lambda name, args: {"ok": True}), cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+
+        def result(timeout=None):
+            if timeout is None:
+                return expected
+            assert 0 < timeout <= 0.25
+            cancelled.set()
+            raise FutureTimeout()
+
+        monkeypatch.setattr(future, "result", result)
+        assert manager("web_read", pending["collect_arguments"]) == {
+            "ok": False, "status": "cancelled", "reason": "user_cancelled",
+        }
+        assert manager.pending()
+        assert manager.close()[0]["result"] == expected
+    finally:
+        manager.close()
+
+
+def test_collect_respects_remaining_deadline_without_losing_ticket(monkeypatch):
+    manager = _manager(_gate(lambda name, args: {"ok": True}))
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+        clock = [100.0]
+        manager.deadline = 100.125
+        monkeypatch.setattr(
+            "src.tools.research_deferred_media.time",
+            SimpleNamespace(monotonic=lambda: clock[0]),
+        )
+        waits = []
+
+        def result(timeout=None):
+            if timeout is None:
+                return expected
+            waits.append(timeout)
+            clock[0] += timeout
+            raise FutureTimeout()
+
+        monkeypatch.setattr(future, "result", result)
+        assert manager("web_read", pending["collect_arguments"]) == {
+            "ok": False, "status": "budget_exhausted", "reason": "wall_time",
+        }
+        assert waits == [0.125]
+        assert manager.pending()
+        assert manager.close()[0]["result"] == expected
     finally:
         manager.close()
