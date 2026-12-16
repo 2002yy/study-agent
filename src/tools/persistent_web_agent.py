@@ -1333,6 +1333,11 @@ class PersistentWebToolAgent(WebToolAgent):
                     # reads and unresolved gaps stay on this identity instead of
                     # forking a second run that would pay for them again.
                     run = service.get(resumed_run_id)
+                    stored_context = getattr(run, "research_context", None)
+                    if isinstance(stored_context, dict):
+                        for field_name in ("deferred_read_completions", "deferred_read_requests", "deferred_read_dispositions"):
+                            prior_state[field_name] = stored_context.get(field_name) or {}
+                        prior_state.setdefault("query", str(getattr(run, "query", "") or ""))
                 else:
                     create_kwargs: dict[str, Any] = {
                         "owner_thread_id": owner_thread_id,
