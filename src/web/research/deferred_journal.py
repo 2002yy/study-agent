@@ -28,6 +28,7 @@ def merge_deferred_journal(
     trace = _dict(merged.get("tool_trace"))
     calls = trace.get("calls")
     stored = {_read_key(call) for call in calls} if isinstance(calls, list) else set()
+    stored.discard(None)
     completed = _dict(durable.get("deferred_read_completions"))
     requested = _dict(durable.get("deferred_read_requests"))
     dispositions = _dict(durable.get("deferred_read_dispositions"))
