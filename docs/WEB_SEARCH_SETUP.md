@@ -56,9 +56,9 @@ retain their own shared browser admission. Provider defaults differ by service
 characteristic instead of using one limit for every provider:
 
 ```env
-WEB_SEARCH_GLOBAL_MAX_CALLS=8
+WEB_SEARCH_GLOBAL_MAX_CALLS=12
 WEB_SEARCH_GLOBAL_MAX_PER_PROVIDER=4
-WEB_SEARCH_SEARXNG_MAX_CALLS=4
+WEB_SEARCH_SEARXNG_MAX_CALLS=6
 WEB_SEARCH_BING_RSS_MAX_CALLS=3
 WEB_SEARCH_DUCKDUCKGO_HTML_MAX_CALLS=1
 WEB_SEARCH_DEEPSEEK_MAX_CALLS=4
@@ -66,10 +66,20 @@ WEB_SEARCH_DEEPSEEK_MAX_CALLS=4
 
 The initial defaults are bounded choices, not measured provider limits: tune them for the
 deployment's local SearXNG capacity, endpoint rate limits and latency. Global calls are
-bounded 1-16 and per-provider calls 1-8. When a provider remains busy after a short wait,
+bounded 1-32 and per-provider calls 1-16. When a provider remains busy after a short wait,
 it is skipped as `provider_busy` so enabled fallback providers still run. The optional
 browser lane allows one in-flight lane per process and reports `browser_lane_busy` when
 the slot is occupied; a full fast result list does not cancel that lane by count alone.
+
+Autonomous research dispatch defaults to 16 simultaneous eligible tools (1-32);
+same request-host reads default to 4 (1-8). With the explicit search-parallel
+switch enabled, searches have an independent default of 8 (1-16) within that
+total. HTTP connection admission defaults to 32 globally and 8 per host.
+These are candidate limits, not throughput measurements. Browser-first,
+explicit browser and media operations retain their existing serialization;
+ordinary auto reads with browser upgrade enabled also remain conservative.
+Provider request caps, model spend caps and research wall-clock limits do not
+increase with worker capacity.
 
 The search budget is shared across sequential provider fallbacks. These 12/20-second limits now
 describe the quick-query path only. Explicit “研究/调查/验证/比较” intent is being repaired under
