@@ -288,3 +288,135 @@ def test_worker_propagates_media_cancel_scope_to_actual_read():
     finally:
         cancelled.set()
         manager.close()
+
+
+ARGS_B = {"url": "https://example.org/second.mp3", "mode": "audio"}
+ARGS_C = {"url": "https://example.org/third.mp3", "mode": "audio"}
+
+
+def test_multiple_tickets_share_one_worker_and_capacity():
+    started, release, second_started = Event(), Event(), Event()
+    executed = []
+
+    def execute(name, args):
+        executed.append(args["url"])
+        if args == ARGS:
+            started.set()
+            assert release.wait(5)
+        else:
+            second_started.set()
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, max_pending=2)
+    try:
+        first = manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        second = manager("research_media_submit", ARGS_B)
+        assert second["phase"] == "queued"
+        assert not second_started.is_set()
+        assert first["async_ticket"] != second["async_ticket"]
+        assert manager("research_media_submit", ARGS_B)["async_ticket"] == second["async_ticket"]
+        full = manager("research_media_submit", ARGS_C)
+        assert full["reason"] == "media_tickets_full" and len(full["pending_tickets"]) == 2
+        assert all(ticket["async_ticket"] in manager.state_line() for ticket in (first, second))
+        assert not manager("web_read", {**ARGS, "async_ticket": second["async_ticket"]})["ok"]
+        release.set()
+        # Collect in reverse submission order; results retain their own identity.
+        assert manager("web_read", second["collect_arguments"])["url"] == ARGS_B["url"]
+        assert manager.pending()
+        assert manager("web_read", first["collect_arguments"])["url"] == ARGS["url"]
+        assert executed == [ARGS["url"], ARGS_B["url"]]
+        assert gate.snapshot()["reads"] == 2
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_cancel_queued_ticket_without_running_or_cancelling_peer():
+    started, release = Event(), Event()
+    executed = []
+
+    def execute(name, args):
+        executed.append(args["url"])
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, max_pending=2)
+    try:
+        first = manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        second = manager("research_media_submit", ARGS_B)
+        assert manager("research_media_cancel", {"async_ticket": second["async_ticket"]})["status"] == "pending"
+        assert manager("web_read", second["collect_arguments"]) == {
+            "ok": False, "status": "cancelled", "reason": "media_ticket_cancelled",
+        }
+        assert manager.pending()
+        release.set()
+        assert manager("web_read", first["collect_arguments"])["ok"]
+        assert executed == [ARGS["url"]]
+        assert gate.snapshot()["reads"] == 1
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_cancel_running_ticket_preserves_other_ticket_and_completed_result():
+    from src.web.media_interrupt import check_media_interrupt
+
+    started, check = Event(), Event()
+
+    def execute(name, args):
+        if args == ARGS:
+            started.set()
+            assert check.wait(5)
+            check_media_interrupt()
+            raise AssertionError("cancelled media work continued")
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, max_pending=2)
+    try:
+        first = manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        second = manager("research_media_submit", ARGS_B)
+        manager("research_media_cancel", {"async_ticket": first["async_ticket"]})
+        check.set()
+        assert manager("web_read", first["collect_arguments"])["reason"] == "media_ticket_cancelled"
+        manager._jobs[second["async_ticket"]].future.result(timeout=5)
+        manager("research_media_cancel", {"async_ticket": second["async_ticket"]})
+        assert manager("web_read", second["collect_arguments"])["url"] == ARGS_B["url"]
+        assert gate.snapshot()["reads"] == 2
+    finally:
+        check.set()
+        manager.close()
+
+
+def test_close_cancels_all_queued_before_draining_started_work():
+    started, release = Event(), Event()
+    executed = []
+
+    def execute(name, args):
+        executed.append(args["url"])
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, max_pending=3)
+    try:
+        manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        manager("research_media_submit", ARGS_B)
+        third = manager("research_media_submit", ARGS_C)
+        manager._jobs[third["async_ticket"]].future.add_done_callback(lambda _: release.set())
+        rows = manager.close()
+        assert len(rows) == 1 and rows[0]["arguments"] == ARGS and rows[0]["result"]["ok"]
+        assert executed == [ARGS["url"]]
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
