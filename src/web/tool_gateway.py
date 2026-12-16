@@ -1363,6 +1363,35 @@ class GeneralWebGateway:
         error = get_last_searxng_error() if not rows else ""
         return results, f"searxng:{error}" if error else ""
 
+    def autonomous_read_lane(
+        self, mode: str = "auto", url: str = "", *,
+        include_discussion: bool = False,
+    ) -> str:
+        """Classify a read by its first expensive resource, not its evidence kind.
+
+        A later automatic browser fallback still uses the process-wide browser
+        admission in browse_search. No browser or media execution limit is
+        removed here. Unknown/unaudited readers remain ordering barriers.
+        """
+        from src.web.read_budget import looks_like_media_url
+
+        normalized = str(mode or "auto").strip().lower()
+        if normalized in {"video", "audio"} or (
+            normalized in {"auto", "http"} and looks_like_media_url(url)
+        ):
+            return "media"
+        if normalized == "browse" or (
+            normalized == "auto" and (
+                include_discussion or self.search_strategy == "browser_first"
+            ) and _browse_read_available()
+        ):
+            return "browser"
+        if normalized in {"http", "auto"}:
+            return "http"
+        # Comments currently use a separate two-request adapter; do not widen
+        # its admission or deadline contract as part of this change.
+        return ""
+
     def can_read_in_parallel(
         self, mode: str = "auto", url: str = "", *,
         include_discussion: bool = False,
