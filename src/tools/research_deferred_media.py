@@ -7,6 +7,8 @@ from uuid import uuid4
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextvars import copy_context
 from copy import deepcopy
+from dataclasses import dataclass
+from threading import Event
 from typing import Any, Callable
 
 from src.web.media_interrupt import MediaInterrupted, check_media_interrupt, media_interrupt_scope
@@ -14,7 +16,7 @@ from src.web.read_budget import looks_like_media_url
 from src.web.tool_evidence import _public_url
 
 
-def deferred_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def deferred_tools(tools: list[dict[str, Any]], max_pending: int = 1) -> list[dict[str, Any]]:
     """Extend only the experimental autonomous tool schema."""
     result = deepcopy(tools)
     read = next(tool["function"] for tool in result if tool["function"]["name"] == "web_read")
@@ -23,9 +25,10 @@ def deferred_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     submit["description"] = (
         "Start one bounded video/audio read without waiting. Returns a run-local ticket, "
         "not evidence. Continue independent searches or page reads. To collect, call "
-        "web_read with the exact same arguments plus async_ticket. Only one outstanding "
-        "media ticket is permitted. Do independent work first, then collect; collection "
-        "waits within the existing research deadline. Collect before requesting other media or finishing."
+        "web_read with the exact same arguments plus async_ticket. "
+        f"Up to {max_pending} outstanding tickets share one media worker. "
+        "Do independent work first, collect ready tickets first, and collect all before finishing. "
+        "Collection waits within the existing research deadline."
     )
     submit["parameters"]["properties"]["mode"]["enum"] = ["video", "audio"]
     submit["parameters"]["required"] = ["url", "mode"]
@@ -35,11 +38,32 @@ def deferred_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "repeat its exact read arguments. Waits within the existing research deadline.",
     }
     result.append({"type": "function", "function": submit})
+    result.append({
+        "type": "function",
+        "function": {
+            "name": "research_media_cancel",
+            "description": "Request cancellation of one media ticket, not the whole research. "
+                           "Collect the ticket afterwards; completed evidence is preserved.",
+            "parameters": {
+                "type": "object",
+                "properties": {"async_ticket": {"type": "string"}},
+                "required": ["async_ticket"],
+                "additionalProperties": False,
+            },
+        },
+    })
     return result
 
 
+@dataclass
+class _MediaJob:
+    arguments: dict[str, Any]
+    future: Future[dict[str, Any]]
+    cancel: Event
+
+
 class DeferredMedia:
-    """One outstanding read per research run; only the coordinator changes ownership."""
+    """Bounded tickets sharing one media worker; coordinator owns the registry."""
 
     def __init__(
         self,
@@ -47,32 +71,41 @@ class DeferredMedia:
         admit_control: Callable[[], str],
         cancelled: Callable[[], bool],
         deadline: float,
+        max_pending: int = 1,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
         self.cancelled = cancelled
         self.deadline = deadline
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-media")
-        self.future: Future[dict[str, Any]] | None = None
-        self.arguments: dict[str, Any] = {}
-        self.ticket = ""
+        self.max_pending = max(1, min(4, max_pending))
+        self._jobs: dict[str, _MediaJob] = {}
         self.run_token = uuid4().hex
         self.sequence = 0
         self.closed = False
 
     def pending(self) -> bool:
-        return self.future is not None
+        return bool(self._jobs)
+
+    def _phase(self, job: _MediaJob) -> str:
+        if job.future.done():
+            return "ready for collection"
+        if job.cancel.is_set():
+            return "cancellation requested"
+        return "running" if job.future.running() else "queued"
 
     def state_line(self) -> str:
-        """Re-emit the authoritative handle after context compression."""
-        if self.future is None:
-            return ""
-        phase = "ready for collection" if self.future.done() else "running"
-        args = {**self.arguments, "async_ticket": self.ticket}
-        return (
-            f"Deferred media is {phase}; not yet admitted to planner evidence. "
-            "Collect with web_read arguments: " + json.dumps(args, ensure_ascii=False)
+        """Re-emit all authoritative handles after context compression."""
+        return "\n".join(
+            f"Deferred media is {self._phase(job)}; not yet admitted to planner evidence. "
+            "Collect with web_read arguments: "
+            + json.dumps({**job.arguments, "async_ticket": ticket}, ensure_ascii=False)
+            for ticket, job in self._jobs.items()
         )
+
+    @staticmethod
+    def _cancelled_result() -> dict[str, Any]:
+        return {"ok": False, "status": "cancelled", "reason": "media_ticket_cancelled"}
 
     def _control(self) -> dict[str, Any] | None:
         if self.cancelled():
@@ -80,11 +113,14 @@ class DeferredMedia:
         reason = self.admit_control()
         return {"ok": False, "status": "budget_exhausted", "reason": reason} if reason else None
 
-    def _run(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _run(self, arguments: dict[str, Any], cancel: Event) -> dict[str, Any]:
         if self.cancelled():
             return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
+        def interrupted() -> bool:
+            return self.cancelled() or cancel.is_set()
+
         try:
-            with media_interrupt_scope(self.cancelled, self.deadline):
+            with media_interrupt_scope(interrupted, self.deadline):
                 check_media_interrupt()
                 result = self.execute("web_read", arguments)
                 # Preserve a genuine completed result, but don't misreport a
@@ -93,16 +129,25 @@ class DeferredMedia:
                     check_media_interrupt()
                 return result
         except MediaInterrupted as exc:
+            if exc.reason == "user_cancelled" and cancel.is_set() and not self.cancelled():
+                return self._cancelled_result()
             status = "cancelled" if exc.reason == "user_cancelled" else "budget_exhausted"
             return {"ok": False, "status": status, "reason": exc.reason}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    def _pending_result(self) -> dict[str, Any]:
-        return {"ok": False, "status": "pending", "async_ticket": self.ticket,
-                "collect_arguments": {**deepcopy(self.arguments), "async_ticket": self.ticket},
+    def _pending_result(self, ticket: str) -> dict[str, Any]:
+        job = self._jobs[ticket]
+        return {"ok": False, "status": "pending", "async_ticket": ticket,
+                "phase": self._phase(job),
+                "collect_arguments": {**deepcopy(job.arguments), "async_ticket": ticket},
                 "reason": "collect_media_ticket",
                 "message": "Repeat the submitted web_read arguments with async_ticket to collect."}
+
+    def _capacity_result(self) -> dict[str, Any]:
+        return {"ok": False, "status": "pending", "reason": "media_tickets_full",
+                "pending_tickets": [self._pending_result(ticket) for ticket in self._jobs],
+                "message": "Collect outstanding media tickets before adding more or doing synchronous media work."}
 
     @staticmethod
     def _media(name: str, arguments: dict[str, Any]) -> bool:
@@ -121,32 +166,47 @@ class DeferredMedia:
             refused = self._control()
             if refused is not None:
                 return refused
-            if self.pending():
-                return self._pending_result()
             try:
                 valid_url = _public_url(arguments.get("url"))
             except ValueError:
                 valid_url = ""
             if arguments.get("mode") not in {"video", "audio"} or not valid_url or "async_ticket" in arguments:
                 return {"ok": False, "error": "deferred media requires an explicit public video/audio read"}
+            for ticket, job in self._jobs.items():
+                if job.arguments == arguments:
+                    return self._pending_result(ticket)
+            if len(self._jobs) >= self.max_pending:
+                return self._capacity_result()
             self.sequence += 1
-            self.ticket = f"M{self.run_token}-{self.sequence:04d}"
-            self.arguments = deepcopy(arguments)
-            # The existing gate admits the actual read in the worker; the
-            # control call itself never spends or reserves a second read.
+            ticket = f"M{self.run_token}-{self.sequence:04d}"
+            original = deepcopy(arguments)
+            cancel = Event()
             try:
-                self.future = self.pool.submit(copy_context().run, self._run, deepcopy(arguments))
+                future = self.pool.submit(copy_context().run, self._run, deepcopy(original), cancel)
             except RuntimeError:
-                self.arguments = {}
-                self.ticket = ""
                 return {"ok": False, "error": "deferred media worker unavailable"}
-            return self._pending_result()
+            self._jobs[ticket] = _MediaJob(original, future, cancel)
+            return self._pending_result(ticket)
+        if name == "research_media_cancel":
+            refused = self._control()
+            if refused is not None:
+                return refused
+            ticket = arguments.get("async_ticket")
+            job = self._jobs.get(ticket) if isinstance(ticket, str) else None
+            if job is None:
+                return {"ok": False, "error": "unknown media ticket"}
+            if not job.future.done():
+                job.cancel.set()
+                job.future.cancel()
+            return self._pending_result(ticket)
         if name == "web_read" and "async_ticket" in arguments:
             refused = self._control()
             if refused is not None:
                 return refused
             supplied = {key: value for key, value in arguments.items() if key != "async_ticket"}
-            if self.future is None or arguments["async_ticket"] != self.ticket or supplied != self.arguments:
+            ticket = arguments["async_ticket"]
+            job = self._jobs.get(ticket) if isinstance(ticket, str) else None
+            if job is None or supplied != job.arguments:
                 return {"ok": False, "error": "unknown media ticket or changed read arguments"}
             # An explicit collect means the planner is ready to use the
             # result. Wait within the existing run deadline, not in repeated
@@ -158,35 +218,35 @@ class DeferredMedia:
                 if remaining <= 0:
                     return {"ok": False, "status": "budget_exhausted", "reason": "wall_time"}
                 try:
-                    result = self.future.result(timeout=min(0.25, remaining))
+                    result = (self._cancelled_result() if job.future.cancelled() else
+                              job.future.result(timeout=min(0.25, remaining)))
                 except FutureTimeout:
                     continue
                 if self.cancelled():
                     return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
                 break
-            self.future = None
-            self.arguments = {}
-            self.ticket = ""
+            del self._jobs[ticket]
             return result
         if self.pending() and self._media(name, arguments):
             refused = self._control()
-            return refused if refused is not None else self._pending_result()
+            return refused if refused is not None else self._capacity_result()
         return self.execute(name, arguments)
 
     def close(self) -> list[dict[str, Any]]:
-        """Drain the owned worker before finalizing; preserve uncollected real results."""
+        """Cancel queued work first, drain started work, preserve real results."""
         if self.closed:
             return []
         self.closed = True
+        rows = []
         try:
-            if self.future is None:
-                return []
-            if self.future.cancel():
-                return []
-            result = self.future.result()
-            return [{"name": "web_read", "arguments": self.arguments, "result": result}]
+            for job in self._jobs.values():
+                job.future.cancel()
+            for job in self._jobs.values():
+                if job.future.cancelled():
+                    continue
+                rows.append({"name": "web_read", "arguments": job.arguments,
+                             "result": job.future.result()})
+            return rows
         finally:
             self.pool.shutdown(wait=True, cancel_futures=True)
-            self.future = None
-            self.arguments = {}
-            self.ticket = ""
+            self._jobs.clear()
