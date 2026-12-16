@@ -1443,7 +1443,7 @@ class PersistentWebToolAgent(WebToolAgent):
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
             if media is not None and media.pending():
-                return "Collect the outstanding media ticket before declaring research complete. " + media.state_line()
+                return "Collect the outstanding media ticket(s) before declaring research complete. " + media.state_line()
             return execution.completion_check(rows, final_text, finish_reason)
 
         def request_context(rows: list[dict[str, Any]]) -> str:
