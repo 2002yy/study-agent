@@ -850,6 +850,7 @@ def _dispatch_prepared_tools(
     mark_stop: Callable[[str], None],
     parallel_key: Callable[[str, dict[str, Any]], str] | None = None,
     max_parallel_per_key: int = 2,
+    parallel_key_limits: Mapping[str, int] | None = None,
 ) -> bool:
     """Resolve prepared entries in place; return whether dispatch was cancelled."""
     def run_one(entry: dict[str, Any]) -> dict[str, Any]:
@@ -897,6 +898,7 @@ def _dispatch_prepared_tools(
                 ]
                 active_keys: Counter[str] = Counter()
                 key_limit = max(1, max_parallel_per_key)
+                key_limits = parallel_key_limits or {}
                 pending: dict[Future[dict[str, Any]], tuple[dict[str, Any], str]] = {}
                 while waiting or pending:
                     # Select the first admissible call, not simply the first
@@ -904,7 +906,7 @@ def _dispatch_prepared_tools(
                     while waiting and not cancelled_mid_round and len(pending) < max_parallel:
                         index = next(
                             (i for i, (_, key) in enumerate(waiting)
-                             if not key or active_keys[key] < key_limit),
+                             if not key or active_keys[key] < max(1, key_limits.get(key, key_limit))),
                             None,
                         )
                         if index is None:
@@ -948,6 +950,7 @@ def run_tool_loop(
     parallel_safe: Callable[[str, dict[str, Any]], bool] | None = None,
     parallel_key: Callable[[str, dict[str, Any]], str] | None = None,
     max_parallel_per_key: int = 2,
+    parallel_key_limits: Mapping[str, int] | None = None,
     state_provider: Callable[[list[dict[str, Any]], int], str] | None = None,
     context_budget: int | None = None,
     context_keep_rounds: int = 2,
@@ -978,7 +981,8 @@ def run_tool_loop(
 
     Calls that pass ``parallel_safe`` and arrive consecutively are dispatched
     together, at most ``max_parallel_tools`` at a time, refilling freed slots.
-    Optional nonempty parallel keys impose a per-key cap within each safe group.
+    Optional nonempty parallel keys impose a per-key cap within each safe group;
+    explicit key limits override the default without changing the total cap.
     Each call keeps its own
     deadline inside the tool, and one failure never cancels its neighbours.
     Results still enter evidence and the transcript in the model's call order.
@@ -1267,6 +1271,7 @@ def run_tool_loop(
             mark_stop=mark_stop,
             parallel_key=parallel_key,
             max_parallel_per_key=max_parallel_per_key,
+            parallel_key_limits=parallel_key_limits,
         )
 
         if stop_state is not None:
