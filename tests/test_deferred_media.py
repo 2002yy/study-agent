@@ -21,9 +21,9 @@ def _gate(execute, *, reads=4, tools=20):
     )
 
 
-def _manager(gate, cancelled=lambda: False):
+def _manager(gate, cancelled=lambda: False, max_pending=1):
     return DeferredMedia(
-        gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60,
+        gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60, max_pending=max_pending,
     )
 
 
@@ -82,8 +82,8 @@ def test_close_drains_uncollected_read_and_preserves_its_arguments():
     assert manager("research_media_submit", ARGS)["status"] == "pending"
     # Await the fixture future so cancellation of a not-yet-started job
     # is not a race with this test's intended completed-result case.
-    assert manager.future is not None
-    manager.future.result(timeout=5)
+    assert next(iter(manager._jobs.values())).future is not None
+    next(iter(manager._jobs.values())).future.result(timeout=5)
     rows = manager.close()
     assert len(rows) == 1 and rows[0]["arguments"] == ARGS
     assert rows[0]["name"] == "web_read" and rows[0]["result"]["ok"]
@@ -96,8 +96,8 @@ def test_control_calls_and_worker_read_share_existing_quota():
     manager = _manager(gate)
     try:
         assert manager("research_media_submit", ARGS)["status"] == "pending"
-        assert manager.future is not None
-        result = manager.future.result(timeout=5)
+        assert next(iter(manager._jobs.values())).future is not None
+        result = next(iter(manager._jobs.values())).future.result(timeout=5)
         assert result["reason"] == "tool_quota"
         assert not executed
         assert gate.snapshot()["tool_calls"] == 1
@@ -165,8 +165,8 @@ def test_exhausted_control_quota_does_not_discard_completed_read():
     manager = _manager(gate)
     try:
         pending = manager("research_media_submit", ARGS)
-        assert manager.future is not None
-        assert manager.future.result(timeout=5)["ok"]
+        assert next(iter(manager._jobs.values())).future is not None
+        assert next(iter(manager._jobs.values())).future.result(timeout=5)["ok"]
         assert manager("web_read", pending["collect_arguments"])["reason"] == "tool_quota"
         rows = manager.close()
         assert len(rows) == 1 and rows[0]["result"]["ok"]
@@ -180,8 +180,8 @@ def test_collect_waits_internally_instead_of_consuming_another_control_round(mon
     manager = _manager(gate)
     try:
         pending = manager("research_media_submit", ARGS)
-        assert manager.future is not None
-        future = manager.future
+        assert next(iter(manager._jobs.values())).future is not None
+        future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
         waits = []
 
@@ -206,8 +206,8 @@ def test_collect_observes_cancel_during_wait_and_preserves_owned_result(monkeypa
     manager = _manager(_gate(lambda name, args: {"ok": True}), cancelled.is_set)
     try:
         pending = manager("research_media_submit", ARGS)
-        assert manager.future is not None
-        future = manager.future
+        assert next(iter(manager._jobs.values())).future is not None
+        future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
 
         def result(timeout=None):
@@ -231,8 +231,8 @@ def test_collect_respects_remaining_deadline_without_losing_ticket(monkeypatch):
     manager = _manager(_gate(lambda name, args: {"ok": True}))
     try:
         pending = manager("research_media_submit", ARGS)
-        assert manager.future is not None
-        future = manager.future
+        assert next(iter(manager._jobs.values())).future is not None
+        future = next(iter(manager._jobs.values())).future
         expected = future.result(timeout=5)
         clock = [100.0]
         manager.deadline = 100.125
