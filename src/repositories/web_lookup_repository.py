@@ -156,7 +156,10 @@ def _merge_concurrent_context(
     merged = merge_active_steering_context(pending, durable)
     merged = merge_deep_steering_context(merged, durable)
     merged = merge_queued_followups(merged, durable)
-    return merge_steering_replies(merged, durable)
+    merged = merge_steering_replies(merged, durable)
+    from src.web.research.deferred_journal import merge_deferred_journal
+
+    return merge_deferred_journal(merged, durable)
 
 
 def _terminal_operation_context(
@@ -866,6 +869,64 @@ class WebLookupRepository:
             if cursor.rowcount == 1:
                 return self._required(run_id)
         raise ValueError("Follow-up completion conflicted")
+
+    def record_deferred_read_completion(
+        self, run_id: str, *, operation_id: str, ticket: str, call: dict[str, Any],
+    ) -> None:
+        """Append one completed read without replacing planner-owned trace or status."""
+        self._record_deferred_event(
+            run_id, operation_id=operation_id, ticket=ticket,
+            field="deferred_read_completions", payload={"call": call},
+        )
+
+    def record_deferred_read_request(
+        self, run_id: str, *, operation_id: str, ticket: str, arguments: dict[str, Any],
+    ) -> None:
+        self._record_deferred_event(
+            run_id, operation_id=operation_id, ticket=ticket,
+            field="deferred_read_requests", payload={"arguments": arguments},
+        )
+
+    def record_deferred_read_disposition(
+        self, run_id: str, *, operation_id: str, ticket: str, disposition: str,
+    ) -> None:
+        self._record_deferred_event(
+            run_id, operation_id=operation_id, ticket=ticket,
+            field="deferred_read_dispositions", payload={"disposition": disposition},
+        )
+
+    def _record_deferred_event(
+        self, run_id: str, *, operation_id: str, ticket: str,
+        field: str, payload: dict[str, Any],
+    ) -> None:
+        event = {"operation_id": operation_id, "ticket": ticket, **payload}
+        # Serialize concurrent writers under the same row/version protocol as
+        # normal checkpoints. No read/compute/model work is performed here.
+        for _attempt in range(8):
+            run = self._required(run_id)
+            self._assert_running_owner(run, operation_id)
+            context = dict(run.research_context)
+            existing = context.get(field)
+            journal = dict(existing) if isinstance(existing, dict) else {}
+            if ticket in journal:
+                if journal[ticket] != event:
+                    raise ValueError("Conflicting deferred read completion")
+                return
+            journal[ticket] = event
+            context[field] = journal
+            with self.database.connect() as connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE web_lookup_runs
+                    SET research_context = ?, updated_at = ?, version = version + 1
+                    WHERE id = ? AND status = 'running' AND version = ?
+                    """,
+                    (_dump(context), utc_now(), run_id, run.version),
+                )
+                connection.commit()
+                if cursor.rowcount == 1:
+                    return
+        raise RuntimeError("Deferred read completion version conflict")
 
     def checkpoint(
         self,

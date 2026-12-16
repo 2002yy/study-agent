@@ -5,10 +5,11 @@ import json
 import time
 from uuid import uuid4
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from contextvars import copy_context
+from contextvars import Context, copy_context
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
-from threading import Event
+from threading import Event, RLock
 from typing import Any, Callable
 
 from src.tools.research_read_admission import ReadAdmission, read_resource_keys
@@ -19,6 +20,7 @@ from src.web.tool_evidence import _public_url
 
 def deferred_tools(
     tools: list[dict[str, Any]], max_pending: int = 1, *, allow_pages: bool = False,
+    workers: int = 1,
 ) -> list[dict[str, Any]]:
     """Extend only the experimental autonomous tool schema."""
     result = deepcopy(tools)
@@ -28,7 +30,7 @@ def deferred_tools(
     modes = ["video", "audio", "http", "browse"] if allow_pages else ["video", "audio"]
     submit["description"] = (
         "Start a bounded independent public read without waiting, in an explicit allowed mode. "
-        f"Up to {max_pending} outstanding tickets share one background worker. "
+        f"Up to {max_pending} outstanding tickets share {workers} background execution slots. "
         "A ticket is not evidence. Do independent work, collect ready tickets first using "
         "web_read with the exact original arguments plus async_ticket, and collect all before finishing. "
         "No automatic routing, standalone comments or browser_view. "
@@ -66,10 +68,12 @@ class _ReadJob:
     arguments: dict[str, Any]
     future: Future[dict[str, Any]]
     cancel: Event
+    context: Context
+    ticket: str
 
 
 class DeferredReads:
-    """Bounded read tickets sharing one worker; coordinator owns the registry."""
+    """Run-local tickets and resource-aware, work-conserving background dispatch."""
 
     def __init__(
         self,
@@ -81,13 +85,23 @@ class DeferredReads:
         *,
         allow_pages: bool = False,
         host_limit: int = 4,
+        workers: int = 1,
+        on_completed: Callable[[str, dict[str, Any]], None] | None = None,
+        on_submitted: Callable[[str, dict[str, Any]], None] | None = None,
+        on_cancelled: Callable[[str], None] | None = None,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
         self.cancelled = cancelled
         self.deadline = deadline
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-deferred-read")
         self.max_pending = max(1, min(4, max_pending))
+        self.workers = max(1, min(self.max_pending, workers)) if allow_pages else 1
+        self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="research-deferred-read")
+        self._lock = RLock()
+        self._running = 0
+        self.on_completed = on_completed
+        self.on_submitted = on_submitted
+        self.on_cancelled = on_cancelled
         self.allow_pages = allow_pages
         self.admission = ReadAdmission(host_limit)
         self._jobs: dict[str, _ReadJob] = {}
@@ -137,13 +151,7 @@ class DeferredReads:
         try:
             with media_interrupt_scope(interrupted, self.deadline):
                 check_media_interrupt()
-                with self.admission.acquire(
-                    read_resource_keys("web_read", arguments), deadline=self.deadline,
-                    cancelled=interrupted, wait=True,
-                ) as reason:
-                    if reason:
-                        raise MediaInterrupted(reason)
-                    result = self.execute("web_read", arguments)
+                result = self.execute("web_read", arguments)
                 # Preserve a genuine completed result, but don't misreport a
                 # swallowed cancellation as an ordinary provider failure.
                 if not result.get("ok"):
@@ -156,6 +164,81 @@ class DeferredReads:
             return {"ok": False, "status": status, "reason": exc.reason}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    def _execute_reserved(self, job: _ReadJob, lease: ExitStack) -> None:
+        """Only dispatched jobs own a worker and a resource lease."""
+        try:
+            result = job.context.run(self._run, deepcopy(job.arguments), job.cancel)
+        except Exception as exc:
+            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        except BaseException as exc:
+            with self._lock:
+                lease.close()
+                self._running -= 1
+                job.future.set_exception(exc)
+                self._dispatch_locked()
+            return
+        # Keep IO outside the scheduler mutex. Publish the future only
+        # after the journal write has succeeded or the failure is reported.
+        if self.on_completed is not None and result.get("ok") is True:
+            try:
+                self.on_completed(job.ticket, {
+                    "name": "web_read", "arguments": deepcopy(job.arguments), "result": deepcopy(result),
+                })
+            except Exception as exc:
+                result = {**result, "deferred_checkpoint_error": f"{type(exc).__name__}: {exc}"}
+        with self._lock:
+            lease.close()
+            self._running -= 1
+            job.future.set_result(result)
+            self._dispatch_locked()
+
+    def _dispatch_locked(self) -> None:
+        """Scan queued jobs in order, skipping saturated resource keys.
+
+        The caller holds _lock. Reserve before handing work to the pool, so
+        workers never wait for a resource held by a different job.
+        """
+        if self.closed:
+            return
+        for job in list(self._jobs.values()):
+            if self._running >= self.workers:
+                break
+            if job.future.done() or job.future.running():
+                continue
+            lease = ExitStack()
+            reason = lease.enter_context(self.admission.acquire(
+                read_resource_keys("web_read", job.arguments), deadline=self.deadline,
+                cancelled=lambda: self.cancelled() or job.cancel.is_set(), wait=False,
+            ))
+            if reason:
+                lease.close()
+                if reason == "deferred_resource_busy":
+                    continue
+                if not job.future.set_running_or_notify_cancel():
+                    continue
+                if reason == "user_cancelled" and job.cancel.is_set() and not self.cancelled():
+                    job.future.set_result(self._cancelled_result())
+                else:
+                    job.future.set_result({
+                        "ok": False, "status": "cancelled" if reason == "user_cancelled" else "budget_exhausted",
+                        "reason": reason,
+                    })
+                continue
+            if not job.future.set_running_or_notify_cancel():
+                lease.close()
+                continue
+            self._running += 1
+            try:
+                self.pool.submit(self._execute_reserved, job, lease)
+            except RuntimeError:
+                self._running -= 1
+                lease.close()
+                job.future.set_result({"ok": False, "error": "deferred read worker unavailable"})
+
+    def _dispatch(self) -> None:
+        with self._lock:
+            self._dispatch_locked()
 
     def _pending_result(self, ticket: str) -> dict[str, Any]:
         job = self._jobs[ticket]
@@ -174,11 +257,15 @@ class DeferredReads:
         keys = read_resource_keys(name, arguments)
         if not keys:
             return self.execute(name, arguments)
-        with self.admission.acquire(
-            keys, deadline=self.deadline, cancelled=self.cancelled, wait=False,
-        ) as reason:
-            if not reason:
-                return self.execute(name, arguments)
+        try:
+            with self.admission.acquire(
+                keys, deadline=self.deadline, cancelled=self.cancelled, wait=False,
+            ) as reason:
+                if not reason:
+                    return self.execute(name, arguments)
+        finally:
+            # Foreground leases may have been the last obstacle to queued work.
+            self._dispatch()
         refused = self._control()
         if refused is not None:
             return refused
@@ -225,12 +312,18 @@ class DeferredReads:
             ticket = f"M{self.run_token}-{self.sequence:04d}"
             original = deepcopy(arguments)
             cancel = Event()
-            try:
-                future = self.pool.submit(copy_context().run, self._run, deepcopy(original), cancel)
-            except RuntimeError:
-                return {"ok": False, "error": "deferred read worker unavailable"}
-            self._jobs[ticket] = _ReadJob(original, future, cancel)
-            return self._pending_result(ticket)
+            # Submission intent is durable before dispatch. Failure is explicit
+            # and no network work starts for an unrecorded intent.
+            if self.on_submitted is not None:
+                try:
+                    self.on_submitted(ticket, deepcopy(original))
+                except Exception as exc:
+                    return {"ok": False, "error": f"deferred submission checkpoint failed: {type(exc).__name__}: {exc}"}
+            with self._lock:
+                future: Future[dict[str, Any]] = Future()
+                self._jobs[ticket] = _ReadJob(original, future, cancel, copy_context(), ticket)
+                self._dispatch_locked()
+                return self._pending_result(ticket)
         if name == "research_read_cancel":
             refused = self._control()
             if refused is not None:
@@ -239,10 +332,21 @@ class DeferredReads:
             cancel_job = self._jobs.get(cancel_ticket) if isinstance(cancel_ticket, str) else None
             if cancel_job is None or not isinstance(cancel_ticket, str):
                 return {"ok": False, "error": "unknown read ticket"}
-            if not cancel_job.future.done():
-                cancel_job.cancel.set()
-                cancel_job.future.cancel()
-            return self._pending_result(cancel_ticket)
+            checkpoint_error = ""
+            if not cancel_job.future.done() and self.on_cancelled is not None:
+                try:
+                    self.on_cancelled(cancel_ticket)
+                except Exception as exc:
+                    checkpoint_error = f"{type(exc).__name__}: {exc}"
+            with self._lock:
+                if not cancel_job.future.done():
+                    cancel_job.cancel.set()
+                    cancel_job.future.cancel()
+                self._dispatch_locked()
+                response = self._pending_result(cancel_ticket)
+                if checkpoint_error:
+                    response["deferred_checkpoint_error"] = checkpoint_error
+                return response
         if name == "web_read" and "async_ticket" in arguments:
             refused = self._control()
             if refused is not None:
@@ -269,20 +373,24 @@ class DeferredReads:
                 if self.cancelled():
                     return {"ok": False, "status": "cancelled", "reason": "user_cancelled"}
                 break
-            del self._jobs[collect_ticket]
+            with self._lock:
+                del self._jobs[collect_ticket]
+                self._dispatch_locked()
             return result
         return self._foreground(name, arguments)
 
     def close(self) -> list[dict[str, Any]]:
         """Cancel queued work first, drain started work, preserve real results."""
-        if self.closed:
-            return []
-        self.closed = True
+        with self._lock:
+            if self.closed:
+                return []
+            self.closed = True
+            jobs = list(self._jobs.values())
+            for job in jobs:
+                job.future.cancel()
         rows = []
         try:
-            for job in self._jobs.values():
-                job.future.cancel()
-            for job in self._jobs.values():
+            for job in jobs:
                 if job.future.cancelled():
                     continue
                 rows.append({"name": "web_read", "arguments": job.arguments,
@@ -290,4 +398,5 @@ class DeferredReads:
             return rows
         finally:
             self.pool.shutdown(wait=True, cancel_futures=True)
-            self._jobs.clear()
+            with self._lock:
+                self._jobs.clear()
