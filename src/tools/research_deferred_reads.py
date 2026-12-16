@@ -69,6 +69,7 @@ class _ReadJob:
     future: Future[dict[str, Any]]
     cancel: Event
     context: Context
+    ticket: str
 
 
 class DeferredReads:
@@ -85,6 +86,7 @@ class DeferredReads:
         allow_pages: bool = False,
         host_limit: int = 4,
         workers: int = 1,
+        on_completed: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
@@ -95,6 +97,7 @@ class DeferredReads:
         self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="research-deferred-read")
         self._lock = RLock()
         self._running = 0
+        self.on_completed = on_completed
         self.allow_pages = allow_pages
         self.admission = ReadAdmission(host_limit)
         self._jobs: dict[str, _ReadJob] = {}
@@ -171,6 +174,15 @@ class DeferredReads:
                 job.future.set_exception(exc)
                 self._dispatch_locked()
             return
+        # Keep IO outside the scheduler mutex. Publish the future only
+        # after the journal write has succeeded or the failure is reported.
+        if self.on_completed is not None and result.get("ok") is True:
+            try:
+                self.on_completed(job.ticket, {
+                    "name": "web_read", "arguments": deepcopy(job.arguments), "result": deepcopy(result),
+                })
+            except Exception as exc:
+                result = {**result, "deferred_checkpoint_error": f"{type(exc).__name__}: {exc}"}
         with self._lock:
             lease.close()
             self._running -= 1
@@ -298,7 +310,7 @@ class DeferredReads:
             cancel = Event()
             with self._lock:
                 future: Future[dict[str, Any]] = Future()
-                self._jobs[ticket] = _ReadJob(original, future, cancel, copy_context())
+                self._jobs[ticket] = _ReadJob(original, future, cancel, copy_context(), ticket)
                 self._dispatch_locked()
                 return self._pending_result(ticket)
         if name == "research_read_cancel":
