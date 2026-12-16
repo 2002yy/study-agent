@@ -6,6 +6,16 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 续三：测试启动隔离、默认断网与 Search/Fetch 显式授权审计（P0，离线候选）
+
+- 分支 `refactor/paid-tool-guard-hermetic-tests-20261216`，基线 `main` `b9fa99604cd000801d571fc87dfe5b5c744c4790`（#860、#861、#870 已合并）。提交 `6a9d592b`（测试导入隔离/网络护栏）、`81b80cae`（付费 Search/Fetch 授权与审计）；PR **#876**（`https://github.com/2002yy/study-agent/pull/876`），exact-head CI 以 PR 最新提交为准。
+- **测试启动隔离**：`tests/conftest.py` 在导入任何业务模块前执行 `disable_dotenv_loading()` 与 `install_network_guard()`；`tests/support/import_isolation.py` 设置 `STUDY_AGENT_DISABLE_DOTENV=1` 并把 `dotenv.load_dotenv` 替换为测试期 no-op；`src/llm_client._load_project_dotenv()` 识别该开关（正常应用启动仍加载 `.env`）。不再只依赖测试执行期 autouse fixture 清理。
+- **默认禁止外网**：`tests/support/network_guard.py` 包装 `socket.socket.connect/connect_ex`、`socket.create_connection`、`socket.getaddrinfo`；非回环主机/IP/DNS 在创建外部连接前抛 `OutboundNetworkBlocked`；localhost、127/8、::1 及 IPv4-mapped loopback 放行供本地测试服务使用；显式 `STUDY_AGENT_ALLOW_TEST_NETWORK=1` 才允许外网且每测试前清空。
+- **付费 Search/Fetch 授权与调用记录**：新增 `src/web/paid_tool_guard.py`；调用除原有 enabled/key/MAX_REQUESTS 外还必须提供非空可打印 `WEB_DEEPSEEK_{SEARCH,FETCH}_AUTHORIZATION_ID`；每次允许的调用在发网络前向追加式 JSONL `WEB_PAID_TOOL_AUDIT_LOG`（默认 runtime DB 同目录 `paid_tool_calls.jsonl`，测试期指向 tmp）写 `admitted`，结束后写 `completed`（call_id、authorization_id、kind、request_digest、cap 状态、outcome、duration），不含 API key、query 原文或完整 URL；审计日志不可写时以 `audit_log_unavailable` 在发网络前拒绝且不占用 cap。更新 `.env.example` 与 `DEEPSEEK_WEB_TOOLS_INTEGRATION_20261117.md`。
+- **验证**：`test_test_isolation` + `test_deepseek_web_tools` **24 passed**；隔离/网络/网关/浏览器/HTTP/读取器/studyctl/spend/API 影响集（22 文件）**319 passed**；`test_original_reading` + `test_python_isolation` **13 passed, 6 skipped**；改动文件 Ruff 与 `git diff --check` 通过；改动文件 focused mypy 无新增错误。全量 mypy 本地因 main 既有 Windows-only `media_interrupt.py`（`SIGKILL`/`killpg`）报 2 项平台差异，非本批文件。无 L3、无付费调用。
+- **#862 审查**：当前 main 已包含 `b7caf359` 的浏览器独立候选保留逻辑（fast 优先、满额时保留最多约 1/3 独立浏览器候选，仅显式双通道路径）及回归 `test_full_fast_channel_preserves_distinct_browser_candidate`；#862 其余提供方准入/诊断与已合入 #861 重复且分支冲突，不建议整体合并。本批未改 #862。
+- **未做/下一片**：`provider_busy` 目前仍是单次调用内短暂等待后跳过并返回 `providers_busy` 诊断，模型尚无“稍后重试/换提供方/换检索方式”的显式临时资源信号，留待搜索调度后续切片；#871–874 的异步读取/统一资源调度需继续推进；#846 的 benchmark 资产与无付费调度性能基线待后续。原有未跟踪文件保持未动。
+
 ### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
 
 - **远程交付**：#858 已合并 `f2607d41`；#859 retarget 到 `main` 后合并 `bed28b8d`。Skill 两个提交 `6f02a45`、`ecc0782` 已推送到 `2002yy/z-skills` `fork/main`，本地原有 11 个已修改文件与 5 个未跟踪文件仍未提交、未动。Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入 `origin/main`（`bed28b8d`），提交 ASR 单点/健康诊断 `7cf7d149`、合并提交 `ee2a0565`，推送并创建 PR **#860**（`https://github.com/2002yy/study-agent/pull/860`）。首次 CI 查询 run `49747704718` head `ee2a0565` 进行中，未轮询。
