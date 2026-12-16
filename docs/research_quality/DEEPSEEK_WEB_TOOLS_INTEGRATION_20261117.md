@@ -27,12 +27,23 @@ WEB_DEEPSEEK_FETCH_MAX_REQUESTS=0
 ```
 
 Each paid provider requires the existing `DEEPSEEK_API_KEY`, its enabled flag,
-and a positive `_MAX_REQUESTS`. The caps are atomic per process and count
-attempted requests, including failures. They are **not durable**, not shared
-between workers, and reset on restart. They do not replace the experiment's
-shared persistent cost ledger. **Do not turn these flags on for a live
-multi-worker deployment until a shared durable spending cap and explicit
-authorization have been established.**
+a positive `_MAX_REQUESTS`, and an explicit per-tool authorization id
+`WEB_DEEPSEEK_{SEARCH,FETCH}_AUTHORIZATION_ID`. Missing or malformed
+authorization is refused before network as `authorization_missing` or
+`authorization_invalid`.
+
+Every admitted call appends two JSONL records (`admitted` before the request
+and `completed` with outcome/elapsed time after it) to
+`WEB_PAID_TOOL_AUDIT_LOG` (default `logs/runtime/paid_tool_calls.jsonl`).
+Records include the call id, authorization id, kind, request digest, cap state
+and outcome; they never contain the API key, query text or full URL. An
+unwritable audit log refuses the call before network as
+`audit_log_unavailable`. The process caps remain atomic per process, count
+attempted requests including failures, reset on restart, and are **not** a
+shared multi-worker billing ledger. They do not replace the experiment's shared
+persistent cost ledger. **Do not turn these flags on for a live multi-worker
+deployment until a shared durable spending cap and explicit authorization have
+been established.**
 
 An explicitly authorized test may select `WEB_SEARCH_STRATEGY=deepseek_first`.
 This preference alone never activates billable requests. Outgoing requests
