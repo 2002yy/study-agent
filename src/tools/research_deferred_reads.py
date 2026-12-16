@@ -10,8 +10,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from threading import Event
 from typing import Any, Callable
-from urllib.parse import urlparse
 
+from src.tools.research_read_admission import ReadAdmission, read_resource_keys
 from src.web.media_interrupt import MediaInterrupted, check_media_interrupt, media_interrupt_scope
 from src.web.read_budget import looks_like_media_url
 from src.web.tool_evidence import _public_url
@@ -80,6 +80,7 @@ class DeferredReads:
         max_pending: int = 1,
         *,
         allow_pages: bool = False,
+        host_limit: int = 4,
     ) -> None:
         self.execute = execute
         self.admit_control = admit_control
@@ -88,6 +89,7 @@ class DeferredReads:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-deferred-read")
         self.max_pending = max(1, min(4, max_pending))
         self.allow_pages = allow_pages
+        self.admission = ReadAdmission(host_limit)
         self._jobs: dict[str, _ReadJob] = {}
         self.run_token = uuid4().hex
         self.sequence = 0
@@ -117,13 +119,6 @@ class DeferredReads:
         return "page" if arguments.get("mode") in {"http", "browse"} else "media"
 
     @staticmethod
-    def _host(arguments: dict[str, Any]) -> str:
-        try:
-            return (urlparse(str(arguments.get("url") or "")).hostname or "").casefold().rstrip(".")
-        except ValueError:
-            return ""
-
-    @staticmethod
     def _cancelled_result() -> dict[str, Any]:
         return {"ok": False, "status": "cancelled", "reason": "read_ticket_cancelled"}
 
@@ -142,7 +137,13 @@ class DeferredReads:
         try:
             with media_interrupt_scope(interrupted, self.deadline):
                 check_media_interrupt()
-                result = self.execute("web_read", arguments)
+                with self.admission.acquire(
+                    read_resource_keys("web_read", arguments), deadline=self.deadline,
+                    cancelled=interrupted, wait=True,
+                ) as reason:
+                    if reason:
+                        raise MediaInterrupted(reason)
+                    result = self.execute("web_read", arguments)
                 # Preserve a genuine completed result, but don't misreport a
                 # swallowed cancellation as an ordinary provider failure.
                 if not result.get("ok"):
@@ -169,38 +170,32 @@ class DeferredReads:
                 "pending_tickets": [self._pending_result(ticket) for ticket in self._jobs],
                 "message": "Collect outstanding tickets before adding more or doing competing synchronous work."}
 
-    @staticmethod
-    def _media(name: str, arguments: dict[str, Any]) -> bool:
-        mode = str(arguments.get("mode") or "auto").strip().lower()
-        return name in {"video_frames", "video_inspect_local"} or (
-            name == "web_read" and (
-                mode in {"video", "audio"} or
-                (mode in {"auto", "http"} and looks_like_media_url(str(arguments.get("url") or "")))
+    def _foreground(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        keys = read_resource_keys(name, arguments)
+        if not keys:
+            return self.execute(name, arguments)
+        with self.admission.acquire(
+            keys, deadline=self.deadline, cancelled=self.cancelled, wait=False,
+        ) as reason:
+            if not reason:
+                return self.execute(name, arguments)
+        refused = self._control()
+        if refused is not None:
+            return refused
+        if reason == "user_cancelled":
+            return {"ok": False, "status": "cancelled", "reason": reason}
+        if reason == "wall_time":
+            return {"ok": False, "status": "budget_exhausted", "reason": reason}
+        conflicts = [
+            self._pending_result(ticket)
+            for ticket, job in self._jobs.items()
+            if not job.future.done() and set(keys).intersection(
+                read_resource_keys("web_read", job.arguments)
             )
-        )
-
-    def _conflicting_page_jobs(self, name: str, arguments: dict[str, Any]) -> list[str]:
-        """Keep deferred page reads inside the original per-run resource limits.
-
-        Explicit HTTP reads can overlap other hosts; auto may upgrade to browse.
-        Reserve the whole matching lane rather than inventing a second host counter.
-        """
-        if not self.allow_pages or name != "web_read":
-            return []
-        mode = str(arguments.get("mode") or "auto").strip().lower()
-        host = self._host(arguments)
-        conflicts = []
-        for ticket, job in self._jobs.items():
-            if job.future.done() or self._kind(job.arguments) != "page":
-                continue
-            deferred_mode = job.arguments["mode"]
-            if deferred_mode == "browse" and mode in {"auto", "browse"}:
-                conflicts.append(ticket)
-            elif deferred_mode == "http" and mode in {"auto", "http", "comments"}:
-                job_host = self._host(job.arguments)
-                if not host or not job_host or host == job_host:
-                    conflicts.append(ticket)
-        return conflicts
+        ]
+        return {"ok": False, "status": "pending", "reason": reason,
+                "pending_tickets": conflicts,
+                "message": "Resource capacity is currently occupied; collect relevant ready tickets or retry after independent work."}
 
     def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.closed:
@@ -276,17 +271,7 @@ class DeferredReads:
                 break
             del self._jobs[ticket]
             return result
-        if self.pending() and self._media(name, arguments):
-            refused = self._control()
-            return refused if refused is not None else self._capacity_result()
-        conflicts = self._conflicting_page_jobs(name, arguments)
-        if conflicts:
-            refused = self._control()
-            if refused is not None:
-                return refused
-            return {"ok": False, "status": "pending", "reason": "deferred_resource_busy",
-                    "pending_tickets": [self._pending_result(ticket) for ticket in conflicts]}
-        return self.execute(name, arguments)
+        return self._foreground(name, arguments)
 
     def close(self) -> list[dict[str, Any]]:
         """Cancel queued work first, drain started work, preserve real results."""
