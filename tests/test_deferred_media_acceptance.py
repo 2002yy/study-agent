@@ -21,7 +21,7 @@ BODY = "The speaker describes an independently measured result. " * 100
 def _prepare(monkeypatch, responses, *, rounds=12):
     monkeypatch.setenv("WEB_AUTONOMOUS_DEFERRED_MEDIA", "1")
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_PARALLEL_READS", "4")
-    monkeypatch.setattr("src.tools.research_deferred_media.uuid4",
+    monkeypatch.setattr("src.tools.research_deferred_reads.uuid4",
                         lambda: SimpleNamespace(hex="fixture-run"))
     monkeypatch.setattr("src.tools.persistent_web_agent.visual_model_enabled", lambda _: False)
     monkeypatch.delenv("WEB_RESEARCH_LOCAL_VISION_URL", raising=False)
@@ -62,7 +62,7 @@ def _prepare(monkeypatch, responses, *, rounds=12):
 
 def test_planner_continues_before_media_finishes_and_must_collect(monkeypatch):
     responses = [
-        _tool_call("research_media_submit", json.dumps(ARGS)),
+        _tool_call("research_read_submit", json.dumps(ARGS)),
         _tool_call("web_search", json.dumps({"query": "interview context"})),
         _text_only("RESEARCH_COMPLETE: I have found the interview."),
         _tool_call("web_read", json.dumps({**ARGS, "async_ticket": TICKET})),
@@ -78,7 +78,7 @@ def test_planner_continues_before_media_finishes_and_must_collect(monkeypatch):
     assert trace.stop_reason == "completed"
     assert trace.synthesis_review["ready"]
     assert reads == [ARGS]
-    assert "Collect the outstanding media ticket" in json.dumps(client.requests[3]["messages"])
+    assert "Collect the outstanding read ticket" in json.dumps(client.requests[3]["messages"])
     assert sum(row["name"] == "web_read" and row["result"].get("ok") is True
                for row in trace.evidence_calls) == 1
     assert "independently measured result" in trace.context_block()
@@ -87,7 +87,7 @@ def test_planner_continues_before_media_finishes_and_must_collect(monkeypatch):
 
 def test_planner_budget_exit_drains_real_evidence_without_claiming_ready(monkeypatch):
     responses = [
-        _tool_call("research_media_submit", json.dumps(ARGS)),
+        _tool_call("research_read_submit", json.dumps(ARGS)),
         _text_only("RESEARCH_READY: premature conclusion."),
     ]
     agent, client, service, reads, release = _prepare(monkeypatch, responses, rounds=2)
