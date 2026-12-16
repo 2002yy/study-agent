@@ -1422,6 +1422,7 @@ class PersistentWebToolAgent(WebToolAgent):
             gate, gate.admit_deferred_control, execution.should_cancel, deadline,
             max_pending=_env_int("WEB_AUTONOMOUS_DEFERRED_MEDIA_MAX_PENDING", 2, minimum=1, maximum=4),
             allow_pages=_env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False),
+            host_limit=_parallel_host_limit(),
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
