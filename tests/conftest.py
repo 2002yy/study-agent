@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from __future__ import annotations
 
 import os
@@ -6,6 +7,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+# Test-startup isolation must execute before any business module is imported:
+# never read a developer/deployment .env and never allow real outbound sockets.
+from tests.support.import_isolation import disable_dotenv_loading
+from tests.support.network_guard import install_network_guard
+
+disable_dotenv_loading()
+install_network_guard()
 
 from src.api import app
 from src.application.chat_service import ChatDependencies, ChatService
@@ -151,8 +160,12 @@ def _hermetic_deployment_env(monkeypatch):
         # make a unit test spend money or hit a real provider.
         "WEB_DEEPSEEK_SEARCH_ENABLED",
         "WEB_DEEPSEEK_SEARCH_MAX_REQUESTS",
+        "WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID",
         "WEB_DEEPSEEK_FETCH_ENABLED",
         "WEB_DEEPSEEK_FETCH_MAX_REQUESTS",
+        "WEB_DEEPSEEK_FETCH_AUTHORIZATION_ID",
+        "WEB_PAID_TOOL_AUDIT_LOG",
+        "STUDY_AGENT_ALLOW_TEST_NETWORK",
         "DEEPSEEK_API_KEY",
         "OPENAI_API_KEY",
         "LLM_SPEND_CAP_CNY",
@@ -175,6 +188,9 @@ def runtime_test_context(tmp_path, monkeypatch):
     monkeypatch.delenv("SEARXNG_ALLOW_LOOPBACK", raising=False)
     monkeypatch.delenv("SEARXNG_ALLOW_LOCAL", raising=False)
     monkeypatch.delenv("SEARXNG_ALLOW_PRIVATE_NETWORK", raising=False)
+    monkeypatch.setenv(
+        "WEB_PAID_TOOL_AUDIT_LOG", str(tmp_path / "paid-tool-calls.jsonl")
+    )
     api_root = tmp_path / "api-runtime"
     repository = RuntimeRepository(RuntimeDatabase(api_root / "runtime.db"))
     group_repository = GroupRepository(RuntimeDatabase(api_root / "runtime.db"))
