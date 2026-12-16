@@ -138,3 +138,44 @@
 2. 真实验收只覆盖一条公开视频的 30 秒窗口；建议再选一条带人工字幕的视频验证字幕优先路径与 YouTube 字幕路径（仍需无付费）。
 3. 可选收口：把 `video_read._transcribe_media` 对 `asr_sensevoice.py` 的直接调用也封装进 `video_skill.py`，使所有 Skill 脚本调用只有单点适配入口。
 4. 当前接口版本探测是启动 warning + 每次操作前显式失败，尚未加到 `/health` API；如运维需要可视诊断可后续增加。
+
+## 第三批（2026-12-16 续二）：交付、ASR 单点、健康诊断与验收边界
+
+### 远程合并、推送与 PR
+
+- 远程 PR #858 已合并：`f2607d41d62c462756a0b70063fce207eb8ecf56`（合并进 `main`）。
+- 远程 PR #859 先将 base 改为 `main` 后合并：`bed28b8d61c26698346262154e3126724ddb15ff`（合并进 `main`）。
+- Skill 提交已推送到 `2002yy/z-skills` 的 `fork/main`：`6f02a45`、`ecc0782`；原有 11 个未提交修改和 5 个未跟踪文件仍留在本地工作区未提交。
+- Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入远程 `main` 的最新提交（merge commit 使用 `origin/main` = `bed28b8d`），推送并创建 PR **#860**：
+  `https://github.com/2002yy/study-agent/pull/860`。CI 首次查询：run `49747704718`，head `ee2a0565`，进行中；后续提交会触发新的 exact-head CI。
+
+### P1 ASR 单点适配入口
+
+- `video_skill.asr_transcript()` 接管 `STUDY_AGENT_ASR_PYTHON` / `STUDY_AGENT_SENSEVOICE`、时间平移和错误返回；`video_read._transcribe_media` 只保留共享计算槽预算获取后转调该函数。
+- 删除 `video_read._run`（已无直接 yt-dlp/FFmpeg/子进程执行）；`src` 中仍无直接媒体工具调用。
+- `tests/test_media_resource_admission.py` 改为在 `video_skill.subprocess.run` 边界验证共享计算槽与异常释放；新增 ASR 运行时缺失显式错误测试。
+
+### P2 `/health` 能力状态
+
+- `HealthResponse` 新增 `video_skill` 字段；`/health` 返回脱敏后的
+  `ok/interface/version/operations/missing_operations/error_code/error`，不包含本机脚本绝对路径。
+- 前端 `HealthResponse` 类型同步扩展；后端新增测试验证字段与路径不泄露。
+
+### P1 人工字幕 / YouTube / 语义验收尝试结果
+
+- **YouTube 真实验收被网络阻塞**：统一适配层调用 `video_skill.metadata("https://www.youtube.com/watch?v=aircAruvnKk", timeout=40)` 返回 `video_timeout`；直接 `requests` 对 `www.youtube.com:443` 报 `ConnectTimeout`，本机无代理环境变量。未反复重试或绕过。
+- **Bilibili 人工字幕被公开元数据边界阻塞**：抽样热门 30 条及 5 条搜索结果，公开 `x/player/v2` 均无 `subtitles`；本地 Skill 文档也记录 B 站公开发布没有独立字幕轨/需登录态或特定投稿。未使用 cookie、未绕过访问控制。
+- **连续画面语义验收未执行**：本机未配置 `WEB_RESEARCH_LOCAL_VISION_URL/MODEL`，且本批没有新的付费模型调用授权。已写清验收场景、自主决策阈值、阻塞和授权要求，见
+  `docs/research_quality/VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md`；未将确定性替身测试冒充语义验收。
+
+### P2 既有 5 个 Skill 漂移文件独立审查（不强同步）
+
+逐字节比对规范副本与部署副本：
+- `scripts/page_recall.py`、`tests/test_page_recall.py`、`tests/test_speech_index.py`、`tests/test_verify_clip.py`：
+  规范化换行后内容一致，仅行尾差异（规范副本 CRLF、部署副本 LF）；不是功能漂移。
+- `scripts/win_ocr.ps1`：真实内容漂移。部署副本比规范副本多约 73 行（新增 `-Pattern`、`-Structured` 字框输出等），规范副本较旧；不覆盖部署副本，留待 Skill 仓库负责人决定是否回写规范副本。
+- 本批未修改或同步这 5 个文件；`sync_skills.py --check` 结论保持不变。
+
+### 本批补充验证
+
+- 后端 + API 影响集：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_api`、`test_api_auth_required` → **129 passed**；Ruff 通过。

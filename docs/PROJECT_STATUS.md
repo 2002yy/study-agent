@@ -6,6 +6,18 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
+
+- **远程交付**：#858 已合并 `f2607d41`；#859 retarget 到 `main` 后合并 `bed28b8d`。Skill 两个提交 `6f02a45`、`ecc0782` 已推送到 `2002yy/z-skills` `fork/main`，本地原有 11 个已修改文件与 5 个未跟踪文件仍未提交、未动。Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入 `origin/main`（`bed28b8d`），提交 ASR 单点/健康诊断 `7cf7d149`、合并提交 `ee2a0565`，推送并创建 PR **#860**（`https://github.com/2002yy/study-agent/pull/860`）。首次 CI 查询 run `49747704718` head `ee2a0565` 进行中，未轮询。
+- **P1 ASR 单点**：`video_skill.asr_transcript()` 接管 SenseVoice 运行时、参数、结果解析与时间平移；`video_read._transcribe_media` 只保留共享计算槽预算后转调，删除 `video_read._run`。`src` 已无直接 yt-dlp/FFmpeg 调用。
+- **P2 `/health`**：新增脱敏 `video_skill` 能力字段（不暴露本机路径），前端类型同步；`test_api` 新增覆盖。
+- **P1 人工字幕 / YouTube / 语义验收**：
+  - YouTube `aircAruvnKk` 真实 metadata 40 秒超时，直接连接 `www.youtube.com:443` `ConnectTimeout`，无代理；阻塞于网络。
+  - Bilibili 热门 30 条 + 5 条搜索候选公开 `x/player/v2` 均无字幕轨；Skill 文档确认公开元数据无独立字幕轨/需登录态；未用 cookie、未绕过。
+  - 语义验收未执行：本机无本地视觉服务配置，未获付费模型调用授权；验收场景、自主行为判据与阻塞记录在 [VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md](research_quality/VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md)。没有把确定性编排测试当作语义验收。
+- **验证**：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_api`、`test_api_auth_required` → **129 passed**；Ruff 通过；无 L3、无付费调用。历史 Skill 测试 16/8、三文件 42 passed 保留有效。
+- **下一片**：取得明确模型与预算授权后，先用人物采访 + 一个动作教学视频执行真实语义验收；YouTube/人工字幕真实路径需网络或登录态安排；#846 需单独重审搜索并发改动价值，勿机械解冲突。
+
 ### 2026-12-16 续：保存重构、合并 #858/#859、OCR 接口与真实视频验收（P2，离线候选）
 
 - **分支与提交**：Study Agent 分支 `refactor/video-skill-media-execution-20261216`，基线 `main`/`origin/main` = `18f7764d`。`b6a1186a` 第一轮执行层收回；`af4240de` 合并 `origin/chatgpt/research-acceptance-media-20261216`（含 #858、#859）；`12af6e06` 接口版本检测、OCR 独立 JSON 入口、#859 测试适配层迁移。原有未跟踪文件未动。Skill 仓库 `main` 提交 `6f02a45`、`ecc0782`（仅本批新增/修改 4 文件）；原有 11 个已修改和 5 个未跟踪文件保持未提交；部署副本对应脚本/测试哈希一致。
