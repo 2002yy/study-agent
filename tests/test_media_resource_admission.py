@@ -36,7 +36,7 @@ def test_audio_asr_and_video_ocr_share_compute_slot(monkeypatch, tmp_path, runti
     monkeypatch.setattr(video_read, "_MEDIA_COMPUTE_SLOT", Slot())
     started, release, ocr_started = Event(), Event(), Event()
 
-    def run(args, timeout):
+    def run(args, **kwargs):
         assert lock.locked()
         assert "--language" in args and args[-1] == "auto"
         started.set()
@@ -46,14 +46,14 @@ def test_audio_asr_and_video_ocr_share_compute_slot(monkeypatch, tmp_path, runti
         (out / "transcript-asr.json").write_text(
             json.dumps([{"start": 1, "end": 2, "text": "speech"}]), encoding="utf-8"
         )
-        return SimpleNamespace(stderr="")
+        return SimpleNamespace(stderr="", returncode=0)
 
     def ocr(*args, **kwargs):
         assert lock.locked()
         ocr_started.set()
         return {"ok": True, "segments": [{"start": 1, "end": 2, "text": "caption"}]}
 
-    monkeypatch.setattr(video_read, "_run", run)
+    monkeypatch.setattr(video_skill.subprocess, "run", run)
     monkeypatch.setattr(video_skill, "ocr_transcript", ocr)
     deadline = time.monotonic() + 20
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -102,7 +102,7 @@ def test_expired_compute_never_starts_asr_or_ocr(monkeypatch, tmp_path, runtime)
     def forbidden(*a, **kw):
         raise AssertionError("no compute should start")
 
-    monkeypatch.setattr(video_read, "_run", forbidden)
+    monkeypatch.setattr(video_skill.subprocess, "run", forbidden)
     monkeypatch.setattr(video_skill, "ocr_transcript", forbidden)
     deadline = time.monotonic()
     assert video_read._transcribe_media(tmp_path / "a", tmp_path, 0, deadline)[
@@ -120,7 +120,7 @@ def test_asr_failure_releases_compute_slot(monkeypatch, tmp_path, runtime, error
         assert lock.locked()
         raise error
 
-    monkeypatch.setattr(video_read, "_run", broken)
+    monkeypatch.setattr(video_skill.subprocess, "run", broken)
     with pytest.raises(type(error)):
         video_read._transcribe_media(tmp_path / "a", tmp_path, 0, time.monotonic() + 10)
     assert not lock.locked()

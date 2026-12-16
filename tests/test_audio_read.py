@@ -178,11 +178,16 @@ def test_music_without_speech_is_reported_as_no_speech(audio_cache, monkeypatch)
 
 
 def test_missing_ffmpeg_is_reported(audio_cache, monkeypatch):
+    from src.web import video_skill
+
     monkeypatch.setattr(
         audio_read, "_fetch_audio",
         lambda url, timeout, max_bytes: (b"ID3fake", url, "audio/mpeg", ""),
     )
-    monkeypatch.setattr(audio_read.shutil, "which", lambda name: None)
+    monkeypatch.setattr(video_skill, "trim_audio", lambda *a, **k: {
+        "ok": False, "error_code": "audio_ffmpeg_unavailable",
+        "error": "ffmpeg is not installed",
+    })
     result = audio_read.read_audio("https://cdn.example.com/a.mp3", timeout=60)
 
     assert result["ok"] is False
