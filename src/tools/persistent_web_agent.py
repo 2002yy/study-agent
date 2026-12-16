@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -423,6 +423,8 @@ class _ResumePlan:
     coverage: list[Any]
     same_question: bool
     last_gap: str
+    recovered_reads: list[dict[str, Any]] = field(default_factory=list)
+    interrupted_reads: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def checkpoint_calls(self) -> list[dict[str, Any]]:
@@ -466,7 +468,9 @@ def _resume_plan(
             == normalize_web_query(query).canonical_query
         )
     from copy import deepcopy
+    from src.web.research.deferred_journal import recover_deferred_journal
 
+    recovered, interrupted = recover_deferred_journal(prior_state, calls) if same_question else ([], [])
     annotated = [deepcopy(call) for call in calls]
     for call in annotated:
         call["resumed"] = True
@@ -480,6 +484,8 @@ def _resume_plan(
         coverage=list(prior_state.get("coverage") or trace.get("research_coverage") or []) if same_question else [],
         same_question=same_question,
         last_gap=str(trace.get("last_gap") or prior_state.get("last_gap") or "")[:1000] if same_question else "",
+        recovered_reads=recovered,
+        interrupted_reads=interrupted,
     )
 
 
@@ -488,7 +494,7 @@ def _continuation_block(
 ) -> str:
     """Prompt block that tells the model where the interrupted task stopped."""
 
-    if not plan.calls:
+    if not (plan.calls or plan.recovered_reads or plan.interrupted_reads):
         return ""
     platform_keys = sorted(
         {
@@ -522,6 +528,22 @@ def _continuation_block(
         "to reopen a body, keep research_tasks current, and continue "
         "from the unresolved gaps instead of restarting the search.",
     ]
+    if plan.recovered_reads or plan.interrupted_reads:
+        import json
+
+        if plan.recovered_reads:
+            parts.append(
+                "Recovered completed but unreviewed reads (not evidence yet). "
+                "Call web_read with the exact arguments to replay the saved body without another network read; "
+                "inspect it before citing. Relevant reads: "
+                + json.dumps([row["arguments"] for row in plan.recovered_reads], ensure_ascii=False)
+            )
+        if plan.interrupted_reads:
+            parts.append(
+                "Previously submitted requests with no durable usable outcome; they are not evidence. "
+                "Choose whether to retry under the new budget; do not assume they ran: "
+                + json.dumps(plan.interrupted_reads, ensure_ascii=False)
+            )
     return "\n".join(part for part in parts if part) + "\n\n"
 
 
@@ -1350,7 +1372,7 @@ class PersistentWebToolAgent(WebToolAgent):
         gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", 0)))
         plan = _resume_plan(resume_trace, prior_state, query)
         try:
-            gate.seed_from_calls(plan.calls)
+            gate.seed_from_calls([*plan.calls, *plan.recovered_reads])
             gate.seed_catalog(plan.calls, same_question=plan.same_question)
             gate.seed_tasks(plan.tasks)
             gate.seed_coverage(plan.coverage)
@@ -1417,13 +1439,27 @@ class PersistentWebToolAgent(WebToolAgent):
         )
 
         gate.cancel_requested = execution.should_cancel
+        def persist_deferred_submission(ticket: str, arguments: dict[str, Any]) -> None:
+            if run is not None and service is not None:
+                recorder = getattr(service, "record_deferred_read_request", None)
+                if callable(recorder):
+                    recorder(run.id, operation_id=operation_id, ticket=ticket, arguments=arguments)
+
+        def persist_deferred_cancel(ticket: str) -> None:
+            if run is not None and service is not None:
+                recorder = getattr(service, "record_deferred_read_disposition", None)
+                if callable(recorder):
+                    recorder(run.id, operation_id=operation_id, ticket=ticket, disposition="cancel_requested")
+
         def persist_deferred_completion(ticket: str, call: dict[str, Any]) -> None:
             if run is None or service is None:
                 return
-            recorder = getattr(service, "record_deferred_read_completion", None)
-            if callable(recorder):
-                hydrated = gate.hydrate_calls([call])[0]
-                recorder(run.id, operation_id=operation_id, ticket=ticket, call=hydrated)
+            hydrated = gate.hydrate_calls([call])[0]
+            result = hydrated.get("result") or {}
+            if result.get("ok") is True and result.get("read_usable") is True and result.get("content"):
+                recorder = getattr(service, "record_deferred_read_completion", None)
+                if callable(recorder):
+                    recorder(run.id, operation_id=operation_id, ticket=ticket, call=hydrated)
 
         worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
         deferred_pages = _env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False)
@@ -1434,6 +1470,8 @@ class PersistentWebToolAgent(WebToolAgent):
             workers=min(worker_limit - 1, _env_int("WEB_AUTONOMOUS_DEFERRED_WORKERS", 3, minimum=1, maximum=4)),
             host_limit=_parallel_host_limit(),
             on_completed=persist_deferred_completion,
+            on_submitted=persist_deferred_submission,
+            on_cancelled=persist_deferred_cancel,
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
@@ -1740,6 +1778,9 @@ class PersistentWebToolAgent(WebToolAgent):
         return {
             "run_id": str(getattr(latest, "id", "") or ""),
             "run_kind": str(context.get("run_kind") or ""),
+            "deferred_read_completions": context.get("deferred_read_completions") or {},
+            "deferred_read_requests": context.get("deferred_read_requests") or {},
+            "deferred_read_dispositions": context.get("deferred_read_dispositions") or {},
             "calls": [dict(call) for call in calls if isinstance(call, dict)]
             if isinstance(calls, list)
             else [],
