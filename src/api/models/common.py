@@ -113,6 +113,7 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     rag_index_exists: bool
+    video_skill: dict = Field(default_factory=dict)
 
 
 class SearchProviderHealthItem(BaseModel):

@@ -33,7 +33,6 @@ from src.web.video_read import (
     _MIN_BUDGET,
     _cache_root,
     _clock,
-    _run,
     _transcribe_media,
     _trim,
 )
@@ -72,28 +71,30 @@ def _fetch_audio(
 def _trim_to_wav(
     source: Path, work: Path, start: int, seconds: int, deadline: float,
 ) -> dict[str, Any]:
-    """Cut the requested window with FFmpeg; SenseVoice needs 16 kHz mono."""
+    """Cut the requested window through the skill; SenseVoice needs 16 kHz mono."""
 
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        return {"error_code": "audio_ffmpeg_unavailable",
-                "error": "ffmpeg is not installed"}
     remaining = deadline - time.monotonic()
     if remaining < _MIN_BUDGET:
         return {"error_code": "audio_no_budget", "error": "no time left for conversion"}
-    target = work / "clip.wav"
-    args = [ffmpeg, "-v", "error", "-y"]
-    if start:
-        args += ["-ss", str(start)]
-    args += [
-        "-t", str(seconds), "-i", str(source), "-vn",
-        "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(target),
-    ]
-    done = _run(args, remaining)
-    if done.returncode != 0 or not target.exists() or target.stat().st_size == 0:
+    from src.web import video_skill
+
+    result = video_skill.trim_audio(
+        source, work, start, seconds, timeout=remaining,
+    )
+    if not result.get("ok"):
+        code = str(result.get("error_code") or "audio_convert_failed")
+        if code == "video_timeout":
+            code = "audio_timeout"
+        return {
+            "error_code": code,
+            "error": str(result.get("error")
+                         or "ffmpeg could not decode the audio")[-300:],
+        }
+    path = result.get("path")
+    if not path:
         return {"error_code": "audio_convert_failed",
-                "error": (done.stderr or "ffmpeg could not decode the audio")[-300:]}
-    return {"path": target}
+                "error": "media helper returned no path"}
+    return {"path": Path(str(path))}
 
 
 def _asr_code(code: str) -> str:
