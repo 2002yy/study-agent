@@ -38,6 +38,7 @@ from src.tools.research_budget import (
     research_route_signatures,
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
+from src.tools.research_deferred_media import DeferredMedia, deferred_tools
 from src.tools.research_find import RESEARCH_FIND_TOOL
 from src.tools.research_visual import VISUAL_NOTE_TOOL, visual_model_enabled
 from src.tools.research_video_timeline import VIDEO_TIMELINE_TOOL
@@ -1223,7 +1224,7 @@ class PersistentWebToolAgent(WebToolAgent):
             # One native frame batch may be pending in VisualWorkspace.
             # Share the media lane, never overlap two sampling calls.
             return "media" if mixed else ""
-        if name != "web_read":
+        if name != "web_read" or "async_ticket" in arguments:
             return ""
         classify = getattr(self.gateway, "autonomous_read_lane", None)
         if mixed and callable(classify):
@@ -1416,6 +1417,40 @@ class PersistentWebToolAgent(WebToolAgent):
         )
 
         gate.cancel_requested = execution.should_cancel
+        worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
+        media = DeferredMedia(
+            gate, gate.admit_deferred_control, execution.should_cancel, deadline,
+        ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
+        research_tools = [
+            *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
+            _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
+            RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL, VIDEO_TIMELINE_TOOL,
+            *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
+            *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
+        ]
+        if media is not None:
+            research_tools = deferred_tools(research_tools)
+            messages[0]["content"] += (
+                "\nExperimental deferred media: submit a long video/audio read with "
+                "research_media_submit when you have independent investigation to do. "
+                "A pending ticket is not evidence. Continue other research, then call "
+                "web_read with the exact original arguments plus async_ticket. "
+                "Collect before finishing; do not submit a second media job while pending."
+            )
+
+        def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
+            if media is not None and media.pending():
+                return "Collect the outstanding media ticket before declaring research complete. " + media.state_line()
+            return execution.completion_check(rows, final_text, finish_reason)
+
+        def request_context(rows: list[dict[str, Any]]) -> str:
+            # Recompute immediately before each model request, including
+            # continuations, rather than relying on a compressed old reply.
+            return "\n".join(part for part in (
+                execution.writer_context(rows),
+                media.state_line() if media is not None else "",
+            ) if part)
+
         calls: list[dict[str, Any]] = []
         trace_error = ""
         try:
@@ -1430,20 +1465,16 @@ class PersistentWebToolAgent(WebToolAgent):
             ):
                 calls = self.run_loop(
                     messages,
-                    tools=[
-                        *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
-                        _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
-                        RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL, VIDEO_TIMELINE_TOOL,
-                        *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
-                        *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
-                    ],
-                    execute_tool=gate,
+                    tools=research_tools,
+                    execute_tool=media if media is not None else gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
                     auxiliary_model_calls=gate.local_vision_calls,
-                    max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
+                    # Reserve one worker for deferred media throughout this
+                    # experimental run; total concurrency never exceeds the cap.
+                    max_parallel_tools=worker_limit - int(media is not None),
                     parallel_safe=self._autonomous_parallel_safe,
                     parallel_key=self._autonomous_parallel_key,
                     max_parallel_per_key=_parallel_host_limit(),
@@ -1466,17 +1497,29 @@ class PersistentWebToolAgent(WebToolAgent):
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
                     round_stop_check=execution.round_stop_reason,
-                    request_context_provider=execution.writer_context,
+                    request_context_provider=request_context if media is not None else execution.writer_context,
                     request_media_provider=gate.visual.messages,
                     on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
-                    completion_check=execution.completion_check,
+                    completion_check=check_completion if media is not None else execution.completion_check,
                     max_continuations=budget.max_rounds,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
                     request_max_retries=0,
                 )
         except Exception as exc:
             trace_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if media is not None:
+                uncollected = media.pending()
+                calls.extend(media.close())
+                if uncollected:
+                    if stop.get("reason", "completed") == "completed":
+                        stop["reason"] = "unfinished_gap"
+                    stop["completion_gap"] = "Media result drained at shutdown without planner review."
+                    # A draft from before the outstanding read was reviewed
+                    # cannot be published as a ready synthesis.
+                    for key in ("model_declared_sufficient", "synthesis_ready", "synthesis_draft", "synthesis_outline"):
+                        stop.pop(key, None)
 
         stop_reason = str(stop.get("reason") or "completed")
         quota_refusals = sorted({

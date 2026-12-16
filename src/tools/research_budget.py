@@ -804,6 +804,14 @@ class AutonomousToolBudget:
             return "read_quota"
         return ""
 
+    def admit_deferred_control(self) -> str:
+        """Charge submit/collect control calls without charging a network read."""
+        with self._lock:
+            reason = self._refusal("research_media_control", cached=True)
+            if not reason:
+                self._tool_calls += 1
+            return reason
+
     def local_vision_calls(self) -> int:
         with self._lock:
             return self._local_vision_calls
@@ -1050,7 +1058,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
             continue
         if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
             continue
-        if result.get("status") in {"duplicate", "budget_exhausted"}:
+        if result.get("status") in {"duplicate", "budget_exhausted", "pending"}:
             continue
         if name == "web_read" and result.get("cached") and result.get("duplicate"):
             continue

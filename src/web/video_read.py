@@ -22,6 +22,7 @@ from threading import Lock
 from typing import Any
 
 from src.web.media_cache import atomic_write_json, media_section, new_media_work
+from src.web.media_interrupt import acquire_media_lock
 from src.web.read_budget import MAX_MEDIA_START_SECONDS
 from src.web.tool_evidence import _public_url
 
@@ -43,8 +44,8 @@ _MEDIA_COMPUTE_SLOT = Lock()
 def _media_compute_budget(deadline: float):
     """Yield the remaining compute budget, or zero if admission expires."""
     remaining = deadline - time.monotonic()
-    if remaining < _MIN_BUDGET or not _MEDIA_COMPUTE_SLOT.acquire(
-        timeout=max(0.0, remaining - _MIN_BUDGET)
+    if remaining < _MIN_BUDGET or not acquire_media_lock(
+        _MEDIA_COMPUTE_SLOT, timeout=max(0.0, remaining - _MIN_BUDGET)
     ):
         yield 0.0
         return

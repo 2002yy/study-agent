@@ -1,0 +1,290 @@
+"""Deferred media contract: bounded ownership, actual read evidence and cleanup."""
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextvars import ContextVar
+from types import SimpleNamespace
+from threading import Event
+import time
+
+from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget
+from src.tools.research_deferred_media import DeferredMedia, deferred_tools
+from src.tools.web_agent import WEB_TOOLS
+from src.web.tool_evidence import admit_tool_evidence
+
+
+ARGS = {"url": "https://example.org/interview.mp3", "mode": "audio"}
+
+
+def _gate(execute, *, reads=4, tools=20):
+    return AutonomousToolBudget(
+        execute, AutonomousBudget(20, 4, reads, 20, tools, 60),
+        time.monotonic() + 60,
+    )
+
+
+def _manager(gate, cancelled=lambda: False):
+    return DeferredMedia(
+        gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60,
+    )
+
+
+def test_ticket_allows_other_work_and_collects_original_read_only_once():
+    started, release = Event(), Event()
+    scope = ContextVar("scope", default="")
+    executed = []
+
+    def execute(name, args):
+        executed.append((name, args))
+        assert scope.get() == "research-scope"
+        if name == "web_read":
+            started.set()
+            assert release.wait(5)
+            return {"ok": True, "url": args["url"], "content": "Spoken evidence. " * 60}
+        return {"status": "ok", "results": []}
+
+    gate = _gate(execute)
+    manager = _manager(gate)
+    token = scope.set("research-scope")
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert pending["status"] == "pending" and pending["ok"] is False
+        assert started.wait(5)
+        ticket = pending["async_ticket"]
+        assert not admit_tool_evidence(
+            [{"name": "web_read", "arguments": ARGS, "result": pending}],
+            require_discovery=False,
+        )[0]
+        assert manager("web_search", {"query": "independent"})["status"] == "ok"
+        assert manager("research_media_submit", ARGS)["async_ticket"] == ticket
+        assert manager("video_frames", {})["status"] == "pending"
+        assert manager("web_read", {**ARGS, "async_ticket": ticket, "start_seconds": 1})["ok"] is False
+        release.set()
+        collected = manager("web_read", {**ARGS, "async_ticket": ticket})
+        assert collected["ok"] is True and collected["read_id"]
+        assert admit_tool_evidence(
+            [{"name": "web_read", "arguments": ARGS, "result": collected}],
+            require_discovery=False,
+        )[0]
+        assert manager("web_read", {**ARGS, "async_ticket": ticket})["ok"] is False
+        assert gate.snapshot()["reads"] == 1
+        assert sum(name == "web_read" for name, _ in executed) == 1
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
+        scope.reset(token)
+
+
+def test_close_drains_uncollected_read_and_preserves_its_arguments():
+    gate = _gate(lambda name, args: {
+        "ok": True, "url": args["url"], "content": "Actual source body. " * 80,
+    })
+    manager = _manager(gate)
+    assert manager("research_media_submit", ARGS)["status"] == "pending"
+    # Await the fixture future so cancellation of a not-yet-started job
+    # is not a race with this test's intended completed-result case.
+    assert manager.future is not None
+    manager.future.result(timeout=5)
+    rows = manager.close()
+    assert len(rows) == 1 and rows[0]["arguments"] == ARGS
+    assert rows[0]["name"] == "web_read" and rows[0]["result"]["ok"]
+    assert not manager.pending()
+
+
+def test_control_calls_and_worker_read_share_existing_quota():
+    executed = []
+    gate = _gate(lambda name, args: executed.append(name) or {"ok": True}, tools=1)
+    manager = _manager(gate)
+    try:
+        assert manager("research_media_submit", ARGS)["status"] == "pending"
+        assert manager.future is not None
+        result = manager.future.result(timeout=5)
+        assert result["reason"] == "tool_quota"
+        assert not executed
+        assert gate.snapshot()["tool_calls"] == 1
+        assert gate.snapshot()["reads"] == 0
+    finally:
+        manager.close()
+
+
+def test_schema_is_opt_in_and_does_not_mutate_default_tools():
+    tools = deferred_tools(WEB_TOOLS)
+    default_read = next(t["function"] for t in WEB_TOOLS if t["function"]["name"] == "web_read")
+    read = next(t["function"] for t in tools if t["function"]["name"] == "web_read")
+    submit = next(t["function"] for t in tools if t["function"]["name"] == "research_media_submit")
+    assert "async_ticket" not in default_read["parameters"]["properties"]
+    assert "async_ticket" in read["parameters"]["properties"]
+    assert submit["parameters"]["properties"]["mode"]["enum"] == ["video", "audio"]
+
+
+def test_ticket_cannot_cross_runs_and_closed_manager_cannot_reopen():
+    first = _manager(_gate(lambda name, args: {"ok": True}))
+    second = _manager(_gate(lambda name, args: {"ok": True}))
+    try:
+        old = first("research_media_submit", ARGS)
+        new = second("research_media_submit", ARGS)
+        assert old["async_ticket"] != new["async_ticket"]
+        assert second("web_read", old["collect_arguments"])["ok"] is False
+        assert new["async_ticket"] in second.state_line()
+        assert second("web_read", new["collect_arguments"])["ok"] is True
+    finally:
+        first.close()
+        second.close()
+    assert first.close() == []
+    assert first("research_media_submit", ARGS)["error"] == "deferred media run is closed"
+
+
+def test_cancellation_refuses_collection_but_drains_started_actual_read():
+    started, release, cancelled = Event(), Event(), Event()
+
+    def execute(name, args):
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        cancelled.set()
+        assert manager("web_read", pending["collect_arguments"])["status"] == "cancelled"
+        release.set()
+        rows = manager.close()
+        assert len(rows) == 1 and rows[0]["result"]["ok"]
+        assert gate.snapshot()["reads"] == 1
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_exhausted_control_quota_does_not_discard_completed_read():
+    gate = _gate(lambda name, args: {
+        "ok": True, "url": args["url"], "content": "Actual body. " * 80,
+    }, tools=2)
+    manager = _manager(gate)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        assert manager.future.result(timeout=5)["ok"]
+        assert manager("web_read", pending["collect_arguments"])["reason"] == "tool_quota"
+        rows = manager.close()
+        assert len(rows) == 1 and rows[0]["result"]["ok"]
+        assert gate.snapshot()["tool_calls"] == 2
+    finally:
+        manager.close()
+
+
+def test_collect_waits_internally_instead_of_consuming_another_control_round(monkeypatch):
+    gate = _gate(lambda name, args: {"ok": True, "url": args["url"], "content": "Body"})
+    manager = _manager(gate)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+        waits = []
+
+        def result(timeout=None):
+            waits.append(timeout)
+            if len(waits) <= 2:
+                raise FutureTimeout()
+            return expected
+
+        monkeypatch.setattr(future, "result", result)
+        collected = manager("web_read", pending["collect_arguments"])
+        assert collected == expected
+        assert len(waits) == 3 and all(0 < wait <= 0.25 for wait in waits)
+        assert gate.snapshot()["tool_calls"] == 3  # submit, actual read, collect
+        assert not manager.pending()
+    finally:
+        manager.close()
+
+
+def test_collect_observes_cancel_during_wait_and_preserves_owned_result(monkeypatch):
+    cancelled = Event()
+    manager = _manager(_gate(lambda name, args: {"ok": True}), cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+
+        def result(timeout=None):
+            if timeout is None:
+                return expected
+            assert 0 < timeout <= 0.25
+            cancelled.set()
+            raise FutureTimeout()
+
+        monkeypatch.setattr(future, "result", result)
+        assert manager("web_read", pending["collect_arguments"]) == {
+            "ok": False, "status": "cancelled", "reason": "user_cancelled",
+        }
+        assert manager.pending()
+        assert manager.close()[0]["result"] == expected
+    finally:
+        manager.close()
+
+
+def test_collect_respects_remaining_deadline_without_losing_ticket(monkeypatch):
+    manager = _manager(_gate(lambda name, args: {"ok": True}))
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        future = manager.future
+        expected = future.result(timeout=5)
+        clock = [100.0]
+        manager.deadline = 100.125
+        monkeypatch.setattr(
+            "src.tools.research_deferred_media.time",
+            SimpleNamespace(monotonic=lambda: clock[0]),
+        )
+        waits = []
+
+        def result(timeout=None):
+            if timeout is None:
+                return expected
+            waits.append(timeout)
+            clock[0] += timeout
+            raise FutureTimeout()
+
+        monkeypatch.setattr(future, "result", result)
+        assert manager("web_read", pending["collect_arguments"]) == {
+            "ok": False, "status": "budget_exhausted", "reason": "wall_time",
+        }
+        assert waits == [0.125]
+        assert manager.pending()
+        assert manager.close()[0]["result"] == expected
+    finally:
+        manager.close()
+
+
+def test_worker_propagates_media_cancel_scope_to_actual_read():
+    from src.web.media_interrupt import check_media_interrupt
+
+    entered, cancelled = Event(), Event()
+
+    def execute(name, args):
+        entered.set()
+        assert cancelled.wait(5)
+        check_media_interrupt()
+        raise AssertionError("cancelled media work continued")
+
+    gate = _gate(execute)
+    manager = _manager(gate, cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert pending["status"] == "pending"
+        assert entered.wait(5)
+        cancelled.set()
+        rows = manager.close()
+        assert len(rows) == 1
+        assert rows[0]["result"] == {
+            "ok": False, "status": "cancelled", "reason": "user_cancelled",
+        }
+        assert gate.snapshot()["reads"] == 1
+        assert not manager.pending()
+    finally:
+        cancelled.set()
+        manager.close()
