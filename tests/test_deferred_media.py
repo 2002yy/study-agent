@@ -421,3 +421,140 @@ def test_close_cancels_all_queued_before_draining_started_work():
     finally:
         release.set()
         manager.close()
+
+
+PAGE = {"url": "https://example.org/article", "mode": "http"}
+BROWSE = {"url": "https://example.net/discussion", "mode": "browse"}
+
+
+def test_page_schema_and_submit_are_separately_opt_in():
+    default = deferred_tools(WEB_TOOLS)
+    enabled = deferred_tools(WEB_TOOLS, allow_pages=True)
+    assert not any(tool["function"]["name"] == "research_page_submit" for tool in default)
+    schema = next(tool["function"] for tool in enabled if tool["function"]["name"] == "research_page_submit")
+    assert schema["parameters"]["properties"]["mode"]["enum"] == ["http", "browse"]
+    assert "browser_view" not in schema["parameters"]["properties"]
+    gate = _gate(lambda name, args: {"ok": True})
+    manager = _manager(gate)
+    try:
+        assert not manager("research_page_submit", PAGE)["ok"]
+        assert not manager.pending()
+        assert gate.snapshot()["reads"] == 0
+    finally:
+        manager.close()
+
+
+def test_page_submit_rejects_ambiguous_and_stateful_modes():
+    executed = []
+    gate = _gate(lambda name, args: executed.append(args) or {"ok": True})
+    manager = _manager(gate, allow_pages=True)
+    try:
+        for args in (
+            {**PAGE, "mode": "auto"},
+            {**PAGE, "mode": "comments"},
+            {**BROWSE, "browser_view": {}},
+            {"url": ARGS["url"], "mode": "http"},
+            {**PAGE, "async_ticket": "forged"},
+            {"url": "http://127.0.0.1/private", "mode": "http"},
+        ):
+            assert not manager("research_page_submit", args)["ok"]
+            assert not manager.pending()
+        assert not executed
+    finally:
+        manager.close()
+
+
+def test_deferred_http_blocks_same_host_but_overlaps_other_hosts():
+    started, release = Event(), Event()
+    executed = []
+
+    def execute(name, args):
+        executed.append((name, args))
+        if args == PAGE:
+            started.set()
+            assert release.wait(5)
+        return {"ok": True, "url": args.get("url"), "content": "Actual source body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, allow_pages=True)
+    try:
+        ticket = manager("research_page_submit", PAGE)
+        assert ticket["status"] == "pending"
+        assert started.wait(5)
+        same_host = {"url": "https://example.org/second-article", "mode": "http"}
+        blocked = manager("web_read", same_host)
+        assert blocked["reason"] == "deferred_resource_busy"
+        assert blocked["pending_tickets"][0]["async_ticket"] == ticket["async_ticket"]
+        other = {"url": "https://example.net/article", "mode": "http"}
+        assert manager("web_read", other)["ok"]
+        assert manager("web_search", {"query": "independent"})["ok"]
+        assert "Deferred page is running" in manager.state_line()
+        assert not admit_tool_evidence(
+            [{"name": "web_read", "arguments": PAGE, "result": ticket}],
+            require_discovery=False,
+        )[0]
+        release.set()
+        result = manager("web_read", ticket["collect_arguments"])
+        assert result["ok"] and result["url"] == PAGE["url"]
+        assert admit_tool_evidence(
+            [{"name": "web_read", "arguments": PAGE, "result": result}],
+            require_discovery=False,
+        )[0]
+        assert manager("web_read", same_host)["ok"]
+        assert gate.snapshot()["reads"] == 3
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_deferred_browse_preserves_browser_lane_and_shares_media_queue():
+    started, release = Event(), Event()
+    executed = []
+
+    def execute(name, args):
+        executed.append(args)
+        if args == BROWSE:
+            started.set()
+            assert release.wait(5)
+        return {"ok": True, "url": args.get("url"), "content": "Actual source body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, max_pending=2, allow_pages=True)
+    try:
+        page = manager("research_page_submit", BROWSE)
+        assert started.wait(5)
+        media = manager("research_media_submit", ARGS)
+        assert media["phase"] == "queued"
+        assert manager("web_read", {**PAGE, "mode": "browse"})["reason"] == "deferred_resource_busy"
+        assert manager("web_read", {**PAGE, "mode": "auto"})["reason"] == "deferred_resource_busy"
+        assert manager("web_read", PAGE)["ok"]
+        assert manager("research_page_submit", PAGE)["reason"] == "media_tickets_full"
+        release.set()
+        assert manager("web_read", page["collect_arguments"])["url"] == BROWSE["url"]
+        assert manager("web_read", media["collect_arguments"])["url"] == ARGS["url"]
+        assert executed == [BROWSE, PAGE, ARGS]
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_running_page_cancel_preserves_actual_completed_result():
+    started, release = Event(), Event()
+
+    def execute(name, args):
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "url": args["url"], "content": "Actual source body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, allow_pages=True)
+    try:
+        ticket = manager("research_page_submit", PAGE)
+        assert started.wait(5)
+        manager("research_media_cancel", {"async_ticket": ticket["async_ticket"]})
+        release.set()
+        result = manager("web_read", ticket["collect_arguments"])
+        assert result["ok"] and result["url"] == PAGE["url"]
+    finally:
+        release.set()
+        manager.close()
