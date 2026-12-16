@@ -156,7 +156,13 @@ def _merge_concurrent_context(
     merged = merge_active_steering_context(pending, durable)
     merged = merge_deep_steering_context(merged, durable)
     merged = merge_queued_followups(merged, durable)
-    return merge_steering_replies(merged, durable)
+    merged = merge_steering_replies(merged, durable)
+    # Completion events are written independently of planner checkpoints.
+    # A stale snapshot must never remove a newer durable event.
+    journal = durable.get("deferred_read_completions")
+    if isinstance(journal, dict):
+        merged["deferred_read_completions"] = dict(journal)
+    return merged
 
 
 def _terminal_operation_context(
@@ -866,6 +872,39 @@ class WebLookupRepository:
             if cursor.rowcount == 1:
                 return self._required(run_id)
         raise ValueError("Follow-up completion conflicted")
+
+    def record_deferred_read_completion(
+        self, run_id: str, *, operation_id: str, ticket: str, call: dict[str, Any],
+    ) -> None:
+        """Append one completed read without replacing planner-owned trace or status."""
+        event = {"operation_id": operation_id, "ticket": ticket, "call": call}
+        # Serialize concurrent writers under the same row/version protocol as
+        # normal checkpoints. No read/compute/model work is performed here.
+        for _attempt in range(8):
+            run = self._required(run_id)
+            self._assert_running_owner(run, operation_id)
+            context = dict(run.research_context)
+            existing = context.get("deferred_read_completions")
+            journal = dict(existing) if isinstance(existing, dict) else {}
+            if ticket in journal:
+                if journal[ticket] != event:
+                    raise ValueError("Conflicting deferred read completion")
+                return
+            journal[ticket] = event
+            context["deferred_read_completions"] = journal
+            with self.database.connect() as connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE web_lookup_runs
+                    SET research_context = ?, updated_at = ?, version = version + 1
+                    WHERE id = ? AND status = 'running' AND version = ?
+                    """,
+                    (_dump(context), utc_now(), run_id, run.version),
+                )
+                connection.commit()
+                if cursor.rowcount == 1:
+                    return
+        raise RuntimeError("Deferred read completion version conflict")
 
     def checkpoint(
         self,
