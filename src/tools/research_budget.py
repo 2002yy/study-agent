@@ -408,6 +408,10 @@ class AutonomousToolBudget:
             if classify_read_outcome(result) != READ_USABLE:
                 continue
             seeded = dict(result)
+            if call.get("recovered_unreviewed"):
+                # This saved read has never reached the planner. Its first
+                # cache replay is a new delivery, not a duplicate of a trace row.
+                seeded["recovered_unreviewed"] = True
             self._record_read(
                 seeded,
                 arguments,
@@ -930,8 +934,12 @@ class AutonomousToolBudget:
                 # it, and a pointer to "the old body" is not usable evidence.
                 self._tool_calls += 1
                 cached = dict(cached_entry[0])
+                first_recovery = bool(cached_entry[0].pop("recovered_unreviewed", False))
+                cached.pop("recovered_unreviewed", None)
                 cached["cached"] = True
-                cached["duplicate"] = True
+                cached["duplicate"] = not first_recovery
+                if first_recovery:
+                    cached["recovered_replay"] = True
                 return cached
             if not reason and query_key and query_key in self._search_queries:
                 reason = "duplicate_query"
