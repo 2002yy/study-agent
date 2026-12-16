@@ -235,14 +235,6 @@ def _failure(url: str, code: str, message: str) -> dict[str, Any]:
     }
 
 
-def _run(args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        args, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=max(1, int(timeout)),
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-
-
 def _dedupe_cues(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rolling auto-captions repeat the same line; keep one of each run."""
 
@@ -361,39 +353,14 @@ def _transcribe_media(
 ) -> dict[str, Any]:
     """Transcribe one bounded clip; audio reads pass ``auto`` for mixed speech."""
 
-    asr_python = os.getenv(
-        "STUDY_AGENT_ASR_PYTHON", r"D:\video\tools\envs\asr\Scripts\python.exe"
-    )
-    script = os.getenv(
-        "STUDY_AGENT_SENSEVOICE",
-        r"C:\Users\Zhang\.config\opencode\skills\z-video-study-webpage\scripts\asr_sensevoice.py",
-    )
-    if not Path(asr_python).exists() or not Path(script).exists():
-        return {"error_code": "video_asr_unavailable",
-                "error": "SenseVoice runtime is not installed"}
     with _media_compute_budget(deadline) as remaining:
         if not remaining:
             return {"error_code": "video_no_budget", "error": "no time left for transcription"}
-        done = _run(
-            [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
-             "--language", language],
-            remaining,
+        from src.web import video_skill
+
+        return video_skill.asr_transcript(
+            media, work, start, timeout=remaining, language=language,
         )
-    transcript = work / "asr" / "transcript-asr.json"
-    if not transcript.exists():
-        return {"error_code": "video_asr_failed",
-                "error": f"SenseVoice produced no transcript (exit {done.returncode})"}
-    rows = json.loads(transcript.read_text(encoding="utf-8"))
-    # The clip starts at 0; citations must point at the real video time.
-    shifted = []
-    for row in rows:
-        if isinstance(row, dict) and str(row.get("text") or "").strip():
-            shifted.append({
-                "start": round(start + float(row.get("start") or 0), 2),
-                "end": round(start + float(row.get("end") or 0), 2),
-                "text": str(row["text"]).strip(),
-            })
-    return {"rows": shifted}
 
 
 def _ocr_media(

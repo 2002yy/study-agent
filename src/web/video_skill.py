@@ -254,6 +254,52 @@ def trim_audio(
     )
 
 
+def _asr_runtime() -> tuple[str, str]:
+    asr_python = os.getenv(
+        "STUDY_AGENT_ASR_PYTHON", r"D:\video\tools\envs\asr\Scripts\python.exe",
+    )
+    script = os.getenv(
+        "STUDY_AGENT_SENSEVOICE",
+        str(_skill_script().with_name("asr_sensevoice.py")),
+    )
+    return asr_python, script
+
+
+def asr_transcript(
+    media: Path, work: Path, start: int, *, timeout: float, language: str = "zh",
+) -> dict[str, Any]:
+    """Transcribe one bounded clip through the skill's SenseVoice script."""
+    asr_python, script = _asr_runtime()
+    if not Path(asr_python).exists() or not Path(script).exists():
+        return {"error_code": "video_asr_unavailable",
+                "error": "SenseVoice runtime is not installed"}
+    done = subprocess.run(
+        [asr_python, script, "--video", str(media), "--out-dir", str(work / "asr"),
+         "--language", language],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=max(1, int(timeout)), env=_env(),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    transcript = work / "asr" / "transcript-asr.json"
+    if not transcript.exists():
+        return {"error_code": "video_asr_failed",
+                "error": f"SenseVoice produced no transcript (exit {done.returncode})"}
+    try:
+        rows = json.loads(transcript.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"error_code": "video_asr_failed",
+                "error": "SenseVoice transcript is not valid JSON"}
+    shifted = []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("text") or "").strip():
+            shifted.append({
+                "start": round(start + float(row.get("start") or 0), 2),
+                "end": round(start + float(row.get("end") or 0), 2),
+                "text": str(row["text"]).strip(),
+            })
+    return {"rows": shifted}
+
+
 def ocr_transcript(
     video: Path, out_dir: Path, *, timeout: float, interval: float = 3.0,
 ) -> dict[str, Any]:

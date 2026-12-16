@@ -102,6 +102,15 @@ def test_helper_timeout_is_mapped(monkeypatch, tmp_path):
     assert result["error_code"] == "video_timeout"
 
 
+def test_asr_transcript_missing_runtime_is_explicit(monkeypatch, tmp_path):
+    monkeypatch.setenv("STUDY_AGENT_ASR_PYTHON", str(tmp_path / "missing-python.exe"))
+    monkeypatch.setenv("STUDY_AGENT_SENSEVOICE", str(tmp_path / "missing-asr.py"))
+    result = video_skill.asr_transcript(
+        tmp_path / "clip.mp4", tmp_path, 10, timeout=5, language="auto",
+    )
+    assert result["error_code"] == "video_asr_unavailable"
+
+
 def test_ocr_transcript_converts_skill_rows(monkeypatch, tmp_path):
     monkeypatch.setattr(video_skill, "_run_cli", lambda op, request, **kw: {
         "ok": True, "engine": "rapidocr",

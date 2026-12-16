@@ -2,6 +2,15 @@ export type HealthResponse = {
   status: string;
   service: string;
   rag_index_exists: boolean;
+  video_skill?: {
+    ok: boolean;
+    interface: string;
+    version: number | null;
+    operations: string[];
+    missing_operations: string[];
+    error_code: string;
+    error: string;
+  };
 };
 
 export type SearchProviderHealthItem = {
