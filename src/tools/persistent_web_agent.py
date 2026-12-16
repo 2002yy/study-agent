@@ -834,8 +834,20 @@ class _AutonomousExecution:
         paths = research_route_signatures(all_evidence)
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
+        # Deferred tickets and resource-busy responses are not attempted
+        # routes. Waiting for an expensive read must not trigger a fake stall.
+        # Actual duplicate/refused retrievals still count; hard budgets
+        # bound control-only loops independently.
         retrieval_round = any(
-            row.get("name") not in {"research_tasks", "research_coverage", "research_catalog", "research_find", "research_result", "video_timeline"}
+            row.get("name") not in {
+                "research_tasks", "research_coverage", "research_catalog",
+                "research_find", "research_result", "video_timeline",
+                "research_read_submit", "research_read_cancel",
+            }
+            and not (
+                isinstance(row.get("result"), dict)
+                and row["result"].get("status") == "pending"
+            )
             for row in recent_calls if isinstance(row, dict)
         )
         if paths - self.last_round_paths:
