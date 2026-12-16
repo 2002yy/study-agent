@@ -1,8 +1,8 @@
 """Deferred media contract: bounded ownership, actual read evidence and cleanup."""
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextvars import ContextVar
 from types import SimpleNamespace
-from threading import Event
+from threading import Event, Lock
 import time
 
 from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget
@@ -558,6 +558,121 @@ def test_running_page_cancel_preserves_actual_completed_result():
         release.set()
         result = manager("web_read", ticket["collect_arguments"])
         assert result["ok"] and result["url"] == PAGE["url"]
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_shared_host_capacity_counts_actual_background_and_foreground_reads():
+    background_started, foreground_started, release = Event(), Event(), Event()
+    lock = Lock()
+    active = 0
+    peak = 0
+    calls = []
+
+    def execute(name, args):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            calls.append(args["url"])
+            if args == PAGE:
+                background_started.set()
+            if active == 4:
+                foreground_started.set()
+        try:
+            assert release.wait(5)
+            return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+        finally:
+            with lock:
+                active -= 1
+
+    gate = _gate(execute, reads=8)
+    manager = _manager(gate, allow_pages=True, host_limit=4)
+    try:
+        ticket = manager("research_read_submit", PAGE)
+        assert background_started.wait(5)
+        args = [{"url": f"https://example.org/foreground-{i}", "mode": "http"} for i in range(4)]
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            futures = [workers.submit(manager, "web_read", item) for item in args[:3]]
+            try:
+                assert foreground_started.wait(5)
+                assert manager("web_read", args[3])["reason"] == "deferred_resource_busy"
+                assert gate.snapshot()["reads"] == 4
+            finally:
+                release.set()
+            assert all(f.result(timeout=5)["ok"] for f in futures)
+        # Completed but uncollected tickets no longer hold a resource slot.
+        manager._jobs[ticket["async_ticket"]].future.result(timeout=5)
+        assert manager.pending()
+        assert manager("web_read", args[3])["ok"]
+        assert manager("web_read", ticket["collect_arguments"])["ok"]
+        assert peak == 4 and len(calls) == 5
+        assert gate.snapshot()["reads"] == 5
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_shared_admission_atomic_multi_key_and_exception_release():
+    from src.tools.research_read_admission import ReadAdmission
+    import pytest
+
+    admission = ReadAdmission(1)
+    opts = {"deadline": time.monotonic() + 5, "cancelled": lambda: False, "wait": False}
+    with admission.acquire(("browser",), **opts) as reason:
+        assert not reason
+        with admission.acquire(("read:example.org", "browser"), **opts) as busy:
+            assert busy == "deferred_resource_busy"
+        # Failed multi-key admission did not reserve the available host.
+        with admission.acquire(("read:example.org",), **opts) as available:
+            assert not available
+    with pytest.raises(ValueError):
+        with admission.acquire(("browser", "read:example.org"), **opts) as reason:
+            assert not reason
+            raise ValueError("fixture")
+    with admission.acquire(("browser", "read:example.org"), **opts) as reason:
+        assert not reason
+
+
+def test_shared_admission_cancelled_wait_and_expired_deadline():
+    from src.tools.research_read_admission import ReadAdmission
+
+    admission = ReadAdmission(1)
+    cancelled = Event()
+    opts = {"deadline": time.monotonic() + 5, "cancelled": cancelled.is_set, "wait": True}
+    with admission.acquire(("media",), **opts) as owner:
+        assert not owner
+        cancelled.set()
+        with admission.acquire(("media",), **opts) as reason:
+            assert reason == "user_cancelled"
+    cancelled.clear()
+    with admission.acquire(("media",), **{**opts, "deadline": time.monotonic() - 1}) as reason:
+        assert reason == "wall_time"
+    with admission.acquire(("media",), **opts) as reason:
+        assert not reason
+
+
+def test_queued_media_does_not_reserve_media_slot_behind_page():
+    started, release = Event(), Event()
+
+    def execute(name, args):
+        if args == PAGE:
+            started.set()
+            assert release.wait(5)
+        return {"ok": True, "url": args.get("url"), "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, allow_pages=True, max_pending=2)
+    try:
+        page = manager("research_read_submit", PAGE)
+        assert started.wait(5)
+        media = manager("research_read_submit", ARGS)
+        assert media["phase"] == "queued"
+        assert manager("web_read", ARGS_B)["ok"]
+        release.set()
+        assert manager("web_read", page["collect_arguments"])["ok"]
+        assert manager("web_read", media["collect_arguments"])["ok"]
     finally:
         release.set()
         manager.close()
