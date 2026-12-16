@@ -627,6 +627,8 @@ class _AutonomousExecution:
     stop: dict[str, Any]
     firsthand_prompted: bool = False
     last_advice_key: tuple[Any, ...] | None = None
+    repeated_advice_reviewed: bool = False
+    stall_reviews: int = 0
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
     round_call_count: int = 0
@@ -809,8 +811,22 @@ class _AutonomousExecution:
         ))
         advice_key = (paths, ledger_key, advice_kind, self.synthesis_started)
         if self.last_advice_key == advice_key:
+            if advice_kind in {"retrieval", "coverage"} and not self.repeated_advice_reviewed:
+                self.repeated_advice_reviewed = True
+                self.stall_reviews += 1
+                gap += (
+                    "\nStrategy review: the evidence and coverage have not changed. "
+                    "Identify the material claim still missing, why the attempted route failed, "
+                    "and one genuinely different permitted source, query, language, version, "
+                    "read depth or counterexample. Execute that route if useful; otherwise "
+                    "report RESEARCH_BLOCKED with the specific blocker. Do not merely rephrase a plan."
+                )
+                self.stop["completion_gap"] = gap
+                self.stop.pop("blocked_completion_reason", None)
+                return gap
             self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
             return None
+        self.repeated_advice_reviewed = False
         self.last_advice_key = advice_key
         self.stop.pop("blocked_completion_reason", None)
         return gap
@@ -869,11 +885,23 @@ class _AutonomousExecution:
         tasks = self.gate.task_state_line()
         coverage = coverage_summary(self.gate.coverage_snapshot())
         phase = "Phase: draft review; tools remain available." if self.synthesis_started else ""
-        warning = (
-            "Repeated effective retrieval routes without a changed outcome. "
-            "Choose a genuinely different route or explain the blocker; do not repeat blindly."
-            if self.repeated_rounds >= 2 else ""
-        )
+        warning = ""
+        if retrieval_round and self.repeated_rounds == 6:
+            self.stall_reviews += 1
+        if self.repeated_rounds >= 6:
+            warning = (
+                "Strategy review: repeated effective retrieval routes have produced no changed outcome. "
+                "Identify which material claim remains unresolved and why the previous route failed. "
+                "Try a genuinely different permitted route if it can change the answer "
+                "(original source, alternate platform/language, version, deeper section, or counterexample). "
+                "If no useful route remains, report the specific blocker; if evidence is sufficient, finish. "
+                "Do not repeat the same request just to use the remaining budget."
+            )
+        elif self.repeated_rounds >= 2:
+            warning = (
+                "Repeated effective retrieval routes without a changed outcome. "
+                "Choose a genuinely different route or explain the blocker; do not repeat blindly."
+            )
         return "\n".join(part for part in (phase, coverage, state, tasks, usage, self.gate.catalog_summary(), warning) if part)
 
     def writer_max_tokens(self) -> int:
@@ -907,12 +935,15 @@ class _AutonomousExecution:
         )
 
     def round_stop_reason(self) -> str | None:
-        if self.repeated_rounds < 6:
+        # Six stalled retrieval rounds trigger a strategy review, not a
+        # terminal decision. Three further unchanged retrieval rounds are a
+        # local runaway guard, independent of the unchanged global budgets.
+        if self.repeated_rounds < 9:
             return None
         self.stop.setdefault(
             "completion_gap",
-            "Repeated effective retrieval routes without a changed outcome; "
-            "investigate a different route on resume.",
+            "Repeated effective retrieval routes without a changed outcome even after "
+            "strategy review; investigate a different route on resume.",
         )
         return "repeated_routes"
 
@@ -926,6 +957,7 @@ class _AutonomousExecution:
             "model_calls": int(self.stop.get("model_calls") or 0),
             "model_declared_sufficient": bool(self.stop.get("model_declared_sufficient")),
             "repeated_rounds": self.repeated_rounds,
+            "stall_reviews": self.stall_reviews,
             "distinct_route_outcomes": len(self.last_round_paths),
             "synthesis_started": self.synthesis_started,
             "synthesis_ready": bool(self.stop.get("synthesis_ready")),
