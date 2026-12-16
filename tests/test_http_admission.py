@@ -140,3 +140,17 @@ def test_configuration_is_bounded(monkeypatch):
     monkeypatch.setenv("HTTP_TEST", "0")
     assert http_admission._limit("HTTP_TEST", 16, 64) == 1
     assert http_admission.HttpAdmission(2, 4).per_host == 2
+
+
+def test_per_host_override_allows_independent_provider_limits():
+    admission = http_admission.HttpAdmission(4, 1, per_host_overrides={"fast": 2})
+    deadline = time.monotonic() + 5
+    with admission.acquire("fast", deadline) as first, admission.acquire(
+        "fast", deadline
+    ) as second:
+        assert first > 0 and second > 0
+        with admission.acquire("fast", time.monotonic() + 0.05) as third:
+            assert third == 0
+        with admission.acquire("other", time.monotonic() + 0.05) as other:
+            assert other > 0
+    assert admission._active == 0

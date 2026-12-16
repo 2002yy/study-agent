@@ -6,6 +6,15 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 搜索调度层：提供方并发准入与浏览器单槽（P1/P2，离线候选）
+
+- 分支 `refactor/search-scheduling-admission-20261216`，基线 `main` `bed28b8d61c26698346262154e3126724ddb15ff`；与媒体重构 PR #860 分支解耦，未改媒体执行层。旧 R63P6 benchmark 资产未迁移，#846 分支保持未动。
+- 从 #846 迁移搜索调度与诊断：新增 `src/web/search_admission.py`，`HttpAdmission` 支持按 host/provider 独立上限；通用搜索提供方默认全局 8，单提供方按服务分别配置（SearXNG 4、Bing RSS 3、DuckDuckGo HTML 1、DeepSeek Search 4），均可用环境变量调整（`WEB_SEARCH_GLOBAL_MAX_CALLS`、`WEB_SEARCH_<PROVIDER>_MAX_CALLS`）；忙等 0.25 秒后跳过并记录 `provider_busy`，保留回退、空响应与预算耗尽诊断。浏览器 `browse`/`browse_sites` 不重复占用该准入。
+- 浏览器可选 lane 使用进程级单槽，忙时返回 `browser_lane_busy`（exact/detailed 可见），异常与超时使用 `cancel_futures`/future 完成回调释放槽位；引擎来源标签按实际配置引擎记录。**已按用户意见移除“fast 结果填满 limit 即取消浏览器 lane”**：普通结果数量不代表证据质量，lane 不再仅因结果数提前取消。
+- **验证事故**：首次本地影响集运行时，收集阶段 `src/llm_client.py` 的 `load_dotenv()` 读入仓库 `.env`（`WEB_DEEPSEEK_SEARCH_ENABLED=true`、cap=20），使未 mock 的 `test_browse_search` 两个用例实际返回 DeepSeek Search 结果（至少 1 次成功付费 Search 请求；进程 cap 20，无持久账本，确切次数未知）。本批未获付费授权，这是本地测试环境隔离缺陷导致的事故；未改 `.env`。已在 `tests/conftest.py` 的 autouse hermetic fixture 清理搜索/抓取开关、API key 与 `LLM_SPEND_*` 环境变量，防止 `.env` 让测试发起付费/外网调用；相关 67 项测试（browse + llm loop + web tool agent + query normalizer）复跑通过。
+- 验证：Ruff、`git diff --check`、mypy 基线门禁（current=86, baseline=125, resolved=39）通过；本地离线影响集：25 文件 406 项通过 + `test_deepseek_web_tools.py` 12 项通过（该文件因本机有 `browse` CLI，按既有离线方式用 `WEB_BROWSE_READ_ENABLED=0` 运行；不影响 CI 语义）。无 L3；远端 CI 以 PR 准确提交为准。
+- 下一步：本地提交并推送、打开独立 PR；等待 exact-head CI。搜索调度层与媒体重构层分别评审。
+
 ### 2026-12-15 社区搜索访问状态保真（P2，离线候选）
 
 - 基线 `be1d9c1`。主动补查社区复用站内浏览器，但只有显式指定平台保留
