@@ -2,8 +2,16 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from src.news import article_fetcher, raw_content
 from src.news.readers.base import ReaderResult
+from tests.support.dns import install_public_dns
+
+
+@pytest.fixture(autouse=True)
+def _offline_public_dns(monkeypatch):
+    install_public_dns(monkeypatch)
 
 
 def test_kind_uses_type_suffix_and_content():
