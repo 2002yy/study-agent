@@ -1109,3 +1109,72 @@ def test_stall_strategy_review_does_not_override_model_budget(monkeypatch):
     callbacks["stop_state"]["model_calls"] = callbacks["max_model_calls"]
     assert check([], reply, "stop") is None
     assert callbacks["stop_state"]["blocked_completion_reason"] == "model_call_budget"
+
+
+def test_information_progress_deduplicates_overlapping_search_results():
+    from src.tools.research_budget import research_information_signatures, research_route_signatures
+
+    def search(query, urls):
+        return {"name": "web_search", "arguments": {"query": query},
+                "result": {"status": "ok" if urls else "empty",
+                           "results": [{"url": url} for url in urls]}}
+
+    first = search("initial", ["https://example.org/report?v=1", "https://example.net/issue"])
+    repeat = search("different wording", ["https://example.net/issue#comment",
+                                          "https://example.org/report?v=1&utm_source=test"])
+    subset = search("narrow wording", ["https://example.org/report?v=1"])
+    initial = research_information_signatures([first])
+    assert len(initial) == 2
+    assert research_information_signatures([first, repeat, subset]) == initial
+    assert len(research_route_signatures([first, repeat, subset])) == 3
+    new_version = search("new version", ["https://example.org/report?v=2"])
+    assert len(research_information_signatures([first, repeat, new_version]) - initial) == 1
+    empty = search("different route with no results", [])
+    assert research_information_signatures([first, empty]) - initial
+
+
+def test_information_progress_deduplicates_same_body_but_keeps_new_material():
+    from src.tools.research_budget import research_information_signatures
+
+    body = "The measured result was reproduced independently under controlled conditions. " * 80
+
+    def read(mode, text, **kwargs):
+        return {"name": "web_read",
+                "arguments": {"url": "https://example.org/report", "mode": mode, **kwargs},
+                "result": {"ok": True, "url": "https://example.org/report",
+                           "content": text, "chars": len(text), "read_usable": True}}
+
+    first = read("http", body, max_chars=6000)
+    same = read("browse", body.replace(" ", "  "), max_chars=10000)
+    initial = research_information_signatures([first])
+    assert len(initial) == 1 and next(iter(initial))[0] == "body"
+    assert research_information_signatures([first, same]) == initial
+    changed = read("http", body + "A counterexample invalidates the initial assumption.", max_chars=10000)
+    assert len(research_information_signatures([first, changed]) - initial) == 1
+    anchored = {**first, "arguments": {**first["arguments"], "url": "https://example.org/report#experiment"}}
+    assert research_information_signatures([first, anchored]) - initial
+    failure = {"name": "web_read", "arguments": same["arguments"],
+               "result": {"ok": False, "error": "access blocked"}}
+    assert research_information_signatures([first, failure]) - initial
+
+
+def test_same_candidates_with_new_queries_trigger_strategy_review(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    monkeypatch.setenv("WEB_AUTONOMOUS_DEFERRED_MEDIA", "0")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research a public topic", research_intent=True)
+    state = loop.kwargs[0]["state_provider"]
+    stop = loop.kwargs[0]["round_stop_check"]
+    calls = []
+
+    for index in range(7):
+        calls.append({"name": "web_search", "arguments": {"query": f"wording {index}"},
+                      "result": {"status": "ok", "results": [{"url": "https://example.org/report"}]}})
+        block = state(calls, index + 2)
+        assert stop() is None
+    assert "Strategy review:" in block
+    assert "same candidate URLs" in block
+    calls.append({"name": "web_search", "arguments": {"query": "new source"},
+                  "result": {"status": "ok", "results": [{"url": "https://example.net/independent"}]}})
+    assert "Strategy review:" not in state(calls, 9)
+    assert stop() is None
