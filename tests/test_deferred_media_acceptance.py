@@ -136,3 +136,26 @@ def test_unified_page_protocol_collects_real_read_after_independent_search(monke
     assert len(successful) == 1 and successful[0]["result"]["url"] == page["url"]
     assert "independently measured result" in trace.context_block()
     assert service.traces
+
+
+def test_ticket_control_rounds_are_not_retrieval_stalls(monkeypatch):
+    # Repeated submit calls return the same pending/ready ticket. They are
+    # control-only, and do not spend extra actual read quota.
+    responses = [
+        _tool_call("research_read_submit", json.dumps(ARGS)),
+        *[_tool_call("research_read_submit", json.dumps(ARGS)) for _ in range(7)],
+        _tool_call("web_read", json.dumps({**ARGS, "async_ticket": TICKET})),
+        _text_only("RESEARCH_COMPLETE: the transcript supports the result."),
+        _text_only("RESEARCH_READY: The speaker describes a measured result. Source: " + URL),
+    ]
+    agent, client, service, reads, release = _prepare(monkeypatch, responses, rounds=16)
+    try:
+        trace = agent.resolve("Research the interview at " + URL, research_intent=True)
+    finally:
+        release.set()
+    assert not trace.error and not client.responses
+    assert trace.stop_reason == "completed"
+    assert trace.synthesis_review["ready"]
+    assert reads == [ARGS]
+    assert service.traces
+    assert "independently measured result" in trace.context_block()
