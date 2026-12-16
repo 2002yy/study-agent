@@ -852,6 +852,7 @@ def _dispatch_prepared_tools(
     parallel_key: Callable[[str, dict[str, Any]], str] | None = None,
     max_parallel_per_key: int = 2,
     parallel_key_limits: Mapping[str, int] | None = None,
+    on_progress: Callable[[], None] | None = None,
 ) -> bool:
     """Resolve prepared entries in place; return whether dispatch was cancelled."""
     def run_one(entry: dict[str, Any]) -> dict[str, Any]:
@@ -901,6 +902,7 @@ def _dispatch_prepared_tools(
                 key_limit = max(1, max_parallel_per_key)
                 key_limits = parallel_key_limits or {}
                 pending: dict[Future[dict[str, Any]], tuple[dict[str, Any], str]] = {}
+                harvested = False
                 while waiting or pending:
                     # Select the first admissible call, not simply the first
                     # waiting call: a saturated host must not block other hosts.
@@ -923,16 +925,23 @@ def _dispatch_prepared_tools(
                         active_keys[key] += 1
                     if not pending:
                         break
+                    # Refill first, then checkpoint on the coordinator while
+                    # workers continue. Never publish an unresolved future.
+                    if harvested and on_progress is not None and not cancelled_mid_round:
+                        on_progress()
                     done, _ = wait(pending, return_when=FIRST_COMPLETED)
                     for future in done:
                         item, key = pending.pop(future)
                         item["result"] = future.result()
                         active_keys[key] -= 1
+                    harvested = True
         else:
             entry["result"] = run_one(entry)
         position += len(group)
         if cancelled_mid_round:
             break
+        if position < len(prepared) and on_progress is not None:
+            on_progress()
     return cancelled_mid_round
 
 
@@ -964,6 +973,7 @@ def run_tool_loop(
     return_partial_on_cancel: bool = False,
     stop_state: dict[str, Any] | None = None,
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
+    on_tool_progress: Callable[[list[dict[str, Any]]], None] | None = None,
     round_stop_check: Callable[[], str | None] | None = None,
     request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
     request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
@@ -989,6 +999,8 @@ def run_tool_loop(
     Each call keeps its own
     deadline inside the tool, and one failure never cancels its neighbours.
     Results still enter evidence and the transcript in the model's call order.
+    An optional progress checkpoint receives only resolved calls, before slower
+    peers finish. It does not publish partial tool messages to the model.
 
     ``deadline`` is a hard monotonic cutoff: once reached, no further model
     request starts and the evidence collected so far is returned. A provider
@@ -1264,6 +1276,30 @@ def run_tool_loop(
             mark_stop("completed")
             return evidence
         prepared = _prepare_tool_calls(raw_calls)
+        progress_count = 0
+        progress_at = float("-inf")
+
+        def checkpoint_progress() -> None:
+            nonlocal progress_count, progress_at
+            if on_tool_progress is None:
+                return
+            count = sum(entry["result"] is not None for entry in prepared)
+            now = clock()
+            # One immediate partial checkpoint, then at most one per two
+            # seconds. The normal round checkpoint always saves the tail.
+            if count <= progress_count or count == len(prepared) or now - progress_at < 2.0:
+                return
+            progress_count, progress_at = count, now
+            resolved = [
+                {"name": entry["name"], "arguments": entry["arguments"],
+                 "result": entry["result"]}
+                for entry in prepared if entry["result"] is not None
+            ]
+            try:
+                on_tool_progress([*evidence, *resolved])
+            except Exception as exc:
+                if stop_state is not None:
+                    stop_state["checkpoint_error"] = f"{type(exc).__name__}: {exc}"
 
         cancelled_mid_round = _dispatch_prepared_tools(
             prepared,
@@ -1275,6 +1311,7 @@ def run_tool_loop(
             parallel_key=parallel_key,
             max_parallel_per_key=max_parallel_per_key,
             parallel_key_limits=parallel_key_limits,
+            on_progress=checkpoint_progress if on_tool_progress is not None else None,
         )
 
         if stop_state is not None:
