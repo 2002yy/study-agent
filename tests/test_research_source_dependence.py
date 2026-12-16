@@ -27,7 +27,7 @@ def test_identical_reposts_and_same_document_windows_are_distinct_observations()
 
 def test_substantial_shared_passages_and_mutual_links_are_hints():
     shared = "\n".join(
-        f"Measurement {i}: " + "We independently observed this pattern under specified conditions. " * 4
+        f"Measurement {i}: " + "We independently observed this pattern under specified conditions with a carefully calibrated instrument and a separate control group."
         for i in range(5)
     )
     a = _read(1, shared + "\nFirst publisher adds an introduction.", links=["https://example2.org/report"])
