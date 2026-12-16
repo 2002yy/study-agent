@@ -50,6 +50,27 @@ WEB_ENABLE_DUCKDUCKGO=true
 WEB_TOOL_TOTAL_BUDGET_SECONDS=12
 ```
 
+Search provider calls have a process-local admission independent of the read HTTP
+transport and the browser command slot. Browser providers (`browse`, `browse_sites`)
+retain their own shared browser admission. Provider defaults differ by service
+characteristic instead of using one limit for every provider:
+
+```env
+WEB_SEARCH_GLOBAL_MAX_CALLS=8
+WEB_SEARCH_GLOBAL_MAX_PER_PROVIDER=4
+WEB_SEARCH_SEARXNG_MAX_CALLS=4
+WEB_SEARCH_BING_RSS_MAX_CALLS=3
+WEB_SEARCH_DUCKDUCKGO_HTML_MAX_CALLS=1
+WEB_SEARCH_DEEPSEEK_MAX_CALLS=4
+```
+
+The initial defaults are bounded choices, not measured provider limits: tune them for the
+deployment's local SearXNG capacity, endpoint rate limits and latency. Global calls are
+bounded 1-16 and per-provider calls 1-8. When a provider remains busy after a short wait,
+it is skipped as `provider_busy` so enabled fallback providers still run. The optional
+browser lane allows one in-flight lane per process and reports `browser_lane_busy` when
+the slot is occupied; a full fast result list does not cancel that lane by count alone.
+
 The search budget is shared across sequential provider fallbacks. These 12/20-second limits now
 describe the quick-query path only. Explicit “研究/调查/验证/比较” intent is being repaired under
 RQ1 as a separate 45/60-second bounded-research tier; current evidence and its NO-GO status remain

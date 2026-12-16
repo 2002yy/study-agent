@@ -1,4 +1,4 @@
-"""Process-local admission for the shared IP-pinned HTTP transport."""
+"""Process-local admission for shared HTTP transport and provider calls."""
 from __future__ import annotations
 
 import os
@@ -18,17 +18,32 @@ def _limit(name: str, default: int, maximum: int) -> int:
 
 
 class HttpAdmission:
-    def __init__(self, total: int, per_host: int) -> None:
+    def __init__(
+        self,
+        total: int,
+        per_host: int,
+        *,
+        per_host_overrides: dict[str, int] | None = None,
+    ) -> None:
         self.total = max(1, total)
         self.per_host = max(1, min(self.total, per_host))
+        self._per_host_overrides = {
+            self._key(host): max(1, min(self.total, int(limit)))
+            for host, limit in (per_host_overrides or {}).items()
+        }
         self._condition = Condition()
         self._active = 0
         self._hosts: Counter[str] = Counter()
 
+    @staticmethod
+    def _key(host: str) -> str:
+        return host.casefold().rstrip(".")
+
     @contextmanager
     def acquire(self, host: str, deadline: float) -> Iterator[float]:
         """Acquire both limits atomically, without reserving either while queued."""
-        key = host.casefold().rstrip(".")
+        key = self._key(host)
+        per_host = self._per_host_overrides.get(key, self.per_host)
         admitted = False
         remaining = 0.0
         with self._condition:
@@ -36,7 +51,7 @@ class HttpAdmission:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
-                if self._active < self.total and self._hosts[key] < self.per_host:
+                if self._active < self.total and self._hosts[key] < per_host:
                     self._active += 1
                     self._hosts[key] += 1
                     admitted = True
