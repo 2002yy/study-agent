@@ -10,10 +10,10 @@ from fastapi.testclient import TestClient
 
 # Test-startup isolation must execute before any business module is imported:
 # never read a developer/deployment .env and never allow real outbound sockets.
-from tests.support.import_isolation import disable_dotenv_loading
+from tests.support.import_isolation import isolate_test_startup
 from tests.support.network_guard import install_network_guard
 
-disable_dotenv_loading()
+isolate_test_startup()
 install_network_guard()
 
 from src.api import app

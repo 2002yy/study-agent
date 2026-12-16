@@ -10,6 +10,10 @@ import threading
 
 import pytest
 
+from tests.support.import_isolation import (
+    AMBIENT_CREDENTIAL_ENV_NAMES,
+    scrub_ambient_environment,
+)
 from tests.support.network_guard import (
     ALLOW_EXTERNAL_ENV,
     OutboundNetworkBlocked,
@@ -53,6 +57,60 @@ def test_fresh_process_import_cannot_load_project_dotenv(tmp_path: Path) -> None
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "blocked"
+
+
+def test_ambient_credentials_are_scrubbed_before_collection(monkeypatch) -> None:
+    assert "DEEPSEEK_API_KEY" in AMBIENT_CREDENTIAL_ENV_NAMES
+    for name, value in (
+        ("DEEPSEEK_API_KEY", "real-secret"),
+        ("OPENAI_API_KEY", "real-openai-secret"),
+        ("STUDY_AGENT_API_TOKEN", "real-api-token"),
+        ("WEB_DEEPSEEK_SEARCH_ENABLED", "true"),
+        ("WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID", "ambient-approval"),
+        ("LLM_SPEND_CAP_CNY", "10"),
+        ("STUDY_AGENT_RUNTIME_DB", "C:/real/runtime.db"),
+    ):
+        monkeypatch.setenv(name, value)
+    scrub_ambient_environment()
+    for name in (
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "STUDY_AGENT_API_TOKEN",
+        "WEB_DEEPSEEK_SEARCH_ENABLED",
+        "WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID",
+        "LLM_SPEND_CAP_CNY",
+        "STUDY_AGENT_RUNTIME_DB",
+    ):
+        assert name not in os.environ
+
+
+def test_fresh_process_startup_scrubs_ambient_credentials(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    script = (
+        f"import sys; sys.path.insert(0, {str(repo_root)!r})\n"
+        "from tests.support.import_isolation import isolate_test_startup\n"
+        "isolate_test_startup()\n"
+        "import os\n"
+        "names = ['DEEPSEEK_API_KEY', 'STUDY_AGENT_API_TOKEN', "
+        "'WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID']\n"
+        "print(','.join(name for name in names if name in os.environ) or 'clean')\n"
+    )
+    env = {
+        **os.environ,
+        "DEEPSEEK_API_KEY": "ambient-secret",
+        "STUDY_AGENT_API_TOKEN": "ambient-token",
+        "WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID": "ambient-approval",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "clean"
 
 
 def test_llm_client_honors_explicit_disable_dotenv_flag(monkeypatch) -> None:
