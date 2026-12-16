@@ -1421,6 +1421,7 @@ class PersistentWebToolAgent(WebToolAgent):
         media = DeferredMedia(
             gate, gate.admit_deferred_control, execution.should_cancel, deadline,
             max_pending=_env_int("WEB_AUTONOMOUS_DEFERRED_MEDIA_MAX_PENDING", 2, minimum=1, maximum=4),
+            allow_pages=_env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False),
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
@@ -1430,16 +1431,23 @@ class PersistentWebToolAgent(WebToolAgent):
             *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
         ]
         if media is not None:
-            research_tools = deferred_tools(research_tools, media.max_pending)
+            research_tools = deferred_tools(research_tools, media.max_pending, allow_pages=media.allow_pages)
             messages[0]["content"] += (
                 "\nExperimental deferred media: submit a long video/audio read with "
                 "research_media_submit when you have independent investigation to do. "
                 "A pending ticket is not evidence. Continue other research, then call "
                 "web_read with the exact original arguments plus async_ticket. "
-                f"Up to {media.max_pending} tickets share one media worker. Collect ready tickets first. "
+                f"Up to {media.max_pending} tickets share one deferred worker. Collect ready tickets first. "
                 "Use research_media_cancel to cancel a single ticket, then collect it. "
                 "Collect all tickets before finishing."
             )
+            if media.allow_pages:
+                messages[0]["content"] += (
+                    "\nUse research_page_submit for independent slow public page reads in explicit "
+                    "http/browse mode, without browser_view. The same queue, control quota, "
+                    "cancellation and collection protocol applies; running page reads may finish "
+                    "within their original timeout rather than interrupt immediately."
+                )
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
             if media is not None and media.pending():
