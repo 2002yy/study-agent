@@ -25,7 +25,7 @@ class _Read:
 def _url(value: Any) -> str:
     try:
         public = _public_url(value)
-        return canonicalize_url(public) or public if public else ""
+        return (canonicalize_url(public) or public) if public else ""
     except ValueError:
         return ""
 
@@ -90,7 +90,8 @@ def source_dependence_summary(
     distinct_pairs: set[tuple[str, str, str]] = set()
 
     def add(kind: str, left: _Read, right: _Read, description: str) -> None:
-        pair = (kind, *sorted((left.url, right.url)))
+        first, second = sorted((left.url, right.url))
+        pair = (kind, first, second)
         if pair not in distinct_pairs:
             distinct_pairs.add(pair)
             if len(hints) < max_hints:
