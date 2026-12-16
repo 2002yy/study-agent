@@ -112,3 +112,62 @@ def test_schema_is_opt_in_and_does_not_mutate_default_tools():
     assert "async_ticket" not in default_read["parameters"]["properties"]
     assert "async_ticket" in read["parameters"]["properties"]
     assert submit["parameters"]["properties"]["mode"]["enum"] == ["video", "audio"]
+
+
+def test_ticket_cannot_cross_runs_and_closed_manager_cannot_reopen():
+    first = _manager(_gate(lambda name, args: {"ok": True}))
+    second = _manager(_gate(lambda name, args: {"ok": True}))
+    try:
+        old = first("research_media_submit", ARGS)
+        new = second("research_media_submit", ARGS)
+        assert old["async_ticket"] != new["async_ticket"]
+        assert second("web_read", old["collect_arguments"])["ok"] is False
+        assert new["async_ticket"] in second.state_line()
+        assert second("web_read", new["collect_arguments"])["ok"] is True
+    finally:
+        first.close()
+        second.close()
+    assert first.close() == []
+    assert first("research_media_submit", ARGS)["error"] == "deferred media run is closed"
+
+
+def test_cancellation_refuses_collection_but_drains_started_actual_read():
+    started, release, cancelled = Event(), Event(), Event()
+
+    def execute(name, args):
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "url": args["url"], "content": "Actual body. " * 80}
+
+    gate = _gate(execute)
+    manager = _manager(gate, cancelled.is_set)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert started.wait(5)
+        cancelled.set()
+        assert manager("web_read", pending["collect_arguments"])["status"] == "cancelled"
+        release.set()
+        rows = manager.close()
+        assert len(rows) == 1 and rows[0]["result"]["ok"]
+        assert gate.snapshot()["reads"] == 1
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_exhausted_control_quota_does_not_discard_completed_read():
+    gate = _gate(lambda name, args: {
+        "ok": True, "url": args["url"], "content": "Actual body. " * 80,
+    }, tools=2)
+    manager = _manager(gate)
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert manager.future is not None
+        assert manager.future.result(timeout=5)["ok"]
+        assert manager("web_read", pending["collect_arguments"])["reason"] == "tool_quota"
+        rows = manager.close()
+        assert len(rows) == 1 and rows[0]["result"]["ok"]
+        assert gate.snapshot()["tool_calls"] == 2
+    finally:
+        manager.close()
