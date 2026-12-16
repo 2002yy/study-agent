@@ -1,0 +1,114 @@
+"""Deferred media contract: bounded ownership, actual read evidence and cleanup."""
+from contextvars import ContextVar
+from threading import Event
+import time
+
+from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget
+from src.tools.research_deferred_media import DeferredMedia, deferred_tools
+from src.tools.web_agent import WEB_TOOLS
+from src.web.tool_evidence import admit_tool_evidence
+
+
+ARGS = {"url": "https://example.org/interview.mp3", "mode": "audio"}
+
+
+def _gate(execute, *, reads=4, tools=20):
+    return AutonomousToolBudget(
+        execute, AutonomousBudget(20, 4, reads, 20, tools, 60),
+        time.monotonic() + 60,
+    )
+
+
+def _manager(gate, cancelled=lambda: False):
+    return DeferredMedia(
+        gate, gate.admit_deferred_control, cancelled, time.monotonic() + 60,
+    )
+
+
+def test_ticket_allows_other_work_and_collects_original_read_only_once():
+    started, release = Event(), Event()
+    scope = ContextVar("scope", default="")
+    executed = []
+
+    def execute(name, args):
+        executed.append((name, args))
+        assert scope.get() == "research-scope"
+        if name == "web_read":
+            started.set()
+            assert release.wait(5)
+            return {"ok": True, "url": args["url"], "content": "Spoken evidence. " * 60}
+        return {"status": "ok", "results": []}
+
+    gate = _gate(execute)
+    manager = _manager(gate)
+    token = scope.set("research-scope")
+    try:
+        pending = manager("research_media_submit", ARGS)
+        assert pending["status"] == "pending" and pending["ok"] is False
+        assert started.wait(5)
+        ticket = pending["async_ticket"]
+        assert not admit_tool_evidence(
+            [{"name": "web_read", "arguments": ARGS, "result": pending}],
+            require_discovery=False,
+        )[0]
+        assert manager("web_search", {"query": "independent"})["status"] == "ok"
+        assert manager("research_media_submit", ARGS)["async_ticket"] == ticket
+        assert manager("video_frames", {})["status"] == "pending"
+        assert manager("web_read", {**ARGS, "async_ticket": ticket, "start_seconds": 1})["ok"] is False
+        release.set()
+        collected = manager("web_read", {**ARGS, "async_ticket": ticket})
+        assert collected["ok"] is True and collected["read_id"]
+        assert admit_tool_evidence(
+            [{"name": "web_read", "arguments": ARGS, "result": collected}],
+            require_discovery=False,
+        )[0]
+        assert manager("web_read", {**ARGS, "async_ticket": ticket})["ok"] is False
+        assert gate.snapshot()["reads"] == 1
+        assert sum(name == "web_read" for name, _ in executed) == 1
+        assert not manager.pending()
+    finally:
+        release.set()
+        manager.close()
+        scope.reset(token)
+
+
+def test_close_drains_uncollected_read_and_preserves_its_arguments():
+    gate = _gate(lambda name, args: {
+        "ok": True, "url": args["url"], "content": "Actual source body. " * 80,
+    })
+    manager = _manager(gate)
+    assert manager("research_media_submit", ARGS)["status"] == "pending"
+    # Await the fixture future so cancellation of a not-yet-started job
+    # is not a race with this test's intended completed-result case.
+    assert manager.future is not None
+    manager.future.result(timeout=5)
+    rows = manager.close()
+    assert len(rows) == 1 and rows[0]["arguments"] == ARGS
+    assert rows[0]["name"] == "web_read" and rows[0]["result"]["ok"]
+    assert not manager.pending()
+
+
+def test_control_calls_and_worker_read_share_existing_quota():
+    executed = []
+    gate = _gate(lambda name, args: executed.append(name) or {"ok": True}, tools=1)
+    manager = _manager(gate)
+    try:
+        assert manager("research_media_submit", ARGS)["status"] == "pending"
+        assert manager.future is not None
+        result = manager.future.result(timeout=5)
+        assert result["reason"] == "tool_quota"
+        assert not executed
+        assert gate.snapshot()["tool_calls"] == 1
+        assert gate.snapshot()["reads"] == 0
+    finally:
+        manager.close()
+
+
+def test_schema_is_opt_in_and_does_not_mutate_default_tools():
+    tools = deferred_tools(WEB_TOOLS)
+    default_read = next(t["function"] for t in WEB_TOOLS if t["function"]["name"] == "web_read")
+    read = next(t["function"] for t in tools if t["function"]["name"] == "web_read")
+    submit = next(t["function"] for t in tools if t["function"]["name"] == "research_media_submit")
+    assert "async_ticket" not in default_read["parameters"]["properties"]
+    assert "async_ticket" in read["parameters"]["properties"]
+    assert submit["parameters"]["properties"]["mode"]["enum"] == ["video", "audio"]
