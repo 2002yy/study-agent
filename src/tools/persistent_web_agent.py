@@ -1418,10 +1418,12 @@ class PersistentWebToolAgent(WebToolAgent):
 
         gate.cancel_requested = execution.should_cancel
         worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
+        deferred_pages = _env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False)
         deferred = DeferredReads(
             gate, gate.admit_deferred_control, execution.should_cancel, deadline,
-            max_pending=_env_int("WEB_AUTONOMOUS_DEFERRED_MEDIA_MAX_PENDING", 2, minimum=1, maximum=4),
-            allow_pages=_env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False),
+            max_pending=_env_int("WEB_AUTONOMOUS_DEFERRED_MEDIA_MAX_PENDING", 4 if deferred_pages else 2, minimum=1, maximum=4),
+            allow_pages=deferred_pages,
+            workers=min(worker_limit - 1, _env_int("WEB_AUTONOMOUS_DEFERRED_WORKERS", 3, minimum=1, maximum=4)),
             host_limit=_parallel_host_limit(),
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
@@ -1432,13 +1434,13 @@ class PersistentWebToolAgent(WebToolAgent):
             *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
         ]
         if deferred is not None:
-            research_tools = deferred_tools(research_tools, deferred.max_pending, allow_pages=deferred.allow_pages)
+            research_tools = deferred_tools(research_tools, deferred.max_pending, allow_pages=deferred.allow_pages, workers=deferred.workers)
             messages[0]["content"] += (
                 "\nExperimental deferred reads: use research_read_submit for independent slow "
                 "video/audio reads" + (" or explicit http/browse page reads" if deferred.allow_pages else "")
                 + ". A pending ticket is not evidence. Continue other research, then collect using "
                 "web_read with the exact original arguments plus async_ticket. "
-                f"Up to {deferred.max_pending} tickets share one background worker. Collect ready tickets first. "
+                f"Up to {deferred.max_pending} tickets share {deferred.workers} background slots. Collect ready tickets first. "
                 "Use research_read_cancel to cancel a single ticket, then collect it. "
                 "Collect all tickets before finishing. Running page reads may finish within their "
                 "original timeout rather than interrupt immediately."
@@ -1478,9 +1480,9 @@ class PersistentWebToolAgent(WebToolAgent):
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
                     auxiliary_model_calls=gate.local_vision_calls,
-                    # Reserve one worker for deferred reads throughout this
+                    # Reserve the deferred workers throughout this
                     # experimental run; total concurrency never exceeds the cap.
-                    max_parallel_tools=worker_limit - int(deferred is not None),
+                    max_parallel_tools=worker_limit - (deferred.workers if deferred is not None else 0),
                     parallel_safe=self._autonomous_parallel_safe,
                     parallel_key=self._autonomous_parallel_key,
                     max_parallel_per_key=_parallel_host_limit(),
