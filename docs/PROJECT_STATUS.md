@@ -6,6 +6,15 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-16 临时资源竞争：provider_busy 可恢复状态（P1，离线候选）
+
+- 分支 `refactor/provider-busy-recoverable-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`（含 #875 异步读取集成）；提交 `9948fecb`；PR **#880**（`https://github.com/2002yy/study-agent/pull/880`），exact-head CI 以 PR 为准。
+- `GeneralWebGateway.search_exact` / `search_detailed` 在无结果且观察到 `provider_busy` 时返回 `recoverable: true` 与 `recovery_hint`；不再把提供方暂时繁忙等同于普通空结果或永久失败。
+- 研究进度块把对应查询显示为 `-> busy` 并增加 `search_busy` 说明；`research_completion_gap` 使用可恢复资源竞争文案，明确可选稍后重试、换提供方/站点或换查询/路线；自主研究提示与 `web_search` 工具说明同步解释 `recoverable=true / providers_busy`。不加入固定次数自动重试；现有搜索配额与墙钟仍只作上界。
+- **验证**：定向搜索/状态/完成/自主提示测试 **66 passed**；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无真实外网请求。
+- **关联收口**：已合并的 #875（`fada6935`）取代异步读取历史 PR #871–874，已关闭这些重复历史 PR；#862 已由 #861/#863 取代并关闭。PR #876 的 16 项 DNS 相关失败已在分支补齐确定性 DNS mock（不放宽网络护栏）并清理环境凭据，exact-head CI 以 #876 为准。
+- **下一片**：等待 #876/#880 精确提交 CI；随后整理 #846 中仍有价值的 benchmark 资产单独迁移，不恢复旧调度实现。
+
 ### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
 
 - **远程交付**：#858 已合并 `f2607d41`；#859 retarget 到 `main` 后合并 `bed28b8d`。Skill 两个提交 `6f02a45`、`ecc0782` 已推送到 `2002yy/z-skills` `fork/main`，本地原有 11 个已修改文件与 5 个未跟踪文件仍未提交、未动。Study Agent 分支 `refactor/video-skill-media-execution-20261216` 已合入 `origin/main`（`bed28b8d`），提交 ASR 单点/健康诊断 `7cf7d149`、合并提交 `ee2a0565`，推送并创建 PR **#860**（`https://github.com/2002yy/study-agent/pull/860`）。首次 CI 查询 run `49747704718` head `ee2a0565` 进行中，未轮询。
