@@ -176,6 +176,16 @@
 - `scripts/win_ocr.ps1`：真实内容漂移。部署副本比规范副本多约 73 行（新增 `-Pattern`、`-Structured` 字框输出等），规范副本较旧；不覆盖部署副本，留待 Skill 仓库负责人决定是否回写规范副本。
 - 本批未修改或同步这 5 个文件；`sync_skills.py --check` 结论保持不变。
 
+### #846 历史 PR 快速复审（未迁移）
+
+- #846 = `integration/r63-search-benchmark-checkpoint`，8 个分支提交、12 个文件、相对 merge-base +976/-25；分支基于旧 main，已落后 main 155 个提交，不可直接合并。
+- 其中提交 `6291e767`（R63P5a）与 `73a078c8`（R63P5b）修改 `src/web/tool_gateway.py`：增加独立的
+  `_SEARCH_ADMISSION` 提供方全局/单提供方并发上限、browser lane 单槽位与忙时跳过、
+  fast results 已满时提前取消浏览器 lane、`provider_busy`/`browser_lane_busy`/`fast_results_full`
+  诊断。当前 main 没有这些符号/状态（`git grep` 无命中），说明**搜索并发优化的核心价值仍在**。
+- 后续 R63P6a–d（benchmark 工具/文档/测试约 700+ 行）属于旧基准与活体资格评估资产，需按当前架构重新判断，不建议随并发修复整批迁移。
+- 结论：不要机械解决 #846 全分支冲突；建议从当前 main 新建小分支，只抽取并适配 `6291e767` + `73a078c8` 的并发/诊断改动及对应测试，验证后单独交付。本批不改 #846。
+
 ### 本批补充验证
 
-- 后端 + API 影响集：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_api`、`test_api_auth_required` → **129 passed**；Ruff 通过。
+- 后端 + API 影响集：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_research_video_timeline`、`test_read_budget`、`test_tool_gateway_read_codes`、`test_browse_read`、`test_api`、`test_api_auth_required` → **176 passed**；Ruff 通过。

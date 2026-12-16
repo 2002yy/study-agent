@@ -16,7 +16,8 @@
   - Bilibili 热门 30 条 + 5 条搜索候选公开 `x/player/v2` 均无字幕轨；Skill 文档确认公开元数据无独立字幕轨/需登录态；未用 cookie、未绕过。
   - 语义验收未执行：本机无本地视觉服务配置，未获付费模型调用授权；验收场景、自主行为判据与阻塞记录在 [VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md](research_quality/VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md)。没有把确定性编排测试当作语义验收。
 - **验证**：`test_video_skill`、`test_video_read`、`test_video_frames`、`test_audio_read`、`test_media_cache_concurrency`、`test_media_resource_admission`、`test_research_visual_acceptance`、`test_api`、`test_api_auth_required` → **129 passed**；Ruff 通过；无 L3、无付费调用。历史 Skill 测试 16/8、三文件 42 passed 保留有效。
-- **下一片**：取得明确模型与预算授权后，先用人物采访 + 一个动作教学视频执行真实语义验收；YouTube/人工字幕真实路径需网络或登录态安排；#846 需单独重审搜索并发改动价值，勿机械解冲突。
+- **#846 复审**：`6291e767` + `73a078c8` 的搜索提供方并发准入与 browser lane 单槽/提前取消/诊断在当前 main 仍无对应实现，具有独立价值；R63P6 benchmark 资产依赖旧架构需另审。建议从当前 main 新建小分支只迁移这两笔并发改动，不合并旧分支。本批未改 #846。
+- **下一片**：取得明确模型与预算授权后，先用人物采访 + 一个动作教学视频执行真实语义验收；YouTube/人工字幕真实路径需网络或登录态安排；PR #860 等待 exact-head CI 结果。
 
 ### 2026-12-16 续：保存重构、合并 #858/#859、OCR 接口与真实视频验收（P2，离线候选）
 
