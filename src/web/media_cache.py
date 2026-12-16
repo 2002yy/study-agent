@@ -11,6 +11,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from src.web.media_interrupt import acquire_media_lock
+
 _REGISTRY_LOCK = Lock()
 _SECTIONS: dict[str, tuple[Any, int]] = {}
 
@@ -28,7 +30,7 @@ def media_section(cache: Path, deadline: float) -> Iterator[bool]:
     try:
         remaining = deadline - time.monotonic()
         if remaining > 0:
-            acquired = slot.acquire(timeout=remaining)
+            acquired = acquire_media_lock(slot, timeout=remaining)
         yield acquired and time.monotonic() < deadline
     finally:
         if acquired:
