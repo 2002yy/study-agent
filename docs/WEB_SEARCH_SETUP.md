@@ -75,9 +75,17 @@ Autonomous research dispatch defaults to 16 simultaneous eligible tools (1-32);
 same request-host reads default to 4 (1-8). With the explicit search-parallel
 switch enabled, searches have an independent default of 8 (1-16) within that
 total. HTTP connection admission defaults to 32 globally and 8 per host.
-These are candidate limits, not throughput measurements. Browser-first,
-explicit browser and media operations retain their existing serialization;
-ordinary auto reads with browser upgrade enabled also remain conservative.
+These are capacity limits, not throughput measurements. Autonomous research
+now admits independent browser and media acquisitions alongside HTTP reads,
+one job per browser/media lane within the turn, without changing the shared
+browser-command or ASR/OCR compute limits. HTTP-first auto reads may overlap
+even when browser fallback is enabled; any actual fallback must still acquire
+the shared browser slot within its deadline. A fallback can still occupy its
+worker while waiting for that slot. Comments, local vision and state-dependent
+tools remain ordering barriers. This does not start a new planner round before
+the current round drains. Set WEB_AUTONOMOUS_MIXED_READS=false to restore the
+previous read grouping. Search concurrency remains opt-in; ordinary chat tool
+dispatch is unchanged.
 Provider request caps, model spend caps and research wall-clock limits do not
 increase with worker capacity.
 

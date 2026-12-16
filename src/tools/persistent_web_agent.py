@@ -1212,16 +1212,39 @@ class PersistentWebToolAgent(WebToolAgent):
             answer_deadline=answer_deadline, run_id=(run.id if run else ""),
         )
 
+    def _autonomous_parallel_key(
+        self, name: str, arguments: dict[str, Any],
+    ) -> str:
+        """Independent acquisition lanes; an empty key is an ordering barrier."""
+        mixed = _env_flag("WEB_AUTONOMOUS_MIXED_READS", True)
+        if name == "web_search":
+            return "search" if _env_flag("WEB_AUTONOMOUS_PARALLEL_SEARCH", False) else ""
+        if name == "video_frames":
+            # One native frame batch may be pending in VisualWorkspace.
+            # Share the media lane, never overlap two sampling calls.
+            return "media" if mixed else ""
+        if name != "web_read":
+            return ""
+        classify = getattr(self.gateway, "autonomous_read_lane", None)
+        if mixed and callable(classify):
+            lane = classify(
+                str(arguments.get("mode", "auto") or "auto"),
+                str(arguments.get("url", "") or ""),
+                include_discussion=bool(arguments.get("include_discussion", False)),
+            )
+            if lane in {"browser", "media"}:
+                return str(lane)
+            if lane == "http":
+                return _parallel_resource_key(name, arguments)
+            return ""
+        # Alternate gateways and the opt-out retain their previous contract.
+        return _parallel_resource_key(name, arguments) if self._parallel_read_safe(name, arguments) else ""
+
     def _autonomous_parallel_safe(
         self, name: str, arguments: dict[str, Any],
     ) -> bool:
-        """Page reads may overlap; search overlap is opt-in on shared providers."""
-
-        if name == "web_read":
-            return self._parallel_read_safe(name, arguments)
-        if name == "web_search":
-            return _env_flag("WEB_AUTONOMOUS_PARALLEL_SEARCH", False)
-        return False
+        """Only independent acquisitions may overlap; state mutations wait."""
+        return bool(self._autonomous_parallel_key(name, arguments))
 
     def _resolve_autonomous(
         self,
@@ -1422,11 +1445,15 @@ class PersistentWebToolAgent(WebToolAgent):
                     auxiliary_model_calls=gate.local_vision_calls,
                     max_parallel_tools=_parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS"),
                     parallel_safe=self._autonomous_parallel_safe,
-                    parallel_key=_parallel_resource_key,
+                    parallel_key=self._autonomous_parallel_key,
                     max_parallel_per_key=_parallel_host_limit(),
-                    parallel_key_limits={"search": _env_int(
-                        "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 8, minimum=1, maximum=16,
-                    )},
+                    parallel_key_limits={
+                        "search": _env_int(
+                            "WEB_AUTONOMOUS_MAX_PARALLEL_SEARCHES", 8, minimum=1, maximum=16,
+                        ),
+                        "browser": 1,
+                        "media": 1,
+                    },
                     state_provider=execution.state_provider,
                     context_budget=_working_context_budget(),
                     should_cancel=execution.should_cancel,
