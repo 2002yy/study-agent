@@ -148,6 +148,7 @@ def _probe_media_script(script: Path) -> dict[str, Any]:
 def media_skill_status(*, force: bool = False) -> dict[str, Any]:
     """Return cached interface compatibility for the configured media helper."""
     script = _media_script()
+    signature: tuple[str, int | None, int | None]
     try:
         stat = script.stat()
         signature = (str(script.resolve()), stat.st_mtime_ns, stat.st_size)
