@@ -904,7 +904,7 @@ class _AutonomousExecution:
         return snapshot
 
     def persist_round(self, rows: list[dict[str, Any]]) -> None:
-        """Checkpoint the finished round before the next model call."""
+        """Checkpoint resolved calls, including partial progress within a round."""
 
         if self.run is None:
             return
@@ -1462,6 +1462,9 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_cancel=True,
                     stop_state=stop,
                     on_round=execution.persist_round,
+                    on_tool_progress=(execution.persist_round if _env_flag(
+                        "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
+                    ) else None),
                     round_stop_check=execution.round_stop_reason,
                     request_context_provider=execution.writer_context,
                     request_media_provider=gate.visual.messages,
