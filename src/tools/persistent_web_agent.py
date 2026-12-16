@@ -1417,6 +1417,14 @@ class PersistentWebToolAgent(WebToolAgent):
         )
 
         gate.cancel_requested = execution.should_cancel
+        def persist_deferred_completion(ticket: str, call: dict[str, Any]) -> None:
+            if run is None or service is None:
+                return
+            recorder = getattr(service, "record_deferred_read_completion", None)
+            if callable(recorder):
+                hydrated = gate.hydrate_calls([call])[0]
+                recorder(run.id, operation_id=operation_id, ticket=ticket, call=hydrated)
+
         worker_limit = _parallel_read_limit("WEB_AUTONOMOUS_MAX_PARALLEL_READS")
         deferred_pages = _env_flag("WEB_AUTONOMOUS_DEFERRED_PAGES", False)
         deferred = DeferredReads(
@@ -1425,6 +1433,7 @@ class PersistentWebToolAgent(WebToolAgent):
             allow_pages=deferred_pages,
             workers=min(worker_limit - 1, _env_int("WEB_AUTONOMOUS_DEFERRED_WORKERS", 3, minimum=1, maximum=4)),
             host_limit=_parallel_host_limit(),
+            on_completed=persist_deferred_completion,
         ) if worker_limit > 1 and _env_flag("WEB_AUTONOMOUS_DEFERRED_MEDIA", False) else None
         research_tools = [
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
