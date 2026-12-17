@@ -902,6 +902,9 @@ class _AutonomousExecution:
             ),
             require_discovery=False,
         )
+        from src.tools.research_source_dependence import source_dependence_summary
+
+        dependence = source_dependence_summary(admitted)
         return (
             "DRAFT MODE — This is the current bounded evidence projection intended "
             "for the answer writer. Test your actual conclusions against it. "
@@ -909,6 +912,15 @@ class _AutonomousExecution:
             "recall or read it; if a premise is unsupported, investigate. "
             "Only when sufficient return RESEARCH_READY: with a substantive draft.\n\n"
             + (trace.context_block() or "(No admitted source body yet.)")
+            + ("\n\n" + dependence if dependence else "")
+            + "\n\nFor material claims, distinguish original observations, experiments, official "
+            "records and firsthand accounts from summaries or reposts. Trace material "
+            "attributions to their origins where useful; links and textual overlap alone "
+            "do not establish dependence or independence. Check conflicting evidence, "
+            "version and experimental conditions before reconciling it. Do not require "
+            "multiple sources when a single primary source answers the question. If an "
+            "unresolved dependence or contradiction could change the answer, investigate "
+            "within the existing budget; otherwise state the limitation."
         )
 
     def round_stop_reason(self) -> str | None:
