@@ -17,7 +17,16 @@ from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
 from src.llm_vision import has_image_parts, request_prompt_upper
 
-load_dotenv()
+
+def _load_project_dotenv() -> None:
+    """Load a local ``.env`` for the app, but never for isolated test runs."""
+    flag = os.getenv("STUDY_AGENT_DISABLE_DOTENV", "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return
+    load_dotenv()
+
+
+_load_project_dotenv()
 
 ModelProfile = Literal["flash", "pro"]
 ProviderProfile = Literal["openai", "deepseek", "openrouter", "siliconflow", "local"]

@@ -77,6 +77,9 @@ def test_all_enabled_providers_busy_is_not_reported_as_disabled(gateway, monkeyp
         assert result["status"] == "unavailable"
         assert result["reason"] == "providers_busy"
         assert result["providers_attempted"] == []
+        assert result["recoverable"] is True
+        assert "retry" in result["recovery_hint"]
+        assert "not empty" in result["recovery_hint"]
     assert admission._active == 0
 
 
@@ -111,6 +114,8 @@ def test_busy_reason_survives_query_variant_wrapper(gateway, monkeypatch):
         result = gateway.search_detailed("test")
         assert result["status"] == "unavailable"
         assert result["reason"] == "providers_busy"
+        assert result["recoverable"] is True
+        assert "recovery_hint" in result
 
 
 def test_expired_search_budget_is_not_reported_as_disabled(gateway):

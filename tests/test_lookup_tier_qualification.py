@@ -9,9 +9,15 @@ from src.news import article_fetcher
 from src.web.research_recovery import LOOKUP_BUDGET, recover_public_research, recovery_summary
 from src.web.tool_gateway import GeneralWebGateway
 from tests.test_chat_service import _service
+from tests.support.dns import install_public_dns
 from tests.test_official_source_quality import fastapi_payload, metadata
 from tests.test_opus_version_binding import INTRO, payload
 from tests.test_research_recovery import Gateway, item
+
+
+@pytest.fixture(autouse=True)
+def _offline_public_dns(monkeypatch):
+    install_public_dns(monkeypatch)
 
 
 POSITIVES = [

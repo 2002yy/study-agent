@@ -148,6 +148,28 @@ def test_empty_evidence_produces_no_block():
     assert build_research_state([], next_round=2, max_rounds=3) == ""
 
 
+def test_busy_provider_search_is_shown_as_recoverable_not_zero_results():
+    evidence = [
+        {
+            "name": "web_search",
+            "arguments": {"query": "jolt guide"},
+            "result": {
+                "status": "unavailable",
+                "reason": "providers_busy",
+                "recoverable": True,
+                "results": [],
+            },
+        }
+    ]
+
+    block = build_research_state(evidence, next_round=2, max_rounds=3)
+
+    assert "searched: jolt guide -> busy" in block
+    assert "-> 0" not in block
+    assert "search_busy: temporary provider contention, not zero results" in block
+    assert "retry later" in block
+
+
 def test_state_block_is_injected_before_the_next_model_call(monkeypatch):
     search = SimpleNamespace(
         id="call_1",

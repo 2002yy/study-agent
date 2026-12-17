@@ -14,10 +14,17 @@ from src.web.tool_gateway import GeneralWebGateway
 
 
 @pytest.fixture(autouse=True)
-def no_paid_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_paid_requests(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     for kind in ("SEARCH", "FETCH"):
         monkeypatch.delenv(f"WEB_DEEPSEEK_{kind}_ENABLED", raising=False)
         monkeypatch.delenv(f"WEB_DEEPSEEK_{kind}_MAX_REQUESTS", raising=False)
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID", "test-auth-search")
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_AUTHORIZATION_ID", "test-auth-fetch")
+    monkeypatch.setenv(
+        "WEB_PAID_TOOL_AUDIT_LOG", str(tmp_path / "paid-tool-calls.jsonl")
+    )
+    # Keep this offline suite independent of an ambient browse CLI.
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: False)
     monkeypatch.setattr(deepseek_web_tools, "_used_requests", {"search": 0, "fetch": 0})
 
 
@@ -35,6 +42,146 @@ def _search_payload() -> dict:
             {"title": "internal", "url": "http://127.0.0.1/secrets", "summary": "x"},
         ]
     }
+
+
+def test_enabled_call_without_authorization_id_is_refused_before_network(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_ENABLED", "true")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_MAX_REQUESTS", "2")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.delenv("WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID", raising=False)
+    log_path = tmp_path / "no-call.jsonl"
+    monkeypatch.setenv("WEB_PAID_TOOL_AUDIT_LOG", str(log_path))
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *a, **kw: pytest.fail("network called")
+    )
+    result, error = deepseek_web_tools.search_deepseek("SQLite WAL", 5, 2)
+    assert result == []
+    assert error == "deepseek_search:authorization_missing"
+    assert deepseek_web_tools._used_requests["search"] == 0
+    assert not log_path.exists()
+
+
+def test_invalid_authorization_id_is_refused(monkeypatch):
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_ENABLED", "true")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_MAX_REQUESTS", "2")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID", "bad\nvalue")
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *a, **kw: pytest.fail("network called")
+    )
+    _, error = deepseek_web_tools.search_deepseek("SQLite WAL", 5, 2)
+    assert error == "deepseek_search:authorization_invalid"
+
+
+def test_paid_tool_calls_are_recorded_without_query_or_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_ENABLED", "true")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_MAX_REQUESTS", "2")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "super-secret-key")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_AUTHORIZATION_ID", "approval-2026-12-16")
+    log_path = tmp_path / "paid-tool-calls.jsonl"
+    monkeypatch.setenv("WEB_PAID_TOOL_AUDIT_LOG", str(log_path))
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit):
+            return json.dumps(_search_payload()).encode("utf-8")
+
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *_a, **_kw: FakeResponse()
+    )
+    rows, error = deepseek_web_tools.search_deepseek("private query text", 5, 2)
+    assert error == "" and len(rows) == 1
+    records = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [record["event"] for record in records] == ["admitted", "completed"]
+    admitted, completed = records
+    assert admitted["call_id"] == completed["call_id"]
+    assert admitted["kind"] == "search"
+    assert admitted["authorization_id"] == "approval-2026-12-16"
+    assert admitted["provider"] == "deepseek"
+    assert len(admitted["request_digest"]) == 64
+    assert admitted["max_requests"] == 2
+    assert admitted["used_after"] == 1
+    assert completed["outcome"] == "ok"
+    raw_log = log_path.read_text(encoding="utf-8")
+    assert "private query text" not in raw_log
+    assert "super-secret-key" not in raw_log
+
+
+def test_fetch_requires_its_own_authorization_and_records_kind(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_ENABLED", "true")
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_MAX_REQUESTS", "1")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.delenv("WEB_DEEPSEEK_FETCH_AUTHORIZATION_ID", raising=False)
+    log_path = tmp_path / "fetch-calls.jsonl"
+    monkeypatch.setenv("WEB_PAID_TOOL_AUDIT_LOG", str(log_path))
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *a, **kw: pytest.fail("network called")
+    )
+    page, error = deepseek_web_tools.fetch_deepseek(
+        "https://example.org/article", max_chars=100, timeout=2
+    )
+    assert page is None and error == "deepseek_fetch:authorization_missing"
+    assert not log_path.exists()
+
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_AUTHORIZATION_ID", "fetch-approval")
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit):
+            return json.dumps(
+                {"title": "Article", "content": "body"}
+            ).encode("utf-8")
+
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *_a, **_kw: FakeResponse()
+    )
+    page, error = deepseek_web_tools.fetch_deepseek(
+        "https://example.org/article", max_chars=100, timeout=2
+    )
+    assert error == "" and page == {"title": "Article", "content": "body"}
+    records = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [record["event"] for record in records] == ["admitted", "completed"]
+    assert {record["kind"] for record in records} == {"fetch"}
+    assert {record["authorization_id"] for record in records} == {
+        "fetch-approval"
+    }
+    assert "example.org/article" not in log_path.read_text(encoding="utf-8")
+
+
+def test_unwritable_audit_log_refuses_call_before_network(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_ENABLED", "true")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_MAX_REQUESTS", "1")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("WEB_PAID_TOOL_AUDIT_LOG", str(tmp_path))
+    monkeypatch.setattr(
+        deepseek_web_tools, "urlopen", lambda *a, **kw: pytest.fail("network called")
+    )
+    result, error = deepseek_web_tools.search_deepseek("SQLite WAL", 5, 2)
+    assert result == []
+    assert error == "deepseek_search:audit_log_unavailable"
+    assert deepseek_web_tools._used_requests["search"] == 0
 
 
 def test_default_search_has_no_network_or_paid_activity(monkeypatch):

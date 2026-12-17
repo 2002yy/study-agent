@@ -11,9 +11,16 @@ import time
 from types import SimpleNamespace
 
 import pypdf
+import pytest
 
 from src.news import article_fetcher, raw_content
 from src.news.article_fetcher import fetch_article_read_result
+from tests.support.dns import install_public_dns
+
+
+@pytest.fixture(autouse=True)
+def _offline_public_dns(monkeypatch):
+    install_public_dns(monkeypatch)
 
 
 def _slow_page(index: int, seconds: float):

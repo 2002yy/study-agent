@@ -78,6 +78,7 @@ def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
 @dataclass
 class _ResearchTrace:
     searches: list[tuple[str, int]] = field(default_factory=list)
+    search_busy: list[str] = field(default_factory=list)
     candidates: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Keep ordered attempts, including repeat reads of one document.
     reads: list[tuple[str, str, str, str, dict[str, Any]]] = field(default_factory=list)
@@ -101,7 +102,13 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
             continue
         if name == "web_search":
             rows = result.get("results") or []
-            trace.searches.append((_state_text(arguments.get("query"), 60), len(rows)))
+            query_label = _state_text(arguments.get("query"), 60)
+            trace.searches.append((query_label, len(rows)))
+            if result.get("recoverable") or (
+                str(result.get("status") or "") == "unavailable"
+                and str(result.get("reason") or "") == "providers_busy"
+            ):
+                trace.search_busy.append(query_label or "(query)")
             for row in rows:
                 if not isinstance(row, dict):
                     continue
@@ -211,10 +218,17 @@ def build_research_state(
         f"{len(trace.candidates)} candidates"
     )
     if trace.searches:
+        busy_queries = set(trace.search_busy)
         lines.append(
             "searched: " + "; ".join(
-                f"{query or '(empty)'} -> {count}" for query, count in trace.searches[-6:]
+                f"{query or '(empty)'} -> {'busy' if query in busy_queries else count}"
+                for query, count in trace.searches[-6:]
             )
+        )
+    if trace.search_busy:
+        lines.append(
+            "search_busy: temporary provider contention, not zero results; "
+            "choose retry later, another provider/site_key, or another query/route"
         )
     if trace.duplicates:
         lines.append(f"deduped: {trace.duplicates} repeated candidate(s)")
@@ -460,6 +474,14 @@ def research_completion_gap(
             "Unread candidates:\n"
             f"{unread_lines}"
         )
+    if not usable_reads and trace.searches and trace.search_busy:
+        return (
+            "One or more searches could not run because search providers were "
+            "temporarily busy (recoverable resource contention, not zero results). "
+            "Choose whether to retry after a pause or other work, use another "
+            "provider or platform site_key, or change the query or source route. "
+            "Do not treat provider contention as proof that the topic has no sources."
+        )
     if not usable_reads and trace.searches and all(count == 0 for _, count in trace.searches):
         return (
             "All searches returned zero results. Empty results do not prove "
@@ -510,7 +532,7 @@ _REF = {
 WEB_TOOLS = [
     _function_tool(
         "web_search",
-        "Search the public web broadly for current, niche, or externally verifiable information. Empty results do not prove nonexistence. Set site_key only when the platform map names a source that owns this question; omit it for a broad search.",
+        "Search the public web broadly for current, niche, or externally verifiable information. Empty results do not prove nonexistence. A result with recoverable=true / providers_busy is temporary provider contention, not empty results; choose whether to retry later, use another provider/site_key, or change the query. Set site_key only when the platform map names a source that owns this question; omit it for a broad search.",
         {
             "query": {"type": "string", "description": "Focused query for one research step."},
             "max_results": {"type": "integer", "minimum": 1, "maximum": 12},

@@ -6,13 +6,45 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
-### 2026-12-16 历史资产收口：迁移 #846 离线 benchmark 资产（P2，离线候选）
+### 2026-12-17 基础设施收口：#876 已合并，#880 最终集成
+
+- #876 已合并 `8f1001a0`，精确 Head `65da9f92` 的 CI `49832651530` 成功。#880 原 Head `5934ffcb` 的 CI `49833959702` 成功；与 #876 合并后仅本交接文档冲突，业务文件无重叠。保留双方历史记录，重新执行集成 CI 后再合并 #880。
+- #880 同步 #879 后的本地交互回归 153 passed；#876 同步 #879 后影响集 129 passed（据本地交接报告）。#881 已合并 `1e4c3f8a`；#846、#877、#878 已关闭归档。未进行付费调用。下一阶段以真实体验和研究质量为主，暂停扩大基础设施改造。
+
+### 2026-12-16 续四：三 PR 收口与最新 main 集成（P0/P1/P2）
+
+- **远程合并**：#881 已合并 `1e4c3f8a`（离线 benchmark 资产），历史 PR #846 已关闭；#879 已合并 `c453df0c`（资源感知延迟调度、完成日志与恢复），取代 #877/#878（随后关闭并归档）。#876、#880 精确提交 CI 均已通过，现各自合并最新 `origin/main`（含 #879）后重新做影响集验证。
+- **#876 集成**：分支 `refactor/paid-tool-guard-hermetic-tests-20261216` 合并 `origin/main`（含 `.env.example` 自动合并与 handoff 冲突解决）；保持启动隔离、默认断网、确定性 DNS mock、显式付费 Search/Fetch 授权审计不变，重新跑隔离/付费工具/读取器与 #879 deferred 相关影响集后再推 CI。
+- **#880 集成重点**：分支 `refactor/provider-busy-recoverable-20261216` 需与 #879 对 `src/tools/persistent_web_agent.py` 的改动合并，重点验证 `providers_busy` 可恢复文案/状态与异步读取、延迟完成日志、自主研究提示的交互。
+- **收尾原则**：本轮基础设施改造冻结；下一阶段以真实使用问题驱动研究质量、视频理解、性能、人格、UI 与本地模型协同，不再开启大规模架构重构。仍不执行任何付费模型/Search/Fetch 调用。
+
+### 2026-12-16 续三：测试启动隔离、默认断网与 Search/Fetch 显式授权审计（P0，离线候选）
+
+- 分支 `refactor/paid-tool-guard-hermetic-tests-20261216`，基线 `main` `b9fa99604cd000801d571fc87dfe5b5c744c4790`（已合入 `origin/main` `fada6935`，含 #875 异步读取集成；#860、#861、#870、#875 已合并）。提交 `6a9d592b`（测试导入隔离/网络护栏）、`81b80cae`（付费 Search/Fetch 授权与审计）、`c5cd119e`（确定性 DNS mock 与环境凭据清理）；PR **#876**（`https://github.com/2002yy/study-agent/pull/876`），exact-head CI 以 PR 最新提交为准。
+- **测试启动隔离**：`tests/conftest.py` 在导入任何业务模块前执行 `isolate_test_startup()` 与 `install_network_guard()`；`tests/support/import_isolation.py` 在收集前清除环境中的真实凭据/付费开关/LLM spend/runtime 路径，设置 `STUDY_AGENT_DISABLE_DOTENV=1` 并把 `dotenv.load_dotenv` 替换为测试期 no-op；`src/llm_client._load_project_dotenv()` 识别该开关（正常应用启动仍加载 `.env`）。不再只依赖测试执行期 autouse fixture 清理。
+- **#876 CI 修复（16 项失败）**：失败根因是 reader 测试依赖真实域名解析而被新 DNS 护栏拦截；新增 `tests/support/dns.py` 在 `test_raw_content_read`、`test_read_size_policy`、`test_read_deadline`、`test_lookup_tier_qualification` 中确定性 mock 公共 DNS 解析，**未放宽网络护栏或生产 URL 安全校验**。合并 #875 后本地 deferred/autonomous/recovery 相关 **84 passed**；API auth **6 passed**；修复后完整影响集（26 文件）**384 passed**。
+- **默认禁止外网**：`tests/support/network_guard.py` 包装 `socket.socket.connect/connect_ex`、`socket.create_connection`、`socket.getaddrinfo`；非回环主机/IP/DNS 在创建外部连接前抛 `OutboundNetworkBlocked`；localhost、127/8、::1 及 IPv4-mapped loopback 放行供本地测试服务使用；显式 `STUDY_AGENT_ALLOW_TEST_NETWORK=1` 才允许外网且每测试前清空。
+- **付费 Search/Fetch 授权与调用记录**：新增 `src/web/paid_tool_guard.py`；调用除原有 enabled/key/MAX_REQUESTS 外还必须提供非空可打印 `WEB_DEEPSEEK_{SEARCH,FETCH}_AUTHORIZATION_ID`；每次允许的调用在发网络前向追加式 JSONL `WEB_PAID_TOOL_AUDIT_LOG`（默认 runtime DB 同目录 `paid_tool_calls.jsonl`，测试期指向 tmp）写 `admitted`，结束后写 `completed`（call_id、authorization_id、kind、request_digest、cap 状态、outcome、duration），不含 API key、query 原文或完整 URL；审计日志不可写时以 `audit_log_unavailable` 在发网络前拒绝且不占用 cap。更新 `.env.example` 与 `DEEPSEEK_WEB_TOOLS_INTEGRATION_20261117.md`。
+- **验证**：`test_test_isolation` + `test_deepseek_web_tools` **24 passed**；隔离/网络/网关/浏览器/HTTP/读取器/studyctl/spend/API 影响集（22 文件）**319 passed**；`test_original_reading` + `test_python_isolation` **13 passed, 6 skipped**；改动文件 Ruff 与 `git diff --check` 通过；改动文件 focused mypy 无新增错误。全量 mypy 本地因 main 既有 Windows-only `media_interrupt.py`（`SIGKILL`/`killpg`）报 2 项平台差异，非本批文件。无 L3、无付费调用。
+- **#862 审查**：当前 main 已包含 `b7caf359` 的浏览器独立候选保留逻辑（fast 优先、满额时保留最多约 1/3 独立浏览器候选，仅显式双通道路径）及回归 `test_full_fast_channel_preserves_distinct_browser_candidate`；#862 其余提供方准入/诊断与已合入 #861 重复且分支冲突，不建议整体合并。本批未改 #862。
+- **未做/下一片**：`provider_busy` 目前仍是单次调用内短暂等待后跳过并返回 `providers_busy` 诊断，模型尚无“稍后重试/换提供方/换检索方式”的显式临时资源信号，留待搜索调度后续切片；P1 异步读取集成 #875 已合并 `fada6935`，待关闭重复历史 PR #871–874；#846 的 benchmark 资产与无付费调度性能基线待后续。原有未跟踪文件保持未动。
+
+### 2026-12-16 临时资源竞争：provider_busy 可恢复状态（P1，已合并 main 重新验证）
+
+- 分支 `refactor/provider-busy-recoverable-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`（含 #875 异步读取集成）；提交 `9948fecb`；PR **#880**（`https://github.com/2002yy/study-agent/pull/880`），已并入最新 `origin/main`（含 #879），exact-head CI 以合并后提交为准。
+- `GeneralWebGateway.search_exact` / `search_detailed` 在无结果且观察到 `provider_busy` 时返回 `recoverable: true` 与 `recovery_hint`；不再把提供方暂时繁忙等同于普通空结果或永久失败。
+- 研究进度块把对应查询显示为 `-> busy` 并增加 `search_busy` 说明；`research_completion_gap` 使用可恢复资源竞争文案，明确可选稍后重试、换提供方/站点或换查询/路线；自主研究提示与 `web_search` 工具说明同步解释 `recoverable=true / providers_busy`。不加入固定次数自动重试；现有搜索配额与墙钟仍只作上界。
+- **验证**：定向搜索/状态/完成/自主提示测试 **66 passed**；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无真实外网请求。
+- **关联收口**：已合并的 #875（`fada6935`）取代异步读取历史 PR #871–874，已关闭这些重复历史 PR；#862 已由 #861/#863 取代并关闭。PR #876 的 16 项 DNS 相关失败已在分支补齐确定性 DNS mock（不放宽网络护栏）并清理环境凭据，exact-head CI 以 #876 为准。
+- **下一片**：已并入 #881 合并收口；随后进入研究质量与异步执行效率验收。
+
+### 2026-12-16 历史资产收口：迁移 #846 离线 benchmark 资产（P2，已合并）
 
 - 分支 `chore/migrate-offline-search-benchmarks-20261216`，基线 `main` `fada6935950360d43f45e3a5887c3660122768ee`；提交 `db5b5c80`；PR **#881**（`https://github.com/2002yy/study-agent/pull/881`）。
 - 从 #846 只迁移仍有价值的离线资产：`tools/benchmark_tool_dispatch.py`（适配当前 dispatcher 的 `copy_context` 依赖）、`tools/research_benchmark_pairs.py`、`docs/research_quality/R63P6_DISPATCH_BENCHMARK.md`（明确标注历史基准、不衡量当前 main）及对应测试；不恢复旧调度实现。
 - 旧 paid live research runner/资格协议固定于旧提交且需付费执行，本批不迁移；相关历史 PR #862、#871–874 已关闭，异步读取集成 #875 已合并 `fada6935`。
 - **验证**：`test_benchmark_tool_dispatch` + `test_research_benchmark_pairs` **6 passed**；离线 loopback smoke `--repeats 1` 每 trial 16/16 valid；改动文件 Ruff 与 `git diff --check` 通过；无付费调用、无外网请求。
-- **下一片**：等待 #876 精确提交 CI（修复 16 项 DNS mock/环境凭据问题）与 #880 精确提交 CI；随后进入研究质量与异步执行效率验收。
+- **下一片**：已并入 #881 合并收口；随后进入研究质量与异步执行效率验收。
 
 ### 2026-12-16 续二：交付 PR #860、ASR 单点、健康诊断与语义验收边界（P1/P2）
 
