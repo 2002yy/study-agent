@@ -274,3 +274,50 @@ test("source-code evidence remains inside the learning goal", async ({ page }, t
     no_horizontal_overflow: await noHorizontalOverflow(page),
   });
 });
+
+test("read along only sends the chosen screen after explicit submission", async ({ page }, testInfo) => {
+  const fixture = await installEvidenceApiFixture(page);
+  await seedWorkspaceOnce(page, { webLookupRunId: RESEARCH_RUN_ID });
+  const url = "https://fastapi.tiangolo.com/tutorial/dependencies/";
+  const text = ["# 依赖注入的边界", "框架负责调用依赖函数。",
+    "长段落开始。" + "路由声明需要什么，框架负责提供。".repeat(240) + "长段落末尾。",
+    "屏幕外的内容不应带入"].join("\n");
+  await page.route("**/sources/reading?*", async route => {
+    expect(new URL(route.request().url()).searchParams.get("url")).toBe(url);
+    await route.fulfill({ json: {
+      schema_version:"document-reading-v1", representation:"saved_web_text", scope:"web",
+      document_id:"saved", revision_id:"rev", title:"依赖注入", file_type:"web",
+      source_path:url, evidence_status:"active", start_line:1, end_line:4, total_lines:4, text,
+    } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "重试研究" }).click();
+  await expect(page.getByText("联网研究已恢复", { exact: true })).toBeVisible();
+  const composer = page.getByLabel("输入学习问题");
+  await composer.fill("解释依赖注入");
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "边读边聊" }).click();
+  const body = page.getByLabel("可滚动资料正文");
+  await expect(body).toContainText("框架负责调用依赖函数。");
+  await page.getByRole("button", { name: "问这一屏" }).click();
+  const chip = page.locator(".reading-passage");
+  await expect(chip).toBeVisible();
+  await expect(chip).not.toContainText("长段落末尾");
+  await page.getByRole("button", { name: "移除网页摘录" }).click();
+  if (!(await body.isVisible())) await page.getByRole("button", { name: "资料", exact: true }).click();
+  await body.evaluate(element => { element.scrollTop = element.scrollHeight / 2; });
+  await page.getByRole("button", { name: "问这一屏" }).click();
+  await expect(chip).toContainText("路由声明");
+  await expect(chip).not.toContainText("长段落开始");
+  expect(fixture.chatPayloads).toHaveLength(1);
+  await composer.fill("这个边界为什么这样划分？");
+  await page.screenshot({path:testInfo.outputPath("read-along.png")});
+  const submitted = page.waitForRequest(req => req.method() === "POST" && req.postData()?.includes("这个边界为什么") === true);
+  await composer.press("Enter");
+  const question = (await submitted).postDataJSON().user_input;
+  expect(question).toContain(url);
+  expect(question).toContain("路由声明");
+  expect(question).not.toMatch(/长段落开始|长段落末尾|屏幕外的内容/);
+  await expect(page.locator(".sent-passage summary")).toHaveText("网页摘录");
+  await expect(page.locator(".sent-passage div")).not.toBeVisible();
+});

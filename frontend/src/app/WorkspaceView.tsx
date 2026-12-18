@@ -109,6 +109,7 @@ export function WorkspaceView({
     if (accepted !== false) {
       setAttachmentSelection(current => current.filter(id => !attachmentIds.includes(id)));
     }
+    return accepted;
   };
 
   const requestUpload = (mode: "upload" | "rebuild" = "upload") => {
@@ -288,6 +289,10 @@ export function WorkspaceView({
           onAbandonInterruptedReply={learningView.abandonRecovery}
           onCopyInterruptedReply={chatController.copyInterrupted}
           onUploadClick={() => requestUpload("upload")}
+          onSaveDiscussion={async file => {
+            await uploadController.saveDiscussion(file);
+            openReadingLibrary();
+          }}
           onQuickPrompt={ui.setInput}
           onStartNewTopic={requestNewSession}
           lastChat={chatController.lastChat}

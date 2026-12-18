@@ -468,3 +468,47 @@ test("learning closure previews, hash-commits and restores before archive", asyn
     sessionsResponse.sessions.find((session) => session.session_id === sessionId),
   ).toMatchObject({ kind: "archived" });
 });
+
+test("saved discussion survives a fresh workspace and returns only as a draft", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await send(page, FIRST_QUESTION);
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  const save = page.getByRole("button", { name: "保存为资料" });
+  await save.click();
+  const dialog = page.getByRole("dialog", { name: "保存为资料" });
+  await expect(dialog).toContainText(FIRST_QUESTION);
+  await expect(dialog).toContainText(FIRST_REPLY);
+  await dialog.getByLabel("标题").fill("二分查找的直觉");
+  await dialog.getByLabel(/我的批注/).fill("下次试试从十亿个数里猜数字。");
+  await page.screenshot({ path: testInfo.outputPath("save.png") });
+  await dialog.getByRole("button", { name: "保存到我的资料" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".sources-library").getByText("讨论摘记 · 二分查找的直觉", { exact: true })).toBeVisible();
+  const library = await jsonFrom<KnowledgeDocuments>(page, "/knowledge-base/documents");
+  expect(library.documents).toHaveLength(1);
+  expect(library.documents[0].evidence_status).toBe("active");
+
+  await page.reload();
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  const fresh = page.getByRole("button", { name: "新会话", exact: true });
+  if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
+  await fresh.click();
+  await page.getByRole("button", { name: "仍然开始新会话" }).click();
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+  const composer = page.getByLabel("输入学习问题");
+  await composer.fill("我有一个新想法。");
+  await page.getByRole("button", { name: "打开资料与来源" }).click();
+  await page.getByRole("tab", { name: "我的资料" }).click();
+  const search = page.getByLabel("搜索资料标题");
+  await search.fill("电影");
+  await expect(page.getByRole("button", { name: "阅读正文" })).toHaveCount(0);
+  await search.fill("直觉");
+  await page.getByRole("button", { name: "阅读正文" }).click();
+  const reader = page.getByRole("region", { name: "资料正文" });
+  await expect(reader).toContainText(FIRST_REPLY);
+  await expect(reader).toContainText("下次试试从十亿个数里猜数字。");
+  await page.screenshot({ path: testInfo.outputPath("read.png") });
+  await reader.getByRole("button", { name: "接着讨论" }).click();
+  await expect(composer).toHaveValue(/^我有一个新想法。.*我的批注.*十亿个数.*助手回答.*O\(log n\).*我的问题：$/s);
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+});

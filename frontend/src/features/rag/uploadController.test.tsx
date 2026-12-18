@@ -49,6 +49,20 @@ describe("useUploadController", () => {
     apiMocks.loadKnowledgeDocuments.mockResolvedValue(documents);
   });
 
+  it("always appends discussions and verifies the library even after rebuild was selected", async () => {
+    apiMocks.createRagWriteRun.mockResolvedValue(writeRun);
+    const { result } = renderHook(() =>
+      useUploadController({ setActiveRunId: vi.fn(), setOperationError: vi.fn(), onChanged: vi.fn() }),
+    );
+    act(() => result.current.setMode("rebuild"));
+    const file = new File(["draft"], "Doc.md");
+    await act(async () => { await result.current.saveDiscussion(file); });
+    expect(apiMocks.createRagWriteRun).toHaveBeenCalledWith([file], "upload");
+    apiMocks.loadKnowledgeDocuments.mockResolvedValueOnce({ ...documents, documents: [] });
+    await act(async () => { await expect(result.current.saveDiscussion(file)).rejects.toThrow("未能确认"); });
+    expect(result.current.isUploading).toBe(false);
+  });
+
   it("owns upload state, durable run id, and learner-facing readiness", async () => {
     apiMocks.createRagWriteRun.mockResolvedValue(writeRun);
     const setActiveRunId = vi.fn();

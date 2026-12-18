@@ -13,6 +13,8 @@ export type ReadingContextValue = {
   mode: "read" | "chat";
   focused: boolean;
   canAsk: boolean;
+  passage: { text: string; title: string; source: string; start: number; end: number } | null;
+  clearPassage: () => void;
   open: (target: ReadingTarget) => void;
   browse: () => void;
   close: () => void;

@@ -1,4 +1,5 @@
 import { BookOpen, ChevronRight, FileText, FolderOpen } from "lucide-react";
+import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "./ReadingContext";
 
 export function ReadingLibraryNavigation() {
@@ -9,7 +10,7 @@ export function ReadingLibraryNavigation() {
     <button className="reading-library-open" type="button" onClick={reader.browse} aria-label="管理阅读资料"><FolderOpen size={18}/><span>资料库<small>打开正文，边读边聊</small></span><ChevronRight size={14}/></button>
     {reader.target && reader.target.scope !== "knowledge" ? <button type="button" className="reading-library-document is-current" onClick={reader.showReader}><BookOpen size={16}/><span><strong>{reader.document?.title || "当前资料"}</strong><small>{reader.target.scope === "session" ? "本会话附件" : "网页阅读记录"}</small></span></button>:null}
     <div className="reading-library-documents">
-      {reader.documents.map(doc=><button key={doc.document_id} type="button" className={`reading-library-document${reader.target?.scope === "knowledge" && reader.target.documentId === doc.document_id ? " is-current":""}`} aria-current={reader.target?.documentId === doc.document_id ? "page":undefined} onClick={()=>reader.open({scope:"knowledge",documentId:doc.document_id,revision:doc.revision_id,sourcePath:doc.source_path})}><FileText size={16}/><span><strong>{doc.title}</strong><small>{doc.file_type.toUpperCase()} · 长期资料</small></span></button>)}
+      {reader.documents.map(doc=><button key={doc.document_id} type="button" className={`reading-library-document${reader.target?.scope === "knowledge" && reader.target.documentId === doc.document_id ? " is-current":""}`} aria-current={reader.target?.documentId === doc.document_id ? "page":undefined} onClick={()=>reader.open({scope:"knowledge",documentId:doc.document_id,revision:doc.revision_id,sourcePath:doc.source_path})}><FileText size={16}/><span><strong>{discussionTitle(doc.title) ?? doc.title}</strong><small>{doc.file_type.toUpperCase()} · 长期资料</small></span></button>)}
     </div>
   </section>;
 }
