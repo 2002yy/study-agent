@@ -283,6 +283,71 @@ def test_single_turn_selects_one_discussion_lens_without_inventing_history(role,
     assert messages[-1] == {"role": "user", "content": question}
 
 
+@pytest.mark.parametrize("role", ["nahida", "keqing", "march7", "firefly"])
+def test_sharing_a_small_win_does_not_load_a_lesson(role):
+    text = "阳台上的薄荷今天冒出一片小叶子。陪我聊两句吧。"
+    plan, state = PedagogyEngine().plan(user_input=text, mode="普通", state=LearningState())
+    messages = build_messages(
+        text, build_role_prompt(role), "普通", {}, runtime_modes=RuntimeModes(),
+        pedagogy_plan=plan, learning_state=state,
+    )
+    system = messages[0]["content"]
+    assert "闲聊｜" in system and "生动教学：场景与问题" not in system
+    assert "[Pedagogy turn plan]" in system
+    assert "[接续对话]" not in system
+    assert messages[-1]["content"] == text
+
+
+@pytest.mark.parametrize("role,cue", [
+    ("nahida", "前一句的意思"), ("keqing", "哪条建议该撤回"),
+    ("march7", "笑点落在事情上"), ("firefly", "从那次尝试的结果往下接"),
+])
+def test_each_role_has_a_distinct_follow_up_only_with_an_actual_reply(role, cue):
+    history = [{"role": "assistant", "content": "试试点保存。"}]
+    for prior in ([], history):
+        turn = build_messages("已经试过了。", build_role_prompt(role), "普通", {},
+                              chat_history=prior, runtime_modes=RuntimeModes())
+        system = turn[0]["content"]
+        assert (cue in system) == bool(prior)
+        assert "接话｜" not in system
+
+
+def test_follow_up_uses_only_retained_dialogue_and_keeps_source_rules():
+    prior = [{"role": "assistant", "content": "把自动保存延后。"}]
+    question = "不是延后，我只剩十分钟，自动保存已经写好了。"
+    evidence = "[Evidence allowed for user disclosure]\n[1] 记录"
+    messages = build_messages(
+        question, build_role_prompt("keqing"), "普通", {},
+        chat_history=prior, rag_context=evidence, runtime_modes=RuntimeModes(),
+    )
+    system = messages[0]["content"]
+    assert "[接续对话]" in system and "研究｜" in system
+    assert "沿用仍然有效的限制" in system and evidence in system
+    assert prior[0]["content"] not in system
+    assert messages[1:] == prior + [{"role": "user", "content": question}]
+    only_user = build_messages(
+        question, build_role_prompt("keqing"), "普通", {}, runtime_modes=RuntimeModes(),
+        chat_history=[{"role":"user","content":question}],
+    )
+    assert "[接续对话]" not in only_user[0]["content"]
+
+
+def test_rhetorical_why_respects_an_explicit_request_to_vent():
+    system = build_messages(
+        "为什么又这样啊，我只是想吐槽两句。", build_role_prompt("march7"), "普通", {},
+        runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "闲聊｜" in system and "生动教学：场景与问题" not in system
+
+
+def test_chatty_wording_does_not_remove_a_requested_explanation():
+    system = build_messages(
+        "今天好累，能给我讲解一下 Java 的引用吗？", build_role_prompt("march7"), "普通", {},
+        runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "教学｜" in system and "生动教学：场景与问题" in system
+
+
 def test_group_and_unrelated_context_do_not_force_research_persona():
     group = build_messages("聊聊", build_role_prompt("march7", scene="group"), "普通", {},
                            scene="group", runtime_modes=RuntimeModes())

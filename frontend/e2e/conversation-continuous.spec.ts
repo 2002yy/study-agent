@@ -206,7 +206,7 @@ test("two supplements and one queued task stay in one continuous research conver
     await expect.poll(() => portrait.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(512);
     const avatarBox = await page.locator('.message.assistant > .avatar').first().boundingBox();
     // Keep the character's expression visible without narrowing the answer body.
-    expect(avatarBox?.width).toBe(page.viewportSize()!.width <= 600 ? 72 : 88);
+    expect(avatarBox?.width).toBe(page.viewportSize()!.width <= 600 ? 40 : 48);
     const composerBox = await page.locator('.composer-main').boundingBox();
     expect(composerBox?.height).toBeLessThan(170);
     const filename = page.locator('.composer-attachment-name').first();

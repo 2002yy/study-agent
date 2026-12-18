@@ -106,7 +106,7 @@ export function parseAnswerCard(raw: string): AnswerCard | null {
 export type AnswerPart = { kind: "markdown"; content: string; key: number }
   | { kind: "card"; card: AnswerCard; key: number } | { kind: "pending"; key: number }
   | { kind: "incomplete"; content: string; key: number }
-  | { kind: "html-source"; content: string; key: number };
+  | { kind: "html-source"; content: string; source: string; key: number };
 
 export function splitAnswerContent(content: string, streaming = false): AnswerPart[] {
   const parts: AnswerPart[] = [];
@@ -127,7 +127,7 @@ export function splitAnswerContent(content: string, streaming = false): AnswerPa
       if (!streaming && open[2].trim().toLowerCase() === "html"
         && /^\s*(?:<!doctype\s+html\b[^>]*>\s*)?<html(?:\s|>)/i.test(raw)) {
         if (i > start) parts.push({ kind: "markdown", content: lines.slice(start, i).join("\n"), key: start });
-        parts.push({ kind: "html-source", content: lines.slice(i, Math.min(end + 1, lines.length)).join("\n"), key: i });
+        parts.push({ kind: "html-source", source: raw, content: lines.slice(i, Math.min(end + 1, lines.length)).join("\n"), key: i });
         start = Math.min(end + 1, lines.length);
       }
       i = end;
@@ -165,7 +165,7 @@ export const ANSWER_UI_CONTEXT = `【回答中的学习交互组件 v1；仅本�
 • 要比较地点方位时，用同一张地图列出可核实的地点。问交通、可达性或最短路线时另核对道路和时间。只有地点名称时按顺序给文字，禁止猜坐标。
 • 只查一个价格给数字；查各档价格用表；看命中率如何影响费用用有序折线图，让用户选点追问。改变假设需要重算时更新数列及结论。
 • 用户要自己试参数、观察变化或逐步调试时才做模拟器。能用预设图表就不写脚本。需要代码模拟时，先完成最小能运行的输入→计算→反馈，提供重置与边界值。缺少工具时点明哪一步无法完成以及需要哪种工具，不编造已运行或已下载。
-图片和示意图放在对应解释段之后。需要看外观时使用有来源的 Markdown 图片并附原文链接。解释结构或流程可用 svg 围栏，写一个含 viewBox 和 title 的静态 SVG，只用基本形状、路径与文字，属性直接写在元素上，不用样式表、脚本、外链或引用。只在有帮助时绘图。
+图片和示意图放在对应解释段之后。需要看外观时使用有来源的 Markdown 图片并附原文链接。解释结构或流程可用 svg 围栏，写一个含 viewBox 和 title 的静态 SVG，只用基本形状、路径与文字，属性直接写在元素上，不用样式表、脚本、外链或引用。只在有帮助时绘图。用短标签，窄屏放不下的解释移到图下。用户明确要 HTML 源码时用 html 围栏，想直接操作时用下述 interactive。
 优先给出简洁文字，只有确实帮助理解时才添加组件。遵守当前教学策略、引用与证据发布约束；不要输出内部思维链，不要宣称尚未核验的事实。正文继续使用 Markdown，组件放在独立的 study-ui fenced JSON 代码块中，每块仅一个对象，完整关闭后即可显示。最多4块。支持以下格式：
 {"type":"plot","title":"探索函数","fn":"quadratic","a":1,"b":0}：fn只能linear/quadratic/sine，分别y=a*x+b、y=a*x*x+b、y=a*sin(x)+b；a在[-5,5]、b在[-10,10]，x固定[-5,5]，控件可调a/b。适合说明，不是实测数据。
 {"type":"chart","title":"示意：两种方案的耗时","view":"bar","unit":"秒","points":[{"label":"方案甲","value":2},{"label":"方案乙","value":3}]}：2到40项；view可选bar/line，省略默认bar；unit可选，最多20字。只用有依据的数据；示例必须在标题和正文标注。原有引用写在相邻正文中。

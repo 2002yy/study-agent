@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { SquarePen } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { PanelLeftClose, PanelLeftOpen, SquarePen } from "lucide-react";
 import { ReadingLibraryNavigation } from "../reading/ReadingLibraryNavigation";
 
 import type { SessionRow } from "../../types";
@@ -34,6 +34,7 @@ export function SessionNavigator({
     onArchive,
     onSessionChanged,
   });
+  const [collapsed, setCollapsed] = useState(false);
   const isPanel = variant === "panel";
   const body = (
     <SessionNavigatorBody
@@ -70,11 +71,16 @@ export function SessionNavigator({
   }
 
   return (
-    <aside className="session-sidebar session-navigator">
+    <aside className="session-sidebar session-navigator" data-collapsed={collapsed || undefined}>
       <header className="session-sidebar-header">
         <div className="workspace-sidebar-brand">
           <img src="/study-agent.svg" alt="" width="30" height="30" />
           <strong>Study Agent</strong>
+          <button type="button" className="sidebar-fold" title={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"} aria-expanded={!collapsed}
+            onClick={() => setCollapsed(value => !value)}>
+            {collapsed ? <PanelLeftOpen size={18}/> : <PanelLeftClose size={18}/>}
+          </button>
         </div>
         <button
           className="ghost-action compact"
@@ -82,7 +88,7 @@ export function SessionNavigator({
           onClick={onNewSession}
           type="button"
         >
-          <SquarePen size={17} /> 新对话
+          <SquarePen size={18} /><span>新对话</span>
         </button>
       </header>
       <ReadingLibraryNavigation/>

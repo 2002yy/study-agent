@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, Library, Loader2, LogOut, CircleUserRound, Settings, Upload } from "lucide-react";
+import { CheckCircle2, Library, Loader2, NotebookPen, CircleUserRound, Settings, Upload } from "lucide-react";
 import type { DrawerId } from "../../types";
 import { ExtensionLauncher } from "../extensions/ExtensionLauncher";
 import { RAG_UPLOAD_HELP_TEXT } from "../rag/uploadContract";
@@ -78,8 +78,8 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
               type="button"
               title="整理本次学习成果（确认后才写入）"
             >
-              {isEndingSession ? <Loader2 className="spin" size={16} /> : <LogOut size={16} />}
-              {closureLabel}
+              {isEndingSession ? <Loader2 className="spin" size={16} /> : <NotebookPen size={16} />}
+              <span>{closureLabel}</span>
             </button>
           ) : null}
           <button
@@ -100,7 +100,7 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
           }} onToggle={event=>{if(event.target === event.currentTarget && event.currentTarget.open) void onRefresh?.();}}>
             <summary aria-label="个人工作区，打开更多学习工具" className="workspace-menu-trigger" title="个人工作区 · 设置与工具">
               <CircleUserRound size={16} />
-              <span>个人工作区</span><span aria-hidden="true" className="workspace-chevron"/>
+              <span>个人工作区<small className="workspace-service" data-online={serviceOnline}>{serviceOnline ? "服务在线" : "连接待确认"}</small></span><span aria-hidden="true" className="workspace-chevron"/>
             </summary>
             <div className="workspace-menu-popover" role="menu">
               <section className="workspace-usage" aria-label="用量与预算">

@@ -109,6 +109,7 @@ export function WorkspaceView({
     if (accepted !== false) {
       setAttachmentSelection(current => current.filter(id => !attachmentIds.includes(id)));
     }
+    return accepted;
   };
 
   const requestUpload = (mode: "upload" | "rebuild" = "upload") => {
@@ -238,15 +239,6 @@ export function WorkspaceView({
       <PanelResizeHandle panel="sidebar" />
       <ReadingLayout>
       <div className="chat-column">
-        {showLearning && chatController.messages.some(message=>message.role === "user") ? <details className="workspace-learning-state"><summary>学习状态</summary><LearningStrip
-          resume={learningView.learningResume}
-          resumeError={learningView.learningResumeError}
-          sessionId={learningView.sessionId ?? undefined}
-          onRevalidated={learningView.refreshLearningResume}
-          lastChat={chatController.lastChat}
-          visitedPhases={learningView.visitedPhases}
-          memoryStatus={snapshot.memoryStatus}
-        /></details> : null}
         <UploadLearningPrompt
           phase={uploadController.flowPhase}
           status={uploadController.status}
@@ -272,6 +264,17 @@ export function WorkspaceView({
           sessionId={learningView.sessionId}
         />
         <ChatPanel
+          learningState={showLearning && chatController.messages.some(message => message.role === "user") ? (
+            <LearningStrip
+              resume={learningView.learningResume}
+              resumeError={learningView.learningResumeError}
+              sessionId={learningView.sessionId ?? undefined}
+              onRevalidated={learningView.refreshLearningResume}
+              lastChat={chatController.lastChat}
+              visitedPhases={learningView.visitedPhases}
+              memoryStatus={snapshot.memoryStatus}
+            />
+          ) : null}
           sessionId={learningView.sessionId}
           sessionNavigation={learningView.activeSession}
           messages={chatController.messages}
@@ -288,6 +291,10 @@ export function WorkspaceView({
           onAbandonInterruptedReply={learningView.abandonRecovery}
           onCopyInterruptedReply={chatController.copyInterrupted}
           onUploadClick={() => requestUpload("upload")}
+          onSaveDiscussion={async file => {
+            await uploadController.saveDiscussion(file);
+            openReadingLibrary();
+          }}
           onQuickPrompt={ui.setInput}
           onStartNewTopic={requestNewSession}
           lastChat={chatController.lastChat}

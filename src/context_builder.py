@@ -12,7 +12,7 @@ from src.pedagogy.prompt_compiler import format_turn_plan
 from src.pedagogy.teaching_style import VIVID_TEACHING_GUIDE
 from src.pedagogy.types import LearningState, PedagogyTurnPlan
 from src.prompt_policies import normalize_scene, scene_policy
-from src.role_manager import split_discussion_prompt
+from src.role_manager import continuation_style, discussion_focus, split_discussion_prompt
 
 AUTO_MODE_PROMPT = """根据用户当前的表达方式、学习行为和任务阶段，选择最合适的学习模式。
 
@@ -190,29 +190,33 @@ def build_system_prompt(
 
     parts.append(scene_policy(scene))
 
+    single = normalize_scene(scene) == "single"
+    focus = discussion_focus(
+        mode=mode, question=user_input,
+        has_evidence=bool(re.search(
+            r"(?m)^(?:\[Evidence allowed for user disclosure\]|【(?:本地资料|联网)检索结果】|\[\d+\] )",
+            rag_context,
+        )),
+        move=pedagogy_plan.move if pedagogy_plan else "",
+    ) if single else ""
     mode_rule = MODE_RULES.get(mode, "")
     if mode_rule:
         parts.append(mode_rule)
 
-    parts.append(VIVID_TEACHING_GUIDE)
+    if focus != "闲聊":
+        parts.append(VIVID_TEACHING_GUIDE)
 
     if pedagogy_plan is not None:
         parts.append(format_turn_plan(pedagogy_plan, learning_state or LearningState()))
 
     role_core, discussion = role_prompt, ""
-    if normalize_scene(scene) == "single":
-        role_core, discussion = split_discussion_prompt(
-            role_prompt, mode=mode, question=user_input,
-            has_evidence=bool(re.search(
-                r"(?m)^(?:\[Evidence allowed for user disclosure\]|【(?:本地资料|联网)检索结果】|\[\d+\] )",
-                rag_context,
-            )),
-            move=pedagogy_plan.move if pedagogy_plan else "",
-        )
+    if single:
+        role_core, discussion = split_discussion_prompt(role_prompt, focus=focus)
         parts.append(
             "用角色自然的思考视角回应当下这句话，让选取的细节、论证和处理分歧的方式体现个性。"
             "示例只供体会，不复述，不自报角色来表现性格。场景不符时放下示例。"
-            "闲聊就接话，不写报告。不套用赞美、目录、总结或结尾追问。"
+            "闲聊就接话，不写报告。听到近况或感叹，先判断对方有没有求助，别把每个烦恼都当成待解决的任务。"
+            "不套用赞美、目录、总结或结尾追问。"
             "只沿用已提供且有关的互动细节，不虚构共同经历，不反复念出偏好。"
             "用户指定格式、证据引用和教学计划优先，严肃时收敛玩笑，保留判断角度。"
         )
@@ -320,6 +324,16 @@ def build_messages(
             target_id=interactive_target[0] if interactive_target else None,
             target_revision=interactive_target[1] if interactive_target else None,
         )
+        if normalize_scene(scene) == "single" and any(
+            msg.get("role") == "assistant" and msg.get("content") for msg in compressed.messages
+        ):
+            messages[0]["content"] += (
+                "\n[接续对话]\n先分清对方是在接着说、纠正你，还是换了话题。"
+                "追问时从这次新增的细节说起，沿用仍然有效的限制，不重复已经说过的建议。"
+                "如果对方指出你理解错了，直接说清改了哪个判断，再接着答。"
+                "若只是在分享结果，回应这次变化就好。换题时放下旧话题。"
+                + continuation_style(role_prompt)
+            )
         messages.extend(
             [
                 {"role": msg["role"], "content": msg["content"]}

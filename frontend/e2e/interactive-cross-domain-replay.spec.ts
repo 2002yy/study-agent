@@ -76,8 +76,8 @@ test("generated reference story renders only created objects and rewinds the sam
 test("generated Canvas obeys the equation, responds to animation controls and stays still in reduced motion", async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { region, frame } = await load(page, 4);
-  await expect(region.locator(".interactive-source > pre")).toContainText('"playing"');
-  const snapshot = async () => JSON.parse((await region.locator(".interactive-source > pre").textContent())!);
+  await expect(region.locator(".interactive-inspector > pre")).toContainText('"playing"');
+  const snapshot = async () => JSON.parse((await region.locator(".interactive-inspector > pre").textContent())!);
   await expect.poll(async () => (await snapshot()).playing).toBe(false);
   const inputs = frame.getByRole("slider");
   await inputs.nth(1).fill("1.57");
