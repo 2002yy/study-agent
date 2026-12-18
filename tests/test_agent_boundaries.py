@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -101,9 +102,14 @@ def test_mid_batch_cancel_keeps_the_completed_batch(monkeypatch):
 
     executed: list[str] = []
     stop: dict = {}
+    # Keep the initial three reads in flight together. Otherwise an early
+    # completion can legally refill a slot before cancellation becomes true.
+    initial_batch = threading.Barrier(3, timeout=5)
 
     def execute(_name, arguments):
         executed.append(arguments["url"])
+        if len(executed) <= 3:
+            initial_batch.wait()
         return {"ok": True, "url": arguments["url"]}
 
     evidence = llm_client.run_tool_loop(
@@ -120,6 +126,7 @@ def test_mid_batch_cancel_keeps_the_completed_batch(monkeypatch):
     )
 
     assert len(evidence) == 3
+    assert all(item["result"]["ok"] for item in evidence)
     assert stop["reason"] == "cancelled"
 
 

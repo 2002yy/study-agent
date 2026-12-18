@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, Literal
 from dotenv import load_dotenv
 
 from src.llm_context import compress_working_context
+from src.llm_spend_guard import DirectUsage
 from src.llm_usage import record_usage
 from src.llm_vision import has_image_parts, request_prompt_upper
 
@@ -430,6 +431,7 @@ def _build_request_kwargs(
     tools: list[dict] | None = None,
     request_key: str | None = None,
     request_max_retries: int | None = None,
+    direct_usage: DirectUsage | None = None,
 ) -> dict[str, Any]:
     resolved_model_profile = model_profile or None
     kwargs: dict[str, Any] = {
@@ -479,6 +481,7 @@ def _build_request_kwargs(
         purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
         model=str(kwargs["model"]),
         request_key=request_key,
+        direct_usage=direct_usage if not set(extra_body or {}) - {'thinking', 'reasoning_effort'} else None,
     )
     return kwargs
 
@@ -571,7 +574,9 @@ def stream_chat(
         if request_max_retries is not None
         else client
     )
+    direct_usage = DirectUsage()
     request_kwargs = _build_request_kwargs(
+        direct_usage=direct_usage,
         messages=messages,
         temperature=temperature,
         model_profile=model_profile,
@@ -594,9 +599,11 @@ def stream_chat(
     first_token_seen = False
     finish_reason = None
     usage_obj = None
+    usage_chunk = None
     try:
         for chunk in response:
             chunk_usage = getattr(chunk, "usage", None)
+            usage_chunk = chunk
             if chunk_usage is not None:
                 usage_obj = chunk_usage
             if should_cancel is not None and should_cancel():
@@ -612,6 +619,8 @@ def stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        if finish_reason and usage_chunk is not None:
+            direct_usage.complete(request_client, usage_chunk)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -657,7 +666,9 @@ async def async_stream_chat(
         if request_max_retries is not None
         else client
     )
+    direct_usage = DirectUsage()
     request_kwargs = _build_request_kwargs(
+        direct_usage=direct_usage,
         messages=messages,
         temperature=temperature,
         model_profile=model_profile,
@@ -680,9 +691,11 @@ async def async_stream_chat(
     first_token_seen = False
     finish_reason = None
     usage_obj = None
+    usage_chunk = None
     try:
         async for chunk in response:
             chunk_usage = getattr(chunk, "usage", None)
+            usage_chunk = chunk
             if chunk_usage is not None:
                 usage_obj = chunk_usage
             if not chunk.choices:
@@ -696,6 +709,8 @@ async def async_stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        if finish_reason and usage_chunk is not None:
+            direct_usage.complete(request_client, usage_chunk)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -745,7 +760,9 @@ def chat(
         if request_max_retries is not None
         else client
     )
+    direct_usage = DirectUsage()
     request_kwargs = _build_request_kwargs(
+        direct_usage=direct_usage,
         messages=messages,
         temperature=temperature,
         model_profile=model_profile,
@@ -762,6 +779,7 @@ def chat(
     try:
         started = time.monotonic()
         response = request_client.chat.completions.create(**request_kwargs)
+        direct_usage.complete(request_client, response)
         record_usage(
             getattr(response, "usage", None),
             task_name=task_name or "",
@@ -1158,7 +1176,9 @@ def run_tool_loop(
                 else min(float(timeout), remaining)
             )
         try:
+            direct_usage = DirectUsage()
             request_kwargs = _build_request_kwargs(
+                direct_usage=direct_usage,
                 messages=wire_messages,
                 temperature=0.0,
                 model_profile=model_profile,
@@ -1193,6 +1213,7 @@ def run_tool_loop(
         try:
             request_started = time.monotonic()
             response = request_client.chat.completions.create(**request_kwargs)
+            direct_usage.complete(request_client, response)
             record_usage(
                 getattr(response, "usage", None),
                 task_name=task_name or "",

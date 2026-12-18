@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, Library, Loader2, LogOut, CircleUserRound, Settings, Upload } from "lucide-react";
+import { CheckCircle2, ChevronDown, Library, Loader2, LogOut, CircleUserRound, Settings, Upload } from "lucide-react";
 import type { DrawerId } from "../../types";
 import { ExtensionLauncher } from "../extensions/ExtensionLauncher";
 import { RAG_UPLOAD_HELP_TEXT } from "../rag/uploadContract";
@@ -13,13 +13,22 @@ function BudgetSummary({ value }: { value: unknown }) {
     || ![cap,reserved,remaining].every(n => Number.isSafeInteger(n) && n >= 0)) {
     return <small>预算数据暂不可用</small>;
   }
-  const money = (n:number) => "¥" + (n/1e6).toFixed(2);
+  const money = (n:number) => n > 0 && n < 1000 ? "< ¥0.001" : "¥" + (n/1e6).toFixed(n > 0 && n < 100000 ? 3 : 2);
+  const {reconciled_micros: reconciled, gross_reserved_micros: gross} = data;
+  const verified = typeof reconciled === "number" && Number.isSafeInteger(reconciled)
+    && reconciled > 0 && reconciled <= reserved;
   return <details className="budget-breakdown">
-    <summary>{data.scope === "experiment" ? "实验限额" : "服务限额"} <b>{money(cap)}</b></summary>
-    {cap > 0 && <progress max={cap} value={reserved} aria-label="已预留预算"/>}
-    <div>已预留 {money(reserved)}</div>
-    <div>预算剩余 {money(remaining)}</div>
-    <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用预留<br/></> : null}预留包含最大输出和重试，未按实际用量扣减。</small>
+    <summary><span>{data.scope === "experiment" ? "实验限额" : "服务限额"}</span><b>{money(cap)}</b><ChevronDown size={16} aria-hidden/></summary>
+    {cap > 0 && <progress max={cap} value={reserved} aria-label="预算占用"/>}
+    <div>{verified || data.scope === "process" ? "预算占用" : "已预留"} <span>{money(reserved)}</span></div>
+    {verified && <>
+      <div>按用量计入 <span>{money(reconciled)}</span></div>
+      <div>待核实预留 <span>{money(reserved - reconciled)}</span></div>
+      {typeof gross === "number" && Number.isSafeInteger(gross) && gross > reserved &&
+        <div>累计释放 <span>{money(gross - reserved)}</span></div>}
+    </>}
+    <div className="budget-available">预算剩余 <span>{money(remaining)}</span></div>
+    <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用。 </> : null}按峰时价计入，含缓存优惠。未核实部分保留预估上限。</small>
   </details>;
 }
 
@@ -37,15 +46,14 @@ function ModelUsage({ value }: { value: unknown }) {
       <span>{priced < calls ? "部分费用估算" : "模型费用估算"}</span>
       <b>{showCost ? (cost < 0.001 ? "< ¥0.001" : "¥" + cost.toFixed(cost < 0.1 ? 3 : 2)) : "暂不可估"}</b>
     </div>
-    <small>服务启动至今 · {calls} 次响应</small>
+    <small>本次启动后 · {calls} 次响应</small>
     {observed > 0 && <div className="usage-tokens">
-      <span>输入 {prompt.toLocaleString("zh-CN")}</span>
-      <span>输出 {output.toLocaleString("zh-CN")}</span>
-      {hits > 0 && <span>缓存命中 {hits.toLocaleString("zh-CN")}</span>}
-      <span>单位为 Token</span>
+      <span>输入 Token <b>{prompt.toLocaleString("zh-CN")}</b></span>
+      <span>输出 Token <b>{output.toLocaleString("zh-CN")}</b></span>
+      {hits > 0 && <span>缓存命中 <b>{hits.toLocaleString("zh-CN")}</b></span>}
     </div>}
     {priced < calls && <small>{calls - priced} 次缺少用量或价格，未计入估算</small>}
-    {showCost && <small>按缓存与峰谷价估算，实付以账单为准。</small>}
+    {showCost && <small>已计缓存和峰谷价，实付以账单为准。</small>}
   </>;
 }
 

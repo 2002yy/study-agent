@@ -55,6 +55,8 @@ def _budget_snapshot() -> dict[str, int | str]:
                 "reserved_micros": totals["reserved_micros"],
                 "remaining_micros": totals["remaining_micros"],
                 "calls": totals["calls"],
+                **{key: totals[key] for key in ("reconciled_micros", "gross_reserved_micros")
+                   if key in totals},
             }
         cap = spend.spend_cap_cny()
         if cap is None:

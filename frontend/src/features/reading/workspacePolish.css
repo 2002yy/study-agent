@@ -290,16 +290,18 @@
 
 .app-shell .workspace-navigation-actions .workspace-menu-trigger { color:#285f47; background:#e7f0ea; font-weight:600; }
 .app-shell .workspace-navigation-actions .workspace-menu-trigger:hover { background:#dcebe1; }
-.workspace-usage { display:grid; gap:7px; padding:10px; color:#354e42; background:#f2f7f3; border-radius:10px; font-size:12px; font-variant-numeric:tabular-nums; }
+.workspace-usage { display:grid; gap:5px; padding:12px; color:#354e42; background:#f2f7f3; border-radius:12px; font-size:13px; font-variant-numeric:tabular-nums; }
 .workspace-usage > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:5px; }
 .workspace-usage > div:first-child { padding-bottom:8px; border-bottom:1px solid #dbe7df; font-size:14px; }
 .workspace-usage small { color:#53645c; font-size:12px; line-height:1.6; }
 .workspace-usage progress { width:100%; height:7px; accent-color:#4e8f6a; }
-.workspace-menu[open] .workspace-menu-popover { max-height:min(510px,calc(100dvh - 110px)); overflow-y:auto; overscroll-behavior:contain; }
+.workspace-menu[open] .workspace-menu-popover { max-height:calc(100dvh - 82px); overflow-y:auto; overscroll-behavior:contain; gap:0; }
 .session-sidebar .workspace-menu[open] .workspace-menu-popover {
-  left:-8px; width:calc(100% + 16px); padding:8px; border-radius:16px;
+  position:fixed; inset:auto auto 64px 8px; width:min(286px,calc(100vw - 16px)); padding:10px; border-radius:16px;
 }
-.workspace-menu[open] .workspace-menu-popover button { grid-template-columns:20px minmax(0,1fr); gap:10px; }
+.workspace-menu[open] .workspace-menu-popover button { grid-template-columns:20px minmax(0,1fr); gap:10px; padding:6px 10px; border-radius:12px; min-height:36px; }
+.workspace-menu[open] .workspace-menu-popover button > svg { width:20px; height:20px; stroke-width:1.7; }
+.workspace-menu-popover .workspace-usage { margin-bottom:6px; }
 .workspace-menu[open] .workspace-menu-popover button strong { font-size:14px; font-weight:500; }
 .workspace-menu[open] .workspace-menu-popover button small { display:none; }
 .workspace-usage progress { appearance:none; border:none; background:#dae6de; border-radius:8px; overflow:hidden; }
@@ -326,10 +328,15 @@
 .workspace-usage .service-online::before { content:""; display:inline-block; margin-right:5px; width:6px; height:6px; border-radius:50%; background:#388059; vertical-align:2px; }
 .workspace-usage .usage-estimate { align-items:baseline; }
 .workspace-usage .usage-estimate b { font-size:18px; color:#215d43; }
-.workspace-usage .usage-tokens { font-size:12px; line-height:1.5; color:#43594d; }
+.workspace-usage > .usage-tokens { display:grid; grid-template-columns:repeat(auto-fit,minmax(70px,1fr)); gap:6px; margin:4px 0; font-size:12px; line-height:1.6; color:#53645c; }
+.usage-tokens b { display:block; color:#243e31; font-size:13px; font-weight:550; overflow-wrap:anywhere; }
 .workspace-usage .budget-breakdown { border-top:1px solid #dbe7df; padding-top:7px; line-height:1.8; }
-.budget-breakdown summary { cursor:pointer; color:#42574b; }
-.budget-breakdown summary b { float:right; }
+.budget-breakdown summary { display:flex; align-items:center; gap:6px; cursor:pointer; color:#42574b; min-height:30px; }
+.budget-breakdown summary::-webkit-details-marker { display:none; }
+.budget-breakdown summary b { margin-left:auto; }
+.budget-breakdown[open] summary svg { transform:rotate(180deg); }
+.budget-breakdown > div { display:flex; justify-content:space-between; gap:8px; }
+.budget-breakdown .budget-available { color:#215d43; font-weight:600; border-top:1px solid #dbe7df; padding-top:4px; margin-top:4px; }
 .workspace-usage .budget-breakdown small { display:block; margin-top:4px; }
 .reading-layout .composer { position:relative; }
 .reading-layout .composer-drop-hint { position:absolute; inset:0; z-index:5; pointer-events:none; display:grid; place-items:center; border-radius:22px; border:2px dashed #478763; background:#f1f8f3f5; color:#235239; font-weight:600; }
@@ -346,16 +353,17 @@
 
 .session-sidebar .session-repeat-preview { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#617269; font-size:12px; }
 .session-sidebar .session-sidebar-row-main:has(.session-repeat-preview) { padding-block:6px; }
+.slide-over-body > .session-navigator.panel-mode { min-height:100%; display:flex; flex-direction:column; }
 .session-navigator.panel-mode > .workspace-navigation-actions {
   position:sticky; bottom:-16px; z-index:3; background:var(--surface); padding:8px 0 16px; gap:4px;
 }
 .panel-mode .workspace-navigation-actions .workspace-menu { position:relative; flex:1 0 100%; }
 .panel-mode .workspace-navigation-actions .workspace-menu-trigger span { display:block; }
 .panel-mode .workspace-navigation-actions .workspace-menu[open] .workspace-menu-popover {
-  position:absolute; inset:auto 0 calc(100% + 4px); width:100%; max-height:calc(100dvh - 160px);
+  position:absolute; inset:auto 0 calc(100% + 4px); width:100%; max-height:calc(100dvh - 164px);
   margin:0; border-radius:16px; padding:10px;
 }
-.panel-mode .workspace-usage .usage-tokens { gap:5px 12px; }
+.panel-mode .workspace-menu[open] .workspace-menu-popover button { min-height:44px; }
 .panel-mode .panel-header .workspace-sidebar-brand { display:flex; align-items:center; gap:7px; white-space:nowrap; font-size:14px; }
 .app-shell .slide-over .session-navigator.panel-mode .panel-header { display:flex; align-items:center; gap:8px; padding-bottom:8px; }
 .app-shell .session-navigator.panel-mode .panel-header > button {
