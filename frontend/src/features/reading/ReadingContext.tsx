@@ -1,6 +1,8 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type RefObject } from "react";
 import type { KnowledgeDocument, RagResult, TurnEvidence } from "../../types";
 import type { DocumentReading, ReadingTarget } from "./readingApi";
+
+export type Passage = { text: string; title: string; source: string; start: number; end: number };
 
 export type ReadingContextValue = {
   documents: KnowledgeDocument[];
@@ -13,7 +15,11 @@ export type ReadingContextValue = {
   mode: "read" | "chat";
   focused: boolean;
   canAsk: boolean;
-  passage: { text: string; title: string; source: string; start: number; end: number } | null;
+  passage: Passage | null;
+  bodyRef: RefObject<HTMLDivElement | null>;
+  following: boolean;
+  setFollowing: (enabled: boolean) => void;
+  currentScreen: () => Passage | null;
   clearPassage: () => void;
   open: (target: ReadingTarget) => void;
   browse: () => void;

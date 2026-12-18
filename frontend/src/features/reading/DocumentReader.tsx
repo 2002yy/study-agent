@@ -1,5 +1,6 @@
-import { BookOpen, ChevronLeft, ChevronRight, List, MessageSquare, X } from "lucide-react";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BookOpen, ExternalLink, Globe, Maximize2, Minimize2, FolderOpen, Type, ChevronLeft, ChevronRight, List, MessageSquare, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { MoreActions } from "../../components/MoreActions";
 import { visiblePassage } from "./visiblePassage";
 import { discussionTitle } from "../rag/discussion";
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
@@ -14,7 +15,7 @@ export function DocumentReader() {
   const discussion = document?.scope === "knowledge" && discussionTitle(document.title);
   const wholeDiscussion = discussion && document && document.start_line === 1 && document.end_line === document.total_lines
     && document.text.length <= 4000 && !document.content_truncated ? document : null;
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const { bodyRef } = reader;
   const [fontSize, setFontSize] = useState(18);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [jumpLine, setJumpLine] = useState("1");
@@ -66,20 +67,39 @@ export function DocumentReader() {
   const filename = document?.source_path.split(/[\\/]/).pop();
   const nativePdf=Boolean(pdfMode && document?.file_type === "pdf" && target);
   const locatedPage=document?.pdf_page_map?.reduce((page,item)=>item.line<=(target?.startLine ?? document.start_line)?item.page:page,1) ?? 1;
-  return <section className="document-reader" aria-label="资料正文">
+  const site = web && safeLinkUrl(document.source_path) ? new URL(document.source_path).hostname : "";
+  const title = discussion || document?.title || "资料阅读";
+  const focusLabel = reader.focused ? "恢复并排" : "专注";
+  return <section className="document-reader" aria-label="资料正文" data-web={web || undefined}>
     <header className="document-reader-toolbar">
-      <div className="document-reader-title"><BookOpen size={18} aria-hidden="true"/><div><strong>{discussion || document?.title || "资料阅读"}</strong><small>{document ? document.scope === "web" ? "网页 · 已保存阅读正文" : `${document.file_type.toUpperCase()} · ${nativePdf ? "原始页面" : document.file_type === "pdf" || document.file_type === "docx" ? "解析文字版" : "正文文字版"}` : "只读正文"}</small></div></div>
+      <div className="document-reader-title">
+        {web ? <Globe size={18} aria-hidden/> : <BookOpen size={18} aria-hidden/>}
+        <div>
+          <strong title={title}>{title}</strong>
+          {web && site ? <a href={document.source_path} target="_blank" rel="noreferrer" aria-label="打开原网站">
+            {site} · 已保存网页 <ExternalLink size={12} aria-hidden/>
+          </a> : <small>{discussion ? "讨论记录" : document ? document.file_type.toUpperCase() : "只读正文"}</small>}
+        </div>
+      </div>
       <div className="document-reader-actions">
-        <button type="button" aria-label="减小阅读字号" disabled={fontSize<=16} onClick={()=>setFontSize(size=>size-1)}>A−</button>
-        <button type="button" aria-label="增大阅读字号" disabled={fontSize>=22} onClick={()=>setFontSize(size=>size+1)}>A＋</button>
-        <button type="button" className="reading-focus-button" aria-pressed={reader.focused} onClick={reader.toggleFocus}>{reader.focused ? "恢复并排" : "专注"}</button>
-        <button type="button" aria-label="关闭资料阅读" onClick={reader.close}><X size={16}/></button>
+        <button type="button" aria-label={focusLabel} title={focusLabel} className="reading-focus-button" aria-pressed={reader.focused} onClick={reader.toggleFocus}>
+          {reader.focused ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}
+        </button>
+        <MoreActions label="阅读选项">
+          {!nativePdf && <label><Type size={16}/>阅读字号
+            <select value={fontSize} onChange={event=>setFontSize(Number(event.target.value))}>
+              {[16,17,18,19,20,21,22].map(size=><option key={size} value={size}>{size} px</option>)}
+            </select>
+          </label>}
+          {!nativePdf && <button type="button" aria-expanded={outlineOpen} aria-controls="reading-window-outline" disabled={!document} onClick={()=>setOutlineOpen(value=>!value)}><List size={16} aria-hidden/>本段目录</button>}
+          <button type="button" onClick={reader.browse}><FolderOpen size={16} aria-hidden/>切换资料</button>
+        </MoreActions>
+        <button type="button" aria-label="关闭资料阅读" title="关闭" onClick={reader.close}><X size={18}/></button>
       </div>
     </header>
-    <div className="document-reader-navigation">
-      {document?.file_type === "pdf" ? <div className="reading-view-tabs"><button type="button" aria-pressed={pdfMode} onClick={()=>{setPdfMode(true);setSelection(null)}}>PDF 原页</button><button type="button" aria-pressed={!pdfMode} onClick={()=>setPdfMode(false)}>解析文字</button></div> : <button type="button" aria-expanded={outlineOpen} aria-controls="reading-window-outline" disabled={!document} onClick={()=>setOutlineOpen(value=>!value)}><List size={16} aria-hidden="true"/>本段目录</button>}
-      <button type="button" onClick={reader.browse}>切换资料<ChevronRight size={14} aria-hidden="true"/></button>
-    </div>
+    {document?.file_type === "pdf" && <div className="document-reader-navigation">
+      <div className="reading-view-tabs"><button type="button" aria-pressed={pdfMode} onClick={()=>{setPdfMode(true);setSelection(null)}}>PDF 原页</button><button type="button" aria-pressed={!pdfMode} onClick={()=>setPdfMode(false)}>解析文字</button></div>
+    </div>}
     {outlineOpen && document ? <nav className="document-outline" id="reading-window-outline" aria-label="当前正文窗口目录">
       <p>当前已载入正文的标题 · L{document.start_line}–L{document.end_line}</p>
       {headings.length ? <ol>{headings.map(heading => <li key={heading.line} className={heading.level>1 ? "outline-subheading" : ""}><button type="button" onClick={()=>locateLine(heading.line)}>{heading.text}<small>L{heading.line}</small></button></li>)}</ol> : <p>这一段没有章节标题，可按行号定位。</p>}
@@ -90,8 +110,8 @@ export function DocumentReader() {
       {reader.error ? <div className="reading-empty" role="alert"><strong>{reader.error}</strong><p>资料被删除或版本变化时，请关闭阅读并重新选择资料。</p><button type="button" onClick={reader.retry}>重试</button>
         {target?.scope === "web" && safeLinkUrl(target.url) && <a href={target.url} target="_blank" rel="noreferrer">打开原网站</a>}{reader.error.includes("正文过长") ? <button type="button" disabled={target?.windowLines===1} onClick={reader.shrinkWindow}>缩小阅读窗口</button> : null}</div> : null}
       {document ? <article className={discussion ? "document-paper discussion-paper" : "document-paper"} style={{fontSize}}>
-        <div className="document-reading-label"><span>{target?.scope === "session" ? "本会话附件" : target?.scope === "web" ? "网页阅读记录" : "长期资料"}</span><span>{discussion ? "助手回答需独立核实" : filename}</span></div>
-        {document.scope === "web" ? <p className="reading-source-note">{document.content_truncated ? "阅读时保存的部分正文，内容有截断。" : "阅读时保存的正文快照。"} <a href={document.source_path} target="_blank" rel="noreferrer">打开原网站</a></p> : null}
+        {!web && <div className="document-reading-label"><span>{target?.scope === "session" ? "本会话附件" : "长期资料"}</span><span>{discussion ? "助手回答需独立核实" : filename}</span></div>}
+        {web && document.content_truncated && <p className="reading-source-note">阅读时保存的部分正文，内容有截断。</p>}
         {document.evidence_status !== "active" ? <p className="reading-eligibility-note">{document.evidence_status === "excluded" ? "已排除" : "旧版本"}资料：可阅读，不自动恢复为回答证据。</p> : null}
         {document.text.split("\n").map((text,index) => {
           const line = document.start_line+index;
@@ -106,16 +126,22 @@ export function DocumentReader() {
       </article> : null}
     </div>
     <div hidden={nativePdf} className={`document-reader-selection${selection ? " has-selection" : ""}`}>
-      <div><strong>{selection ? selection.text.length>4000 ? "选段过长，请缩小到4000字符以内" : `已选 L${selection.start}–L${selection.end}` : "带着原文，一起讨论"}</strong><span>{selection ? "选段将加入草稿，写好问题后再发送" : web ? "带入可见文字，发送时才交给 AI" : wholeDiscussion ? "将这篇摘记加入草稿，确认后再发送" : "选中正文，将这一段带入对话草稿"}</span></div>
+      {web && !selection ? <button type="button" role="switch" aria-checked={reader.following}
+        aria-label="跟随阅读" className="follow-toggle" title="仅本页生效，发送时附上可见文字" disabled={!reader.canAsk}
+        onClick={() => reader.setFollowing(!reader.following)}>
+        <i aria-hidden/>跟随阅读
+      </button> : <div><strong>{selection ? selection.text.length>4000 ? "选段过长，请缩小到4000字符以内" : `已选 L${selection.start}–L${selection.end}` : "带着原文，一起讨论"}</strong><span>{selection ? "选段将加入草稿，写好问题后再发送" : wholeDiscussion ? "将这篇摘记加入草稿，确认后再发送" : "选中正文，将这一段带入对话草稿"}</span></div>}
       {selection ? <button type="button" className="reading-clear-selection" aria-label="取消正文选段" onClick={()=>{window.getSelection()?.removeAllRanges();setSelection(null)}}><X size={16}/></button> : null}
-      <button type="button" disabled={(!selection && !wholeDiscussion && !web) || (selection && selection.text.length>4000) || !reader.canAsk || reader.loading} onClick={()=>{
+      {reader.following && !selection ? <button className="follow-chat" type="button" onClick={reader.showChat}>
+        <MessageSquare size={15} aria-hidden/>去提问
+      </button> : <button type="button" disabled={(!selection && !wholeDiscussion && !web) || (selection && selection.text.length>4000) || !reader.canAsk || reader.loading} onClick={()=>{
         if (selection) reader.ask(selection.text, selection.start, selection.end);
         else if (web && bodyRef.current) {
           const visible = visiblePassage(bodyRef.current);
           if (visible.text) reader.ask(visible.text, visible.start, visible.end);
         }
         else if (wholeDiscussion) reader.ask(wholeDiscussion.text, 1, wholeDiscussion.end_line);
-      }}><MessageSquare size={15} aria-hidden="true"/>{web ? selection ? "问选中内容" : "问这一屏" : discussion ? selection ? "继续讨论选段" : "接着讨论" : "解释选中文字"}</button>
+      }}><MessageSquare size={15} aria-hidden="true"/>{web ? selection ? "问选中内容" : "问这一屏" : discussion ? selection ? "继续讨论选段" : "接着讨论" : "解释选中文字"}</button>}
     </div>
     <footer hidden={nativePdf || (!!(web || discussion) && document?.start_line === 1 && document.end_line === document.total_lines)} className="document-reader-footer">
       <span>{document ? `L${document.start_line}–L${document.end_line} / ${document.total_lines} 行` : "解析正文 · 非 PDF 页码"}</span>

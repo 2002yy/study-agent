@@ -48,6 +48,13 @@ describe("reading workspace",()=>{
     fireEvent.click(screen.getByRole("button",{name:"阅读网页"}));
     await screen.findByText(/阅读时保存的部分正文/);
     expect(readDocument).toHaveBeenCalledWith({scope:"web",threadId:"a",runId:"saved-run",url:"https://example.org/read",sourcePath:"https://example.org/read"},1,expect.any(AbortSignal));
+    const follow = () => screen.getByRole("switch", {name:"跟随阅读"});
+    fireEvent.click(follow());
+    expect(follow()).toHaveAttribute("aria-checked","true");
+    fireEvent.click(screen.getByRole("button", {name:"关闭资料阅读"}));
+    fireEvent.click(screen.getByRole("button",{name:"阅读网页"}));
+    await screen.findByText(/阅读时保存的部分正文/);
+    expect(follow()).toHaveAttribute("aria-checked","false");
   });
   it("opens full text from the library and closes without discarding chat draft",async()=>{
     render(<Harness><SourcesPanel lastChat={null} ragSearch={null} isSearching={false} initialTab="library"
@@ -138,6 +145,7 @@ describe("notebook reading navigation",()=>{
     render(<Harness/>);fireEvent.click(screen.getByText("打开正文"));
     await screen.findByText("第一段");
     const body=screen.getByLabelText("可滚动资料正文");body.scrollTop=77;
+    fireEvent.click(screen.getByRole("button",{name:"阅读选项"}));
     fireEvent.click(screen.getByRole("button",{name:"本段目录"}));
     const outline=screen.getByRole("navigation",{name:"当前正文窗口目录"});
     expect(outline).toHaveTextContent("当前已载入正文的标题 · L1–L100");
@@ -146,6 +154,7 @@ describe("notebook reading navigation",()=>{
     fireEvent.click(screen.getByRole("button",{name:"第二节 L6"}));
     expect(document.activeElement).toBe(document.querySelector('[data-line="6"]'));
     expect(readDocument).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button",{name:"阅读选项"}));
     fireEvent.click(screen.getByRole("button",{name:"本段目录"}));
     expect(body.scrollTop).toBe(77);
   });

@@ -326,6 +326,15 @@ export function ChatPanel(props: ChatPanelProps) {
   const [copyAnnouncement, setCopyAnnouncement] = useState("");
   const [composerMode, setComposerMode] = useState<"chat" | "search">("chat");
   const passage = reading?.passage;
+  const following = reading?.following;
+  useEffect(() => {
+    if (following && reading?.mode === "chat") composerRef.current?.focus();
+  }, [following, reading?.mode]);
+  const [emptyScreen, setEmptyScreen] = useState(false);
+  useEffect(() => {
+    setEmptyScreen(false);
+    if (following) setComposerMode("chat");
+  }, [following]);
   useEffect(() => {
     if (!passage) return;
     setComposerMode("chat");
@@ -488,10 +497,16 @@ export function ChatPanel(props: ChatPanelProps) {
       setIsAtBottom(true);
     }
     if (isSending && busyInputMode === "queue") { await props.onQueue?.(input.trim()); return; }
+    const excerpt = following && !isSending ? reading.currentScreen() : passage;
+    if (following && !isSending && !excerpt) {
+      setEmptyScreen(true);
+      return;
+    }
+    setEmptyScreen(false);
     try {
-      const question = !passage && !isSending && composerMode === "search" ? searchMessage(input) : input.trim();
-      const message = passage && !isSending
-        ? `${question}${passageMarker}${passage.source}（L${passage.start}–L${passage.end}）\n${passage.text.replace(/^/gm, "> ")}`
+      const question = !excerpt && !isSending && composerMode === "search" ? searchMessage(input) : input.trim();
+      const message = excerpt && !isSending
+        ? `${question}${passageMarker}${excerpt.source}（L${excerpt.start}–L${excerpt.end}）\n${excerpt.text.replace(/^/gm, "> ")}`
         : question;
       const accepted = await onSubmit(event, message);
       if (accepted !== false && passage && !isSending) reading?.clearPassage();
@@ -826,6 +841,10 @@ export function ChatPanel(props: ChatPanelProps) {
         }}
       >
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
+        {following && !isSending && <div className="reading-passage follow-indicator">
+          <span role="status">{emptyScreen ? "当前没有可读文字，请滚动正文或关闭跟随。" : "跟随阅读 · 发送时附上当前屏幕的网页文字"}</span>
+          <button type="button" aria-label="停止跟随阅读" onClick={() => reading.setFollowing(false)}><X size={16}/></button>
+        </div>}
         {passage && !isSending && <div className="reading-passage">
           <details>
             <summary>网页摘录 · {passage.title || new URL(passage.source).hostname} · {passage.text.length} 字</summary>
@@ -867,7 +886,7 @@ export function ChatPanel(props: ChatPanelProps) {
             onSelectionChange={props.onAttachmentSelectionChange}
           />
           {!isSending ? <div className="composer-modes" role="group" aria-label="输入方式">
-            <button type="button" aria-label="搜索" disabled={!!passage} title={passage ? "移除摘录后可切换搜索" : composerMode === "search" ? "关闭联网搜索" : "联网搜索"}
+            <button type="button" aria-label="搜索" disabled={!!passage || following} title={following ? "停止跟随后可切换搜索" : passage ? "移除摘录后可切换搜索" : composerMode === "search" ? "关闭联网搜索" : "联网搜索"}
               aria-pressed={composerMode === "search"} onClick={() => {
                 setComposerMode(composerMode === "chat" ? "search" : "chat");
                 setRoleSettingsOpen(false);
