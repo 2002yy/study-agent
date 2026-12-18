@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>弹簧经过中点，为什么速度最快？ · Study Agent</title>
+<style>
+:root{font:16px/1.65 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#20354a;background:#f5f7f8;--blue:#295ea7;--green:#1b735b;--muted:#55687d;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(12px,4vw,64px) 10px}
+main{max-width:944px;margin:auto;background:white;padding:clamp(14px,3vw,34px);border:1px solid #dfe5eb;border-radius:24px;box-shadow:0 14px 50px #1c36470b}
+header{margin-bottom:22px}
+header div{display:flex;align-items:center;gap:10px;font-weight:600;color:#28604e;font-size:15px}
+header svg{width:26px;height:26px}
+header span{border-left:1px solid #dfe5eb;padding-left:12px;color:var(--muted);font-weight:400}
+h1{margin:18px 0 6px;font:600 clamp(23px,3vw,32px)/1.4 "Noto Serif SC",STSong,serif}
+p{margin:0;color:var(--muted)}
+.embedded{background:white}
+.embedded body{padding:clamp(10px,2vw,18px)}
+.embedded main{border:none;box-shadow:none;padding:0}
+.embedded header{display:none}
+button{font:inherit;font-size:15px;min-height:42px;min-width:42px;border:1px solid #dce4ed;background:white;border-radius:12px;color:#344d68;padding:6px 14px;cursor:pointer}
+button:hover:not(:disabled){background:#eff4fa}
+button:disabled{color:#8b96a4;cursor:default}
+button.primary{background:#254e82;color:white;border-color:transparent}
+button.primary:hover:not(:disabled){background:#193d6b}
+button:focus-visible,input:focus-visible{outline:3px solid #6b9ee5;outline-offset:2px}
+footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:18px}
+footer span{margin-right:auto;color:var(--muted);font-size:14px}
+@media(max-width:380px){button{padding:6px 9px}footer{gap:6px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.readings{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
+.readings div{border-left:2px solid var(--ink);padding:0 12px;display:grid;color:var(--ink)}
+.readings label{font-size:14px}
+.readings output{font-weight:600;font-size:clamp(18px,3vw,25px);line-height:1.4}
+.readings small{font-size:14px;font-weight:400;margin-left:4px}
+.stage{background:#f6f9fb;border:1px solid #e3eaf0;border-radius:18px;padding:12px 16px 8px}
+.stage div{font-size:14px;color:var(--muted);display:flex;justify-content:space-between}
+svg{display:block;overflow:visible}
+.stage svg{width:100%;touch-action:none;user-select:none}
+#rail{height:116px}
+#ball{cursor:grab}
+#ball:active{cursor:grabbing}
+#plot{height:116px;cursor:crosshair}
+#spring{stroke:#68829d;stroke-width:2.4;stroke-linejoin:round;fill:none}
+#zero,#grid{stroke:#d5dfe9;fill:none;stroke-dasharray:4 4}
+#curve{stroke:#23755d;stroke-width:2.5;fill:none}
+#needle{stroke:#355f89;stroke-width:1.5}
+#speed,#force{fill:none;stroke-width:2.7;stroke-linejoin:round;stroke-linecap:round}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:18px}
+.controls label{display:flex;justify-content:space-between;color:#3d5369;font-size:15px}
+input{width:100%;margin:0;min-height:40px;cursor:pointer;accent-color:#3562a1}
+input[type=range]{appearance:none;background:transparent;border:0}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:4px;background:linear-gradient(to right,#5480b5 var(--fill),#e6ecf2 var(--fill))}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;border-radius:50%;background:#fff;border:2px solid #3562a1;box-shadow:0 1px 4px #234a7033;margin-top:-6px}
+input[type=range]::-moz-range-track{background:#e6ecf2;height:6px;border-radius:4px}
+input[type=range]::-moz-range-progress{background:#5480b5;height:6px;border-radius:4px}
+input[type=range]::-moz-range-thumb{background:white;border:2px solid #3562a1;border-radius:50%;width:16px;height:16px}
+#insight{padding:12px 16px;border-radius:14px;color:#245947;background:#eff6f3;min-height:3.2em}
+footer{margin-top:14px} footer button.primary{min-width:82px}
+@media(max-width:520px){.readings{gap:6px}.readings div{padding:0 0 0 6px}.readings small{display:block;margin:0}.stage{padding:9px 8px 6px}#rail{height:104px}#plot{height:100px}.controls{gap:2px;grid-template-columns:1fr;margin-top:10px}#insight{font-size:15px;padding:10px 12px}footer span{flex-basis:100%}footer button{flex:1}}
+@media(max-width:520px){.embedded #plot,.embedded #rail{height:92px}.embedded .readings{margin-bottom:8px}.embedded .controls{gap:0}.embedded footer{margin-top:8px}}
+@media(max-width:310px){.readings output{font-size:16px}.readings div{border:0;padding:0}.stage div{font-size:14px}.stage div:not(:last-child) span+span{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="currentColor"/><path fill="white" d="M4 9Q10 9 13 13V23Q9 19 4 19ZM24 9Q18 9 15 13V23Q19 19 24 19ZM14 3L15 6 18 7 15 8 10 7 13 6Z"/></svg>Study Agent<span>物理 · 简谐运动</span></div>
+  <h1>弹簧经过中点，为什么速度最快？</h1>
+  <p>拖动小球，或沿曲线移动时间线。蓝色箭头表示速度，橙色箭头表示弹簧对小球的力。</p>
+</header>
+<div class="readings">
+  <div style="--ink:#1d7259"><label for="x">位移 x</label><output id="x" aria-live="off"></output></div>
+  <div style="--ink:#285ea8"><label for="v">速度 v</label><output id="v" aria-live="off"></output></div>
+  <div style="--ink:#a45715"><label for="f">弹力 F</label><output id="f" aria-live="off"></output></div>
+</div>
+<section class="stage" aria-label="运动与位移曲线">
+  <div><span>弹簧振子</span><span>虚线为平衡位置</span></div>
+  <svg id="rail" role="img" aria-label="可拖动的小球及速度和弹力箭头">
+    <path id="zero"/><path id="wall" stroke="#7c90a7" stroke-width="5" stroke-linecap="round"/>
+    <path id="spring"/><path id="speed" stroke="#326ac0"/><path id="force" stroke="#bd6a22"/>
+    <g id="ball"><circle r="23" fill="transparent"/><circle r="17" fill="#247a63" stroke="white" stroke-width="3"/><circle cx="-4" cy="-5" r="4" fill="#ffffff65"/></g>
+  </svg>
+  <div><span>位移随时间变化</span><span>x = A cos φ</span></div>
+  <svg id="plot" role="img" aria-label="一个周期的位移曲线和当前时刻">
+    <path id="grid"/><path id="curve"/><path id="needle"/><circle id="point" r="6" fill="#23755d" stroke="#fff" stroke-width="2"/>
+  </svg>
+  <div aria-hidden="true"><span>0 s</span><span>1 s</span><span>2 s</span><span>3 s</span><span>4 s</span></div>
+</section>
+<div class="controls">
+  <div><label for="amplitude">振幅 A <span id="ampValue"></span></label><input id="amplitude" type="range" min="1" max="10" step="1" value="8"></div>
+  <div><label for="phase">相位 φ <span id="phaseValue"></span></label><input id="phase" type="range" min="0" max="360" step="0.1" value="60"></div>
+</div>
+<div id="insight"></div>
+<footer><span>理想弹簧 · 质量 1 kg · 周期 4 s</span><button id="middle">看中点</button><button id="reset">重置</button><button id="play" class="primary">播放</button></footer>
+</main>
+<script>
+"use strict";
+if (window.studyUI) document.documentElement.classList.add("embedded");
+const el = id => document.getElementById(id);
+const omega = Math.PI / 2; // T = 4 s, m = 1 kg
+const limit = (x,min,max) => Math.max(min,Math.min(x,max));
+let A = 8, degrees = 60, playing = false, last = 0, raf = 0, published = -Infinity;
+let width = 0, base = 0, scale = 1, plotHeight = 0;
+function line(id,d){ el(id).setAttribute("d",d) }
+function vector(id,x,y,dx) {
+  const tip = x + dx, head = Math.sign(dx)*Math.min(6,Math.abs(dx)*.6);
+  line(id,Math.abs(dx)<.8 ? "" : "M"+x+" "+y+"h"+dx+"M"+(tip-head)+" "+(y-4)+"L"+tip+" "+y+"l"+(-head)+" 4");
+}
+function reading(id,value,digits,unit){
+  const out=el(id);
+  if(!out.firstChild){
+    const small=document.createElement("small");
+    small.textContent=unit;
+    out.append(document.createTextNode(""),small);
+  }
+  out.firstChild.data=(Math.abs(value)<.5*10**(-digits)?0:value).toFixed(digits);
+}
+function layout(){
+  width = el("rail").clientWidth;
+  if(width<80)return;
+  base = el("rail").clientHeight/2;
+  scale = (width/2-38)/10;
+  plotHeight = el("plot").clientHeight;
+  line("zero","M"+width/2+" 2V"+(base*2-2));
+  line("wall","M5 "+(base-19)+"v38");
+  let grid="M10 "+plotHeight/2+"H"+(width-10);
+  for(let i=0;i<=4;i++)grid+="M"+(10+(width-20)*i/4)+" 4V"+(plotHeight-4);
+  line("grid",grid);
+  const curve=[];
+  for(let i=0;i<=180;i++)curve.push((10+(width-20)*i/180)+" "+(plotHeight/2-(plotHeight/2-9)*A/10*Math.cos(i*Math.PI/90)));
+  line("curve","M"+curve.join("L"));
+  render();
+}
+function render(){
+  const phi = degrees*Math.PI/180, x=A*Math.cos(phi), v=-A*omega*Math.sin(phi), f=-omega*omega*x/100;
+  const pos = width/2+scale*x;
+  el("ball").setAttribute("transform","translate("+pos+" "+base+")");
+  let coil="M5 "+base+"H10";
+  for(let i=1;i<=16;i++)coil+="L"+(10+(pos-28)*i/17)+" "+(base+(i%2?8:-8));
+  line("spring",coil+"L"+(pos-16)+" "+base);
+  vector("speed",pos,base-31,v/(10*omega)*Math.min(width*.15,96));
+  vector("force",pos,base+31,-x/10*Math.min(width*.15,96));
+  const t=10+(width-20)*degrees/360;
+  line("needle","M"+t+" 4V"+(plotHeight-4));
+  el("point").setAttribute("cx",t);
+  el("point").setAttribute("cy",plotHeight/2-(plotHeight/2-9)*x/10);
+  reading("x",x,1,"cm"); reading("v",v,1,"cm/s"); reading("f",f,3,"N");
+  el("ampValue").textContent=A+" cm";
+  el("phaseValue").textContent=Number(degrees.toFixed(1))+"°";
+  for(const [key,value,max] of [["phase",degrees,360],["amplitude",A,10]]){
+    el(key).value=String(value);
+    el(key).style.setProperty("--fill",((value-Number(el(key).min))/(max-Number(el(key).min))*100)+"%");
+  }
+  const insight = Math.abs(x)<.00001 ? "到中点了。弹簧的弹性势能为零，动能最大，所以此刻速率最大，弹力为零。"
+    : Math.abs(v)<.00001 ? "到端点了。小球瞬间停住，弹性势能最大，弹力把它拉回中点。"
+    : x*v<0 ? "正在靠近中点。弹力和速度同向，弹性势能转化为动能，小球越来越快。"
+    : "正在远离中点。弹力和速度反向，动能转化为弹性势能，小球会慢下来。";
+  if(el("insight").textContent!==insight)el("insight").textContent=insight;
+  if(!playing || performance.now()-published>300){
+    published=performance.now();
+    const question = "振幅 "+A+" cm，相位 "+Number(degrees.toFixed(1))+"° 时，我看到位移 "
+      +el("x").textContent+"，速度 "+el("v").textContent+"，弹力 "+el("f").textContent+"。"
+      +(Math.abs(x)<.00001 ? "为什么弹力为零，速率却最大？" : "能结合这一刻的读数，解释小球接下来会怎么运动吗？");
+    window.studyUI?.setState({振幅厘米:A,相位度:+degrees.toFixed(1),位移厘米:+x.toFixed(2),速度厘米每秒:+v.toFixed(2),弹力牛:+f.toFixed(4),观察:insight,追问:question});
+  }
+}
+function tick(now){
+  degrees=(degrees+90*Math.max(0,now-last)/1000)%360;
+  last=now;render();raf=requestAnimationFrame(tick);
+}
+function pause(){
+  playing=false;cancelAnimationFrame(raf);el("play").textContent="播放";
+}
+el("play").addEventListener("click",()=>{
+  if(playing){pause();render();return}
+  playing=true;el("play").textContent="暂停";last=performance.now();raf=requestAnimationFrame(tick);
+});
+el("amplitude").addEventListener("input",e=>{pause();A=+e.target.value;layout()});
+el("phase").addEventListener("input",e=>{pause();degrees=+e.target.value;render()});
+el("middle").addEventListener("click",()=>{pause();degrees=90;render()});
+el("reset").addEventListener("click",()=>{pause();A=8;degrees=60;layout()});
+function drag(id,move){
+  const surface=el(id);
+  function apply(e){move(e.clientX-surface.getBoundingClientRect().left);render()}
+  surface.addEventListener("pointerdown",e=>{
+    if(!e.isPrimary || e.button!==0)return;
+    pause();surface.setPointerCapture(e.pointerId);apply(e);
+  });
+  surface.addEventListener("pointermove",e=>{if(surface.hasPointerCapture(e.pointerId))apply(e)});
+}
+drag("plot",px=>{degrees=360*limit((px-10)/(width-20),0,1)});
+drag("rail",px=>{
+  const theta=Math.acos(limit((px-width/2)/(scale*A),-1,1))*180/Math.PI;
+  degrees=degrees>180?360-theta:theta;
+});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){pause();render()}});
+window.studyUI?.onRestore(s=>{
+  pause();
+  A=Number.isInteger(s?.振幅厘米)?limit(s.振幅厘米,1,10):8;
+  degrees=Number.isFinite(s?.相位度)?limit(s.相位度,0,360):60;
+  layout();
+});
+new ResizeObserver(layout).observe(el("rail"));
+layout();
+</script>
+</body>
+</html>

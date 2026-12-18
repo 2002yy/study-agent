@@ -8,7 +8,7 @@ import { loadInteractiveState, saveInteractiveState } from "../../api";
 import { loadThreeSource } from "./threeSource";
 import "./interactiveDocument.css";
 
-export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }: { card: InteractiveCard; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void; onRestoreBase?: (target: { id: string; revision: number; title: string }) => void; sessionId?: string }) {
+export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId, exampleContext }: { exampleContext?: string; card: InteractiveCard; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void; onRestoreBase?: (target: { id: string; revision: number; title: string }) => void; sessionId?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const missingCanvasScript = useMemo(() => {
     const template = window.document.createElement("template");
@@ -181,26 +181,31 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
         { id: card.id, revision: card.revision })}>补全模拟器草稿</button>}
     <details><summary>查看原始代码</summary><pre>{card.html}</pre></details>
   </div>;
+  const question = exampleContext && state ? JSON.parse(state)?.追问 : null;
   return <div className={`interactive-document${expanded ? " is-expanded" : ""}`}>
     <p className="interactive-summary">{card.summary}</p>
-    <div className="interactive-toolbar">
+    {!exampleContext && <div className="interactive-toolbar">
       <span className="interactive-version">版本 {card.revision} <span role="status">{error ? "部分交互未能运行" : running ? status : "已停止"}</span></span>
       <div className="interactive-tools">
         <button type="button" aria-label="重置" onClick={restart} title="恢复初始状态"><RotateCcw size={15} /><span>重置</span></button>
         <button type="button" title={running ? "停止" : "运行"} aria-label={running ? "停止" : "运行"} onClick={() => { if (running) setRunning(false); else restart(); }}><span aria-hidden="true">{running ? <Square size={14} /> : <Play size={14} />}</span><span>{running ? "停止" : "运行"}</span></button>
         <button type="button" title={expanded ? "收起" : "展开"} aria-label={expanded ? "收起" : "展开"} aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}<span>{expanded ? "收起" : "展开"}</span></button>
       </div>
-    </div>
+    </div>}
     {running ? document ? <iframe key={channel} ref={frame} title={`${card.title}，版本 ${card.revision}，交互画布`} sandbox="allow-scripts" referrerPolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" srcDoc={document} style={{ height: expanded ? "min(78vh, 1000px)" : height }} /> : <p role="status">{error ? "本地 3D 能力未就绪。" : "正在加载本地 3D 能力…"}</p>
       : <p className="interactive-stopped">交互已停止。文字说明和当前状态仍然保留。</p>}
     {error ? <p className="interactive-error" role="alert">{error}</p> : null}
     <div className="interactive-footer">
-      <button type="button" className="interactive-continue" disabled={!onDraft} onClick={() => {
+      <button type="button" className="interactive-continue" disabled={!onDraft || (!!exampleContext && typeof question !== "string")} onClick={() => {
+        if (exampleContext) {
+          onDraft?.(`${exampleContext}\n${question}`);
+          return;
+        }
         const prompt = interactiveFollowup(card, state, error);
         if (error) onDraft?.(prompt, { id: card.id, revision: card.revision });
         else onDraft?.(prompt);
-      }}>{error ? "请模型修复" : "带着当前状态继续问"}<ArrowUpRight size={16} /></button>
-      <button type="button" className="interactive-restore" disabled={!onRestoreBase} onClick={() => onRestoreBase?.({ id: card.id, revision: card.revision, title: card.title })} title="从这一版的源码重新开始，而不是最近一版">以此版本为基础继续</button>
+      }}>{error && !exampleContext ? "请模型修复" : "带着当前状态继续问"}<ArrowUpRight size={16} /></button>
+      {!exampleContext && <button type="button" className="interactive-restore" disabled={!onRestoreBase} onClick={() => onRestoreBase?.({ id: card.id, revision: card.revision, title: card.title })} title="从这一版的源码重新开始，而不是最近一版">以此版本为基础继续</button>}
       {savedState && savedState.revision === card.revision ? (
         <button type="button" className="interactive-restore" onClick={restoreSavedState}><History size={14} /><span>恢复上次状态</span></button>
       ) : null}
@@ -208,13 +213,13 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
         <span className="interactive-restore-note" role="status">上次状态属于版本 {savedState.revision}，不能直接恢复到版本 {card.revision}。</span>
       ) : null}
       {restoreNote ? <span className="interactive-restore-note" role="status">{restoreNote}</span> : null}
-      <span>生成式交互 · 结果需结合原理核对</span>
+      <span>{exampleContext ? "本地范例 · 追问只填入草稿" : "生成式交互 · 结果需结合原理核对"}</span>
     </div>
     <div className="interactive-meta">
       <details className="interactive-source"><summary><CodeXml size={16} aria-hidden/> 查看 HTML 源码</summary>
         <AnswerSource language="HTML" source={card.html} />
       </details>
-      <details className="interactive-inspector">
+      {!exampleContext && <details className="interactive-inspector">
         <summary>状态与排版检查</summary>
         <p>当前参数可随追问发送，刷新后从初始状态开始。</p>
         <pre>{state ? JSON.stringify(JSON.parse(state), null, 2) : "尚未提供状态"}</pre>
@@ -235,7 +240,7 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
             <button type="button" disabled={!onDraft || card.revision >= 999} onClick={() => onDraft?.(formatRepairFeedback(card, diagnostics) + "\n页面自报时的参数与观察（未经独立核验）：" + (state ?? "尚未提供，请保留原始参数。"), { id: card.id, revision: card.revision })}>生成修复草稿</button>
           </> : <p>页面未报告所覆盖项目的异常；自报结果可能被脚本伪造，不能视为排版通过或任务正确。</p> : null}
         </section>
-      </details>
+      </details>}
     </div>
   </div>;
 }

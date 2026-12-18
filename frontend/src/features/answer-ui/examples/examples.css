@@ -1,0 +1,35 @@
+.example-gallery {
+  width:min(94vw,960px); max-width:100%; max-height:94dvh;
+  /* Keep the tab targets still as an example loads and reports its height. */
+  margin: max(3dvh, calc((100dvh - 880px) / 2)) auto auto;
+  padding:0; border:none; border-radius:20px; background:white; color:#213449;
+  overscroll-behavior:contain; font:15px/1.6 var(--font-interface,system-ui,sans-serif);
+  --text:#213449; --muted:#536578;
+}
+.example-gallery::backdrop { background:rgb(20 33 48 / .32); }
+.example-gallery > header {
+  display:flex; align-items:center; gap:4px; padding:8px 14px;
+  position:sticky; top:0; z-index:1; background:white; border-bottom:1px solid #e6ebf1;
+}
+.example-gallery > header button {
+  display:flex; align-items:center; justify-content:center; gap:7px; min-width:42px; min-height:42px;
+  border:none; padding:6px 14px; background:transparent; color:#475b71; border-radius:11px;
+  font:500 15px var(--font-interface,system-ui,sans-serif); cursor:pointer;
+}
+.example-gallery > header button:hover { background:#f2f5f9; }
+.example-gallery > header button[aria-pressed=true] { color:#1d604b; background:#eaf4f0; }
+.example-gallery > header button:last-child { margin-left:auto; padding:0; }
+.example-gallery .answer-card.answer-card-interactive { margin:0; border:0; border-radius:0; }
+.example-gallery .answer-card.answer-card-interactive > h3 { padding:14px 18px 0; font-size:18px; }
+.example-gallery .interactive-summary { padding:0 18px 4px; }
+.example-gallery .interactive-footer { padding:6px 16px; border-top-color:#edf0f3; }
+.example-gallery .interactive-meta { padding:0 18px 6px; }
+.example-gallery .answer-card > :is([role=status],[role=alert]) { margin:16px; }
+.example-gallery .answer-source pre { white-space:pre-wrap; padding:12px; overflow-wrap:anywhere; }
+@media(max-width:600px) {
+  .example-gallery { width:100%; margin:0 auto auto; max-height:100dvh; border-radius:12px; }
+  .example-gallery > header { padding:5px 6px; }
+  .example-gallery .answer-card.answer-card-interactive > h3 { padding:10px 12px 0; font-size:17px; }
+  .example-gallery .interactive-summary { padding:0 12px; }
+  .example-gallery > header button { font-size:14px; padding:6px 8px; gap:5px; }
+}

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Java 传参时，究竟复制了什么？ · Study Agent</title>
+<style>
+:root{font:16px/1.65 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#20354a;background:#f5f7f8;--blue:#295ea7;--green:#1b735b;--muted:#55687d;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(12px,4vw,64px) 10px}
+main{max-width:944px;margin:auto;background:white;padding:clamp(14px,3vw,34px);border:1px solid #dfe5eb;border-radius:24px;box-shadow:0 14px 50px #1c36470b}
+header{margin-bottom:22px}
+header div{display:flex;align-items:center;gap:10px;font-weight:600;color:#28604e;font-size:15px}
+header svg{width:26px;height:26px}
+header span{border-left:1px solid #dfe5eb;padding-left:12px;color:var(--muted);font-weight:400}
+h1{margin:18px 0 6px;font:600 clamp(23px,3vw,32px)/1.4 "Noto Serif SC",STSong,serif}
+p{margin:0;color:var(--muted)}
+.embedded{background:white}
+.embedded body{padding:clamp(10px,2vw,18px)}
+.embedded main{border:none;box-shadow:none;padding:0}
+.embedded header{display:none}
+button{font:inherit;font-size:15px;min-height:42px;min-width:42px;border:1px solid #dce4ed;background:white;border-radius:12px;color:#344d68;padding:6px 14px;cursor:pointer}
+button:hover:not(:disabled){background:#eff4fa}
+button:disabled{color:#8b96a4;cursor:default}
+button.primary{background:#254e82;color:white;border-color:transparent}
+button.primary:hover:not(:disabled){background:#193d6b}
+button:focus-visible,input:focus-visible{outline:3px solid #6b9ee5;outline-offset:2px}
+footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:18px}
+footer span{margin-right:auto;color:var(--muted);font-size:14px}
+@media(max-width:380px){button{padding:6px 9px}footer{gap:6px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.workspace{display:grid;grid-template-columns: minmax(290px, .92fr) minmax(330px,1.08fr);gap:16px}
+section{border-radius:16px;overflow:hidden;border:1px solid #dfe6ee;min-width:0}
+.code{background:#f8fafd;padding-bottom:12px}
+.bar{height:54px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 14px;font-weight:600;font-size:15px}
+.bar button{border:none;background:transparent;padding:4px 6px;display:flex;align-items:center;gap:6px;color:var(--blue);font-size:14px}
+.bar svg{width:17px;height:17px}
+code,.node,.object,#result{font:500 15px/1.6 "Cascadia Mono",Consolas,monospace}
+code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;counter-increment:row;padding:3px 5px 3px 37px;position:relative;border-left:3px solid transparent}
+code:before{content:counter(row);font:14px/24px "Segoe UI",sans-serif;color:#738399;position:absolute;left:12px}
+code.active{background:#dfedff;border-color:#3674be;color:#143b75}
+code b{color:#774ea5;font-weight:500}
+code i{color:#13654e;font-style:normal}
+#result{margin:12px 12px 0;padding:9px 12px;background:white;border:1px solid #e4eaf1;border-radius:10px;font-size:15px}
+#result span{color:var(--green);font-weight:700}
+.board{background:radial-gradient(#dbe5ec .8px,transparent 1px) 0 0/15px 15px;display:flex;flex-direction:column}
+.board .bar{background:white;border-bottom:1px solid #edf1f5}
+.map{display:grid;position:relative;grid-template-columns:32% 36% 32%;grid-template-rows:1fr 1fr;align-items:center;flex:1;gap:12px 0;padding:8px 15px;min-height:222px}
+.node,.object{display:grid;place-items:center;border:1px solid #b9d4f4;border-radius:13px;background:#edf5ff;color:#1e5697;padding:8px 2px;font-size:18px}
+small{font:14px/1.7 "Segoe UI",sans-serif;color:#476684}
+#p{grid-row:2;grid-column:1}
+.object{grid-column:3;background:#e4f5ed;border-color:#b4decf;color:#155e4a;font-size:16px}
+.object small{color:#386b59}
+#first{grid-row:1}
+#second{grid-row:2}
+.gone{opacity:.46;filter:grayscale(1)}
+#p,#second{transition:opacity .18s}
+[hidden]{display:none}
+#arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#arrows path{fill:none;stroke:#4378bb;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.explain{margin-top:14px;padding:14px 18px;border-radius:14px;background:#f0f6f4;line-height:1.7}
+.explain strong{display:block;color:#1f5749;margin-bottom:2px}
+#progress{display:flex;gap:4px;margin-right:6px}
+#progress i{width:24px;height:4px;background:#e1e8ef;border-radius:4px}
+#progress .done{background:#42826e}
+@media(max-width:700px){.workspace{grid-template-columns:1fr;gap:10px}.map{min-height:166px;padding:7px 10px;gap:8px 0}.node,.object{padding:3px 1px}.bar{height:44px}code{font-size:14px;padding-block:0;line-height:23px}#result{margin:6px 8px 0;padding:5px 10px}.explain{padding:10px 12px;margin-top:10px;font-size:15px}footer{margin-top:10px}}
+@media(max-width:440px){#progress{display:none}.bar{padding-inline:9px}.object{font-size:14px}code{padding-left:25px}code:before{left:6px}}
+@media(max-width:440px){.embedded .code{padding-bottom:8px}.embedded .board .bar{height:34px}.embedded .map{min-height:154px}.embedded .explain{line-height:1.55}.embedded code{line-height:21px}}
+@media(max-width:315px){.map{grid-template-columns:34% 28% 38%}.bar{font-size:14px}#progress{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="currentColor"/><path fill="white" d="M4 9Q10 9 13 13V23Q9 19 4 19ZM24 9Q18 9 15 13V23Q19 19 24 19ZM14 3L15 6 18 7 15 8 10 7 13 6Z"/></svg>Study Agent<span>Java · 对象与引用</span></div>
+  <h1>Java 传参时，究竟复制了什么？</h1>
+  <p>new Box(1) 把字段 n 设为 1。先猜猜 a.n 会打印几，再交换方法里的两行试试。</p>
+</header>
+<div class="workspace">
+  <section class="code" aria-label="Java 代码片段">
+    <div class="bar">Java 片段<button id="swap"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6H17L13 2M18 14H3L7 18"/></svg>交换顺序</button></div>
+    <code>Box a = <b>new</b> Box(<i>1</i>);</code>
+    <code id="call">update(a);</code>
+    <code id="print">System.out.println(a.n);</code>
+    <code aria-hidden="true"> </code>
+    <code><b>static void</b> update(Box p) {</code>
+    <code id="line1"></code>
+    <code id="line2"></code>
+    <code>}</code>
+    <div id="result">输出　<span id="value">等待打印</span></div>
+  </section>
+  <section class="board" aria-label="变量与对象的关系">
+    <div class="bar"><span>局部变量</span><span>堆上的对象</span></div>
+    <div class="map" id="map">
+      <div class="node" id="a"><small>main</small>a</div>
+      <div class="node" id="p"><small>update</small>p</div>
+      <div class="object" id="first"><small>Box A</small><span id="nA"></span></div>
+      <div class="object" id="second" hidden><small>Box B</small><span id="nB"></span></div>
+      <svg id="arrows" aria-hidden="true"><path id="fromA"/><path id="fromP"/></svg>
+    </div>
+  </section>
+</div>
+<div class="explain" aria-live="polite"><strong id="headline"></strong><div id="note"></div></div>
+<footer>
+  <div id="progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <span id="step"></span><button id="back">上一步</button><button class="primary" id="next">下一步</button>
+</footer>
+</main>
+<script>
+"use strict";
+if (window.studyUI) document.documentElement.classList.add("embedded");
+const el = id => document.getElementById(id);
+let index = 0, swapped = false;
+const mutate = "p.n = 2;", rebind = "p = new Box(9);";
+function connect(path, from, to, shift) {
+  const box = el("map").getBoundingClientRect();
+  const start = from.getBoundingClientRect(), end = to.getBoundingClientRect();
+  const x = start.right - box.left + 2, y = start.top + start.height/2 - box.top;
+  const u = end.left - box.left - 4, v = end.top + end.height/2 - box.top + shift;
+  const m = (u - x)*.55;
+  path.setAttribute("d", "M"+x+" "+y+" C"+(x+m)+" "+y+" "+(u-m)+" "+v+" "+u+" "+v+" m-6 -5 l6 5 -6 5");
+}
+function layout(){
+  const shared = el("second").hidden && !el("p").hidden;
+  connect(el("fromA"),el("a"),el("first"),shared?-9:0);
+  if (el("p").hidden) el("fromP").removeAttribute("d");
+  else connect(el("fromP"),el("p"),el(shared?"first":"second"),shared?9:0);
+}
+function draw() {
+  const actions = swapped ? [rebind,mutate] : [mutate,rebind];
+  const boxes = {A:1};
+  let target = "A";
+  for (const op of actions.slice(0,index)) {
+    if(op === rebind) { boxes.B = 9; target = "B"; }
+    else boxes[target] = 2;
+  }
+  const returned = index === 3;
+  el("line1").textContent="  "+actions[0];
+  el("line2").textContent="  "+actions[1];
+  ["call","line1","line2","print"].forEach((id,j)=>el(id).classList.toggle("active",j===index));
+  el("p").hidden=returned;
+  el("second").hidden=boxes.B===undefined;
+  el("second").classList.toggle("gone",returned);
+  el("nA").textContent="n = "+boxes.A;
+  el("nB").textContent=boxes.B===undefined?"":"n = "+boxes.B;
+  el("value").textContent=returned?String(boxes.A):"等待打印";
+  const [heading,note] = returned
+    ? ["打印 "+boxes.A+"。最后读的是 a.n。", (swapped?"改动发生在 B 上，A 的值仍是 1。":"A 已经改成 2，后来创建 B 不会撤销这次修改。")+"方法返回后 p 消失，B 已可被回收。"]
+    : index===0 ? ["两支箭头，指向同一个 Box。","Java 按值传参。调用 update(a) 时，p 拿到 a 保存的引用值的一份副本。现在只有对象 A。"]
+    : actions[index-1]===rebind ? ["只有 p 转向了新对象 B。","赋值号左边是 p。a 还指向 A，所以此时 a.n 是 "+boxes.A+"。"]
+    : ["这行代码改了对象 "+target+" 的字段。",target==="A"?"沿着 p 找到 A，把 n 写成 2。沿着 a 也能读到这个 2。":"沿着 p 找到 B，把它的 n 写成 2。a 指向的 A 没有变。"];
+  el("headline").textContent=heading;
+  el("note").textContent=note;
+  el("step").textContent=(index+1)+" / 4";
+  el("back").disabled=index===0;
+  el("next").textContent=returned?"再走一遍":"下一步";
+  document.querySelectorAll("#progress i").forEach((dot,j)=>dot.classList.toggle("done",j<=index));
+  layout();
+  const question = "我把 update 的方法体写成了 `"+actions.join(" ")+"`。"
+    + (returned ? "最后打印了 "+boxes.A+"。为什么交换这两行会改变输出？"
+      : "现在执行到第 "+(index+1)+" 步，a 指向 A，p 指向 "+target+"，a.n 是 "+boxes.A+"。能解释一下这一步吗？");
+  window.studyUI?.setState({步骤:index+1,先重新赋值:swapped,方法体:actions,a指向:"A",p指向:returned?"已返回":target,对象:boxes,观察:heading+" "+note,追问:question});
+}
+el("back").addEventListener("click",()=>{index=Math.max(0,index-1);draw()});
+el("next").addEventListener("click",()=>{index=(index+1)%4;draw()});
+el("swap").addEventListener("click",()=>{swapped=!swapped;index=0;draw()});
+window.studyUI?.onRestore(state=>{
+  swapped=state?.先重新赋值===true;
+  const step=state?.步骤;
+  index=Number.isInteger(step)&&step>=1&&step<=4?step-1:0;
+  draw();
+});
+new ResizeObserver(layout).observe(el("map"));
+draw();
+</script>
+</body>
+</html>

@@ -11,6 +11,7 @@ import {
   Download,
   Globe,
   GraduationCap,
+  PanelsTopLeft,
   Ellipsis,
   PanelRight,
   Settings2,
@@ -30,6 +31,7 @@ import {
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { ExampleGallery } from "../answer-ui/examples/ExampleGallery";
 import { AnswerQuote } from "./AnswerQuote";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { AnswerProgress } from "../answer-ui/AnswerProgress";
@@ -357,6 +359,7 @@ export function ChatPanel(props: ChatPanelProps) {
   }, [input]);
   const roleSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const roleSettingsId = useId();
+  const [examplesOpen, setExamplesOpen] = useState(false);
   const [roleSettingsOpen, setRoleSettingsOpen] = useState(false);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const followLatestRef = useRef(true);
@@ -615,6 +618,7 @@ export function ChatPanel(props: ChatPanelProps) {
     followLatestRef.current = true;
     setComposerMode("chat");
     setRoleSettingsOpen(false);
+    setExamplesOpen(false);
   }, [sessionId]);
 
   const restoreCard=<RestoreCard
@@ -631,6 +635,15 @@ export function ChatPanel(props: ChatPanelProps) {
       </span>
       {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
+      {examplesOpen && <ExampleGallery onClose={() => setExamplesOpen(false)} onDraft={text => {
+        setExamplesOpen(false);
+        clearPendingRestoreTarget();
+        setRestoreTarget(null);
+        setPendingRepairTarget(null, sessionId);
+        setComposerMode("chat");
+        setInput(input.trim() ? `${input}\n\n${text}` : text);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      }}/>}
       {!isSending && <AnswerQuote key={sessionId} conversation={conversationRef} onQuote={text => {
         clearPendingRestoreTarget();
         setRestoreTarget(null);
@@ -663,6 +676,9 @@ export function ChatPanel(props: ChatPanelProps) {
                 <option value="">默认</option>
                 {answerSizes.map(size => <option key={size} value={size}>{size} px</option>)}
               </select></label>
+              <button type="button" aria-haspopup="dialog" onClick={() => setExamplesOpen(true)}>
+                <PanelsTopLeft size={17} aria-hidden/>交互范例
+              </button>
               <button aria-label="导出当前对话 Markdown" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={17} />导出 Markdown</button>
             </MoreActions>
             <button aria-label="打开会话历史" className="icon-button session-dock-button" onClick={()=>onOpenDrawer("sessions")} title="会话历史" type="button"><BookOpen size={18}/></button>
