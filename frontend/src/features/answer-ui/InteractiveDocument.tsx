@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, History, Maximize2, Minimize2, RotateCcw, Square, Play } from "lucide-react";
+import { AnswerSource } from "../../components/AnswerSource";
+import { ArrowUpRight, CodeXml, History, Maximize2, Minimize2, RotateCcw, Square, Play } from "lucide-react";
 import { interactiveFollowup, makeInteractiveDocument, stateText, type InteractiveCard } from "./interactiveRuntime";
 import { parseLayoutDiagnostics } from "./layoutDiagnostics";
 import { formatRepairFeedback, type RepairIssue } from "./repairFeedback";
@@ -185,31 +186,14 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
     <div className="interactive-toolbar">
       <span className="interactive-version">版本 {card.revision} <span role="status">{error ? "部分交互未能运行" : running ? status : "已停止"}</span></span>
       <div className="interactive-tools">
-        <button type="button" onClick={restart} title="恢复初始状态"><RotateCcw size={15} /><span>重置</span></button>
-        <button type="button" onClick={() => { if (running) setRunning(false); else restart(); }}><span aria-hidden="true">{running ? <Square size={14} /> : <Play size={14} />}</span><span>{running ? "停止" : "运行"}</span></button>
-        <button type="button" aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}<span>{expanded ? "收起" : "展开"}</span></button>
+        <button type="button" aria-label="重置" onClick={restart} title="恢复初始状态"><RotateCcw size={15} /><span>重置</span></button>
+        <button type="button" title={running ? "停止" : "运行"} aria-label={running ? "停止" : "运行"} onClick={() => { if (running) setRunning(false); else restart(); }}><span aria-hidden="true">{running ? <Square size={14} /> : <Play size={14} />}</span><span>{running ? "停止" : "运行"}</span></button>
+        <button type="button" title={expanded ? "收起" : "展开"} aria-label={expanded ? "收起" : "展开"} aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}<span>{expanded ? "收起" : "展开"}</span></button>
       </div>
     </div>
     {running ? document ? <iframe key={channel} ref={frame} title={`${card.title}，版本 ${card.revision}，交互画布`} sandbox="allow-scripts" referrerPolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" srcDoc={document} style={{ height: expanded ? "min(78vh, 1000px)" : height }} /> : <p role="status">{error ? "本地 3D 能力未就绪。" : "正在加载本地 3D 能力…"}</p>
       : <p className="interactive-stopped">交互已停止。文字说明和当前状态仍然保留。</p>}
     {error ? <p className="interactive-error" role="alert">{error}</p> : null}
-    <section aria-label="界面排版检查">
-      <p>页面内测量属于自报数据，可被生成脚本影响；只能用于定位疑似问题，不构成独立验收。</p>
-      <button type="button" disabled={!running || !document} onClick={() => {
-        setDiagnostics(null); setDiagnosticStatus("正在收集页面自报线索…");
-        if (diagnosticTimer.current !== null) window.clearTimeout(diagnosticTimer.current);
-        diagnosticTimer.current = window.setTimeout(() => {
-          setDiagnostics(null); setDiagnosticStatus("未收到页面自报线索；无法判断是否合格。");
-        }, 3000);
-        frame.current?.contentWindow?.postMessage({ channel, type: "diagnose" }, "*");
-      }}>检查排版</button>
-      {diagnosticStatus ? <p role="status">{diagnosticStatus}</p> : null}
-      {diagnostics ? diagnostics.length ? <>
-        <p>页面自报 {diagnostics.length} 项疑似排版问题（尚未独立确认）：</p>
-        <ul>{diagnostics.map((issue, index) => <li key={index}>{issue.elementId} · {issue.checkId}：实测 {issue.measured?.toFixed(1)} {issue.unit}，阈值 {issue.threshold} {issue.unit}</li>)}</ul>
-        <button type="button" disabled={!onDraft || card.revision >= 999} onClick={() => onDraft?.(formatRepairFeedback(card, diagnostics) + "\n页面自报时的参数与观察（未经独立核验）：" + (state ?? "尚未提供，请保留原始参数。"), { id: card.id, revision: card.revision })}>生成修复草稿</button>
-      </> : <p>页面未报告所覆盖项目的异常；自报结果可能被脚本伪造，不能视为排版通过或任务正确。</p> : null}
-    </section>
     <div className="interactive-footer">
       <button type="button" className="interactive-continue" disabled={!onDraft} onClick={() => {
         const prompt = interactiveFollowup(card, state, error);
@@ -226,6 +210,32 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId }:
       {restoreNote ? <span className="interactive-restore-note" role="status">{restoreNote}</span> : null}
       <span>生成式交互 · 结果需结合原理核对</span>
     </div>
-    <details className="interactive-source"><summary>查看内容与当前状态</summary><p>当前参数可随追问发送；刷新后从初始状态开始。</p><pre>{state ? JSON.stringify(JSON.parse(state), null, 2) : "尚未提供状态"}</pre><details><summary>界面源码</summary><pre>{card.html}</pre></details></details>
+    <div className="interactive-meta">
+      <details className="interactive-source"><summary><CodeXml size={16} aria-hidden/> 查看 HTML 源码</summary>
+        <AnswerSource language="HTML" source={card.html} />
+      </details>
+      <details className="interactive-inspector">
+        <summary>状态与排版检查</summary>
+        <p>当前参数可随追问发送，刷新后从初始状态开始。</p>
+        <pre>{state ? JSON.stringify(JSON.parse(state), null, 2) : "尚未提供状态"}</pre>
+        <section aria-label="界面排版检查">
+          <p>页面内测量属于自报数据，可被生成脚本影响；只能用于定位疑似问题，不构成独立验收。</p>
+          <button type="button" disabled={!running || !document} onClick={() => {
+            setDiagnostics(null); setDiagnosticStatus("正在收集页面自报线索…");
+            if (diagnosticTimer.current !== null) window.clearTimeout(diagnosticTimer.current);
+            diagnosticTimer.current = window.setTimeout(() => {
+              setDiagnostics(null); setDiagnosticStatus("未收到页面自报线索；无法判断是否合格。");
+            }, 3000);
+            frame.current?.contentWindow?.postMessage({ channel, type: "diagnose" }, "*");
+          }}>检查排版</button>
+          {diagnosticStatus ? <p role="status">{diagnosticStatus}</p> : null}
+          {diagnostics ? diagnostics.length ? <>
+            <p>页面自报 {diagnostics.length} 项疑似排版问题（尚未独立确认）：</p>
+            <ul>{diagnostics.map((issue, index) => <li key={index}>{issue.elementId} · {issue.checkId}：实测 {issue.measured?.toFixed(1)} {issue.unit}，阈值 {issue.threshold} {issue.unit}</li>)}</ul>
+            <button type="button" disabled={!onDraft || card.revision >= 999} onClick={() => onDraft?.(formatRepairFeedback(card, diagnostics) + "\n页面自报时的参数与观察（未经独立核验）：" + (state ?? "尚未提供，请保留原始参数。"), { id: card.id, revision: card.revision })}>生成修复草稿</button>
+          </> : <p>页面未报告所覆盖项目的异常；自报结果可能被脚本伪造，不能视为排版通过或任务正确。</p> : null}
+        </section>
+      </details>
+    </div>
   </div>;
 }

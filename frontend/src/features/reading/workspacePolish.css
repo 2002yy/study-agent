@@ -141,7 +141,17 @@
 .reading-layout .message.user .markdown-message > p, .reading-layout .markdown-message blockquote p { text-wrap:balance; }
 .reading-layout .message.user .message-bubble { border: 0; border-radius: 18px; background: #f3f3f3; padding: 12px 18px; }
 .reading-layout .markdown-message { font-family: var(--font-reading); font-size: 17px; line-height: 1.85; overflow-wrap: anywhere; }
-.reading-layout .markdown-message :is(h1,h2,h3) { font-family:var(--font-reading); letter-spacing:0; text-wrap:balance; }
+.reading-layout .markdown-message > :is(h1,h2,h3) {
+  font-family:var(--font-display); letter-spacing:.015em; text-wrap:balance; color:#1b2933;
+}
+.reading-layout .markdown-message :is(p,li) { text-wrap:pretty; }
+.reading-layout .markdown-message :is(p,li) > code {
+  font: .89em/1.55 "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  background:#f1f4f7; color:#31475e; border-radius:5px; padding:.12em .34em;
+}
+.reading-layout :is(.topbar-actions,.answer-tools,.composer-main,.session-sidebar) svg.lucide {
+  stroke-width:1.8; flex-shrink:0; vertical-align:middle;
+}
 .reading-layout :is(.markdown-message,.document-text-line,.message.user .message-bubble) {
   line-break:strict; text-autospace:ideograph-alpha ideograph-numeric;
 }
@@ -423,10 +433,8 @@
 .source-preview iframe { width: 100%; flex: 1; min-height: 240px; border: 0; background: white; }
 .source-preview blockquote { margin: 8px 0; max-height: 160px; overflow: auto; }
 .source-preview-intro { color: var(--muted); line-height: 1.6; }
-.answer-illustration { margin: 1em 0; }
-.answer-illustration img, .markdown-message img { max-width: 100%; height: auto; }
-.answer-illustration img { display: block; width: 100%; max-height: 55vh; object-fit: contain; }
-.answer-illustration summary, .research-findings summary, .memory-note summary { font-size: 13px; cursor: pointer; }
+.markdown-message img { max-width: 100%; height: auto; }
+.research-findings summary, .memory-note summary { font-size: 13px; cursor: pointer; }
 .reading-layout .chat-panel > aside.memory-note { max-height: 20vh; overflow: auto; min-width: 0; overflow-wrap: anywhere; }
 @container (max-width: 760px) {
   .with-source > .source-preview { position: absolute; inset: 0; z-index: 8; border: none; }

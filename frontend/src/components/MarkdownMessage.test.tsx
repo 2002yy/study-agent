@@ -24,6 +24,15 @@ describe("MarkdownMessage", () => {
     if (status === "output_limit") expect(screen.getByRole("status")).toHaveTextContent("输出长度上限");
   });
 
+  it("shows the HTML without Markdown fences and keeps it inert", () => {
+    const markup = "<html><body><script>window.test = true</script></body></html>";
+    const view = render(<MarkdownMessage content={"```html\n" + markup + "\n```"} interactive />);
+    fireEvent.click(screen.getByText("查看网页源码"));
+    expect(view.container.querySelector("pre code")?.textContent).toBe(markup);
+    expect(view.container.querySelector("iframe,script")).toBeNull();
+    expect(screen.getByRole("button", {name:"复制 HTML 源码"})).toBeVisible();
+  });
+
   it("lets the user draft a continuation after a text output limit", () => {
     const draft = vi.fn();
     render(<MarkdownMessage content="已经收到的说明" interactive generation={{ status: "output_limit" }} onDraft={draft} />);

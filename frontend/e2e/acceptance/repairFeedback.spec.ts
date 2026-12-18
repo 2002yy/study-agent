@@ -42,6 +42,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     expect(expected.width).toBe(20);
     expect(expected.height).toBe(20);
     expect(expected.overflow).toBeGreaterThan(0);
+    await region.getByText("状态与排版检查", { exact: true }).click();
     await region.getByRole("button", { name: "检查排版", exact: true }).click();
     const diagnostics = region.getByRole("region", { name: "界面排版检查" });
     await expect(diagnostics).toContainText("未经独立核验");
@@ -57,6 +58,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await page.screenshot({ path: info.outputPath(`repair-draft-${viewport.width}.png`) });
 
     const good = page.getByRole("region", { name: compliant.title, exact: true });
+    await good.getByText("状态与排版检查", { exact: true }).click();
     await good.getByRole("button", { name: "检查排版", exact: true }).click();
     await expect(good).toContainText("不能视为排版通过或任务正确");
     await expect(good.getByRole("button", { name: "生成修复草稿", exact: true })).toHaveCount(0);
@@ -123,6 +125,7 @@ test("forged sandbox diagnostics cannot be presented as verified layout success"
   await expect(nested.locator("#small")).toBeVisible();
   const size = await nested.locator("#small").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
   expect(size).toBe(13); // Independent browser observation, unlike the untrusted report.
+  await region.getByText("状态与排版检查", { exact: true }).click();
   await region.getByRole("button", { name: "检查排版", exact: true }).click();
   await expect(region).toContainText("不能视为排版通过或任务正确");
   await expect(region).toContainText("可被生成脚本影响");
