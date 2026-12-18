@@ -41,6 +41,9 @@ test("panel widths can be dragged, restored and kept across reload without chang
   await page.goto("/");
   await expect(page.getByText("我们已经确认每轮会缩小搜索区间。", { exact: true })).toBeVisible();
   await openDocument();
+  await expect(page.locator(".document-reader-footer, .document-reader-selection, .document-line-number")).toHaveCount(0);
+  await expect(page.locator(".document-reader-title")).toContainText("长期资料 · resize.txt");
+  await page.screenshot({path:testInfo.outputPath("paper.png"), animations:"disabled"});
   const sidebar = page.getByRole("separator", { name: "调整左侧导航宽度" });
   const reading = page.getByRole("separator", { name: "调整正文与对话宽度" });
   if (page.viewportSize()!.width <= 900) {

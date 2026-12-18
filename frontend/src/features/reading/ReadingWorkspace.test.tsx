@@ -158,13 +158,35 @@ describe("notebook reading navigation",()=>{
     fireEvent.click(screen.getByRole("button",{name:"本段目录"}));
     expect(body.scrollTop).toBe(77);
   });
+  it("keeps short texts clean and lets the reader reveal source lines without reloading", async () => {
+    vi.mocked(readDocument).mockResolvedValue({...response,end_line:2,total_lines:2});
+    render(<Harness/>);
+    fireEvent.click(screen.getByText("打开正文"));
+    await screen.findByText("这是资料的第一段。");
+    expect(screen.getByText("长期资料 · notes.md")).toBeInTheDocument();
+    expect(document.querySelector(".document-reader-footer")).toBeNull();
+    expect(document.querySelector(".document-reader-selection")).toBeNull();
+    expect(document.querySelector(".document-line-number")).toBeNull();
+    for (const shown of [false,true]) {
+      fireEvent.click(screen.getByRole("button",{name:"阅读选项"}));
+      fireEvent.click(screen.getByRole("button",{name:"显示行号",pressed:shown}));
+      expect(document.querySelectorAll(".document-line-number")).toHaveLength(shown ? 0 : 2);
+    }
+    expect(readDocument).toHaveBeenCalledTimes(1);
+  });
   it("jumps locally and binds an outside-window read to the returned revision",async()=>{
     render(<Harness/>);fireEvent.click(screen.getByText("打开正文"));
     await screen.findByText("这是资料的第一段。");
-    const input=screen.getByRole("spinbutton",{name:"跳转到正文行号"});
+    const openJump = () => {
+      fireEvent.click(screen.getByRole("button",{name:"阅读选项"}));
+      return screen.getByRole("spinbutton",{name:"跳转到正文行号"});
+    };
+    let input = openJump();
     fireEvent.change(input,{target:{value:"2"}});fireEvent.submit(input.closest("form")!);
     expect(document.activeElement).toBe(document.querySelector('[data-line="2"]'));
     expect(readDocument).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("spinbutton",{name:"跳转到正文行号"})).not.toBeInTheDocument();
+    input = openJump();
     fireEvent.change(input,{target:{value:"221"}});fireEvent.submit(input.closest("form")!);
     expect(readDocument).toHaveBeenCalledTimes(1);
     fireEvent.change(input,{target:{value:"101"}});fireEvent.submit(input.closest("form")!);
@@ -177,9 +199,11 @@ describe("notebook reading navigation",()=>{
     const range=document.createRange();range.selectNodeContents(text);
     const selected=window.getSelection()!;selected.removeAllRanges();selected.addRange(range);
     fireEvent.mouseUp(screen.getByLabelText("可滚动资料正文"));
-    expect(screen.getByText("已选 L2–L2")).toBeInTheDocument();expect(ask).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button",{name:"下一段正文"})).not.toBeInTheDocument();
+    expect(screen.getByText("已选第 2 行")).toBeInTheDocument();expect(ask).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"取消正文选段"}));
-    expect(screen.getByRole("button",{name:"解释选中文字"})).toBeDisabled();
+    expect(screen.queryByRole("button",{name:"解释选中文字"})).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"下一段正文"})).toBeEnabled();
     selected.addRange(range);fireEvent.mouseUp(screen.getByLabelText("可滚动资料正文"));
     fireEvent.click(screen.getByRole("button",{name:"解释选中文字"}));
     expect(ask).toHaveBeenCalledWith(expect.stringContaining("版本 rev，L2–L2"));
