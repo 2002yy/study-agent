@@ -1,4 +1,4 @@
-"""CL-M3-S1: the append-only settlement audit (contract §12).
+"""Append-only settlement audit (contract §12).
 
 The reservation ledger answers one question and answers it forever: *how much
 was this run allowed to spend, at most*. This module answers a second, weaker
@@ -7,6 +7,8 @@ those two from being confused:
 
 * nothing here updates, refunds or recalculates a reservation. A settlement
   write is an INSERT into its own table and nothing else;
+* the ledger recognizes only direct-v1 receipts from the single-attempt
+  transport when computing available funds. Generic observations stay audit-only;
 * the table is append-only at the storage layer (triggers in migration 30), and
   this module never issues UPDATE or DELETE against it;
 * the current state is the highest ``revision``, so a correction is a new fact
@@ -32,6 +34,7 @@ never expected to have observations, so the scan must not report them as debt.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -261,6 +264,25 @@ class SpendSettlementRepository:
 
     # -- writes -------------------------------------------------------------------
 
+    def record_direct_usage(
+        self, experiment_id: str, request_key: str, *, nonce: bytes,
+        cost_micros: int, receipt: str, observed_at: str,
+    ) -> None:
+        """Bind the transport receipt to its original, randomly tagged hold."""
+        reference = f"provider_result:{request_key}#{receipt}"
+        if not receipt.startswith("direct-v1."):
+            raise SettlementIdentityRejected("invalid_transport_receipt")
+        self._validate(
+            outcome=SETTLEMENT_SETTLED, cost_micros=cost_micros,
+            cost_basis="measured_usage", evidence_ref=reference, request_key=request_key,
+        )
+        self._settle_once(
+            experiment_id, request_key, outcome=SETTLEMENT_SETTLED,
+            cost_micros=cost_micros, cost_basis="measured_usage",
+            evidence_ref=reference, observed_at=observed_at,
+            expected_identity_prefix=f"direct-v1 {hashlib.sha256(nonce).hexdigest()} ",
+        )
+
     def settle(
         self,
         experiment_id: str,
@@ -289,6 +311,10 @@ class SpendSettlementRepository:
             evidence_ref=evidence_ref,
             request_key=key,
         )
+        # Observational settlements (including offline/recovery reports) do
+        # not authorize reuse of budget. Protect the transport-only namespace.
+        if reference and reference.rpartition("#")[2].startswith("direct-v1."):
+            raise SettlementIdentityRejected("reserved_transport_receipt")
         last_error: Exception | None = None
         for attempt in range(self._busy_retries + 1):
             try:
@@ -320,6 +346,7 @@ class SpendSettlementRepository:
         cost_basis: str | None,
         evidence_ref: str,
         observed_at: str,
+        expected_identity_prefix: str | None = None,
     ) -> SettlementRecord:
         connection = self._connect()
         try:
@@ -329,12 +356,14 @@ class SpendSettlementRepository:
             # write" in two transactions is the window the contract forbids.
             connection.execute("BEGIN IMMEDIATE")
             reservation = connection.execute(
-                "SELECT amount_micros FROM llm_spend_reservations "
+                "SELECT amount_micros, identity FROM llm_spend_reservations "
                 "WHERE experiment_id = ? AND request_key = ?",
                 (experiment_id, request_key),
             ).fetchone()
             if reservation is None:
                 raise SettlementIdentityRejected("reservation_not_found")
+            if expected_identity_prefix and not reservation["identity"].startswith(expected_identity_prefix):
+                raise SettlementIdentityRejected("reservation_mismatch")
             last_row = connection.execute(
                 "SELECT * FROM llm_spend_settlements "
                 "WHERE experiment_id = ? AND request_key = ? "

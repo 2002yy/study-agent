@@ -15,8 +15,8 @@ Rules that the storage itself enforces:
   configuration is detected instead of silently reusing possibly cheaper prices;
 * a reservation is inserted inside ``BEGIN IMMEDIATE`` after reading the current
   total, so two processes cannot both pass the same boundary;
-* reservations are **never refunded**, so the cap bounds the reserved cost even
-  across crashes;
+* reservation rows are immutable. Only a direct transport usage receipt can
+  replace an outstanding hold with a smaller verified upper bound;
 * a ``request_key`` may be reserved **once**. Presenting it again is refused
   rather than treated as a free replay: a request that was already sent may have
   cost money, and the cap must not be evaded by re-using its key.
@@ -263,6 +263,40 @@ class SpendLedger:
             connection.close()
 
     # -- reservation --------------------------------------------------------
+    @staticmethod
+    def _totals(connection: sqlite3.Connection, experiment_id: str) -> sqlite3.Row:
+        # v29 and earlier have holds but no settlement table. They must
+        # remain usable during upgrade, with no release of historical holds.
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_spend_settlements'"
+        ).fetchone():
+            return connection.execute(
+                """SELECT COALESCE(SUM(amount_micros), 0) AS reserved,
+                          0 AS reconciled, COUNT(*) AS calls
+                   FROM llm_spend_reservations WHERE experiment_id = ?""",
+                (experiment_id,),
+            ).fetchone()
+        # One snapshot for both display and admission (under BEGIN IMMEDIATE).
+        # Generic settlements, historical rows, and missing receipts never
+        # release money. A settled revision is terminal. Only the direct SDK
+        # writer can emit the reserved receipt prefix.
+        return connection.execute(
+            """
+            SELECT COALESCE(SUM(COALESCE(s.cost_micros, r.amount_micros)), 0) AS reserved,
+                   COALESCE(SUM(r.amount_micros), 0) AS gross,
+                   COALESCE(SUM(s.cost_micros), 0) AS reconciled,
+                   COUNT(*) AS calls
+            FROM llm_spend_reservations r
+            LEFT JOIN llm_spend_settlements s
+              ON s.experiment_id = r.experiment_id AND s.request_key = r.request_key
+             AND instr(r.identity, 'direct-v1 ') = 1
+             AND s.outcome = 'settled' AND s.cost_basis = 'measured_usage'
+             AND typeof(s.cost_micros) = 'integer' AND s.cost_micros > 0
+             AND instr(s.evidence_ref, 'provider_result:' || r.request_key || '#direct-v1.') = 1
+            WHERE r.experiment_id = ?
+            """, (experiment_id,),
+        ).fetchone()
+
     def reserve(
         self,
         experiment_id: str,
@@ -356,15 +390,7 @@ class SpendLedger:
                 """,
                 (experiment_id, request_key),
             ).fetchone()
-            reserved_total = int(
-                connection.execute(
-                    """
-                    SELECT COALESCE(SUM(amount_micros), 0) FROM llm_spend_reservations
-                    WHERE experiment_id = ?
-                    """,
-                    (experiment_id,),
-                ).fetchone()[0]
-            )
+            reserved_total = int(self._totals(connection, experiment_id)["reserved"])
             if existing is not None:
                 connection.commit()
                 if str(existing["request_fingerprint"]) != fingerprint:
@@ -498,19 +524,16 @@ class SpendLedger:
             ).fetchone()
             if experiment is None:
                 raise SpendLedgerError(f"unknown experiment {experiment_id}")
-            row = connection.execute(
-                """
-                SELECT COALESCE(SUM(amount_micros), 0) AS reserved,
-                       COUNT(*) AS calls
-                FROM llm_spend_reservations WHERE experiment_id = ?
-                """,
-                (experiment_id,),
-            ).fetchone()
+            row = self._totals(connection, experiment_id)
             cap_micros = int(experiment["cap_micros"])
             reserved = int(row["reserved"])
             return {
                 "cap_micros": cap_micros,
                 "reserved_micros": reserved,
+                **({
+                    "gross_reserved_micros": int(row["gross"]),
+                    "reconciled_micros": int(row["reconciled"]),
+                } if row["reconciled"] else {}),
                 "remaining_micros": max(0, cap_micros - reserved),
                 "calls": int(row["calls"]),
             }

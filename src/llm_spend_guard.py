@@ -24,8 +24,8 @@ Fail-closed rules:
 * with an experiment budget enabled, a call that cannot name the experiment
   invocation it belongs to, or whose ledger cannot be written, is refused -
   never charged to the process counter instead;
-* reservations are never refunded, so the caps bound *reserved* cost rather than
-  a post-hoc estimate.
+* verified direct responses replace the hold with a peak-price upper bound.
+  Incomplete, retried and unrecognized sends retain their original hold.
 
 Money is compared as integer micro-CNY (1 CNY = 1_000_000 micro-CNY).
 
@@ -55,7 +55,7 @@ import os
 from pathlib import Path
 import secrets
 import threading
-from typing import Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 import weakref
 
 from src.infrastructure.sqlite.spend_ledger import (
@@ -737,7 +737,7 @@ def remaining_cny() -> float | None:
 
 
 def remaining_budget_cny() -> float | None:
-    """Remaining money under the experiment cap, else the process cap.
+    """Advisory headroom under both active caps, including the answer reserve.
 
     The experiment ledger is durable across processes, so it is the relevant
     number for a paid research run. A read failure returns ``None`` rather than
@@ -749,7 +749,9 @@ def remaining_budget_cny() -> float | None:
         try:
             totals = experiment_spend(experiment)
             if totals is not None:
-                return max(0.0, totals["remaining_micros"] / 1_000_000)
+                durable = micros_to_cny(totals["remaining_micros"])
+                process = remaining_cny()
+                return durable if process is None else min(process, durable)
         except Exception:  # noqa: BLE001 - advisory headroom only
             return None
     return remaining_cny()
@@ -990,6 +992,96 @@ def validate_repair_configuration(model: str | None = None) -> None:
         )
 
 
+class DirectUsage:
+    """One SDK invocation. Never infer its reservation from the latest run/key."""
+
+    _finish: Callable[[int, str], None] | None = None
+    _model = ""
+
+    def complete(self, client: Any, response: Any) -> None:
+        if self._finish is None:
+            return
+        from src.llm_vision import official_deepseek_endpoint
+
+        if not official_deepseek_endpoint(str(getattr(client, "base_url", ""))):
+            return
+        if getattr(client, "max_retries", None) != 0:
+            return
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return
+
+        def field(name: str) -> Any:
+            return usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+
+        prompt, output = field("prompt_tokens"), field("completion_tokens")
+        hit, miss = field("prompt_cache_hit_tokens"), field("prompt_cache_miss_tokens")
+        total = field("total_tokens")
+        if any(type(n) is not int or n < 0 for n in (prompt, output, hit, miss, total)):
+            return
+        if not prompt or total > 2**31 or hit + miss != prompt or prompt + output != total:
+            return
+        details = field("prompt_tokens_details")
+        cached_detail = (details.get("cached_tokens") if isinstance(details, dict)
+                         else getattr(details, "cached_tokens", None))
+        if cached_detail is not None and (type(cached_detail) is not int or cached_detail != hit):
+            return
+        choices = getattr(response, "choices", None)
+        if not choices or getattr(choices[0], "finish_reason", None) not in ("stop", "length", "tool_calls"):
+            return
+        rates = _PEAK_RATES[self._model]
+        reported_model = getattr(response, "model", None)
+        if not isinstance(reported_model, str) or _PEAK_RATES.get(reported_model) != rates:
+            return
+        # Integer hundredths of a micro-CNY per token, peak even for a
+        # request spanning a tariff change. Round each receipt upwards.
+        cached, fresh, generated = rates
+        cost = (hit * cached + miss * fresh + output * generated + 99) // 100
+        self._finish(cost, f"direct-v1.{hit}.{miss}.{output}")
+
+
+# https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-12-18).
+# Budget reconciliation is deliberately independent of display-time discounts.
+_PEAK_RATES = {
+    "deepseek-flash": (4, 200, 800),
+    "deepseek-v4-flash": (4, 200, 800),
+    "deepseek-v4-flash-vision-exp": (4, 200, 800),
+    "deepseek-v4-pro": (30, 900, 2700),
+}
+
+
+def _bind_direct_usage(
+    usage: DirectUsage, reservation: float, database: str, experiment: str,
+    key: str, nonce: bytes,
+) -> None:
+    generation = _AUTHORIZATION_SECRET
+    done = False
+
+    def finish(cost_micros: int, receipt: str) -> None:
+        nonlocal done
+        global _reserved_cny
+        with _lock:
+            if done or generation is not _AUTHORIZATION_SECRET:
+                return
+            done = True
+            if database:
+                from src.infrastructure.sqlite.spend_settlement import (
+                    SettlementError, SpendSettlementRepository,
+                )
+
+                try:
+                    SpendSettlementRepository(database, busy_timeout_ms=300).record_direct_usage(
+                        experiment, key, nonce=nonce, cost_micros=cost_micros,
+                        observed_at=_utc_now(), receipt=receipt,
+                    )
+                except SettlementError:
+                    # Keep both holds. A successful answer must survive a busy ledger.
+                    return
+            _reserved_cny = max(0.0, _reserved_cny - reservation) + micros_to_cny(cost_micros)
+
+    usage._finish = finish
+
+
 def reserve_call(
     *,
     prompt_chars: int,
@@ -1001,13 +1093,13 @@ def reserve_call(
     identity: SpendIdentity | None = None,
     admission_guard: AdmissionGuard | None = None,
     settling_owner: object | None = None,
+    direct_usage: DirectUsage | None = None,
 ) -> float:
     """Reserve the worst case before a request; raise when it cannot fit.
 
     Both budgets must accept the call. The durable experiment reservation is
-    written *before* the process mirror is advanced, and neither is ever
-    refunded: an unverified refund could turn the cap into a post-hoc estimate,
-    which this module exists to prevent.
+    written *before* the process mirror is advanced. Only a direct single
+    attempt can later reconcile its own hold with complete provider usage.
 
     The process lock is held across the durable write on purpose. Paid calls are
     rare and serialising them here is exactly what the two caps mean; without it
@@ -1060,9 +1152,7 @@ def reserve_call(
         # must not spend. This is the isolation for entries that are not wired yet.
         raise SpendAuthorizationError("send_not_admitted")
 
-    # The send budget is checked before the money reservation on purpose: money
-    # reservations are never refunded, so a later refusal would have to either
-    # leak budget or invent a refund path this module does not have.
+    # A refusal after reservation would have no provider receipt to reconcile.
     _charge_send(request_key=request_key, attempts=attempts)
 
     if cap is None and experiment_cap is None:
@@ -1075,8 +1165,17 @@ def reserve_call(
     reservation = reservation_cny(
         prompt_chars=prompt_chars, max_tokens=max_tokens, attempts=attempts
     )
+    rates = _PEAK_RATES.get(model)
+    if (attempts != 1 or repair is not None or settling_owner is not None
+            or admission_guard is not None or rates is None
+            or _pricing() != (rates[1] / 100, rates[2] / 100)):
+        direct_usage = None
+    database = ""
+    nonce = b""
     global _reserved_cny
     with _lock:
+        if direct_usage is not None and direct_usage._finish is not None:
+            raise SpendConfigurationError("usage receipt already bound to another request")
         if cap is not None and _reserved_cny + reservation > cap:
             raise SpendLimitExceeded(
                 f"spend cap reached for {purpose}: reserved={_reserved_cny:.4f} "
@@ -1112,6 +1211,11 @@ def reserve_call(
             amount_micros = cny_to_micros(reservation)
             ledger_purpose = purpose
             ledger_identity = resolved_identity.describe() if resolved_identity else ""
+            if direct_usage is not None:
+                # A reader of the ledger must not be able to manufacture a
+                # receipt from the request key or reservation metadata.
+                nonce = secrets.token_bytes(32)
+                ledger_identity = f"direct-v1 {hashlib.sha256(nonce).hexdigest()} {ledger_identity}"
             if repair is not None:
                 admission_guard = repair.admission_guard(
                     amount_micros, max(1, int(attempts)), admission_guard
@@ -1121,6 +1225,7 @@ def reserve_call(
                     ledger_identity, purpose, max(1, int(attempts))
                 )
             ledger = _ledger()
+            database = ledger.database_path
             ledger.ensure_experiment(
                 experiment,
                 cap_micros=cny_to_micros(experiment_cap),
@@ -1142,7 +1247,10 @@ def reserve_call(
                 # Callers already handle one "the cap stopped this call" signal.
                 raise SpendLimitExceeded(str(exc)) from exc
         _reserved_cny += reservation
-        if experiment and experiment_cap is not None and request_key:
+        if direct_usage is not None:
+            direct_usage._model = model
+            _bind_direct_usage(direct_usage, reservation, database, experiment, request_key or "", nonce)
+        elif experiment and experiment_cap is not None and request_key:
             # Written by this process, in this call: the only thing that may be
             # authorized below.
             _fresh_reservations.add((experiment, str(request_key)))
