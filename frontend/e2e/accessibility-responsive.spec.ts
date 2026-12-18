@@ -11,6 +11,32 @@ import {
   visibleProductSurfaces,
 } from "./journey-metrics";
 
+test("expanded budget stays inside the workspace and clear of the history header", async ({ page }) => {
+  await installApiFixture(page, { runtimeProfile: {
+    budget: {scope:"experiment", cap_micros:10000000, reserved_micros:610894,
+      remaining_micros:9389106, reconciled_micros:110894, gross_reserved_micros:2783296, calls:13},
+    process_usage: {calls:12, usage_calls:12, priced_calls:12, estimated_cost_cny:0.110894,
+      prompt_tokens:257111, completion_tokens:2896, cached_tokens:217600},
+  }});
+  await page.goto("/");
+  const launcher = page.getByLabel("打开更多学习工具").filter({visible:true});
+  if (!await launcher.isVisible()) await page.getByLabel("打开会话历史").click();
+  await launcher.click();
+  const panel = page.locator(".workspace-menu-popover:visible");
+  await panel.getByText("实验限额").click();
+  await expect(panel.getByText("预算剩余")).toHaveText("预算剩余 ¥9.39");
+  await expect.poll(() => panel.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const top = el.closest(".slide-over-body")?.getBoundingClientRect().top ?? 0;
+    return box.top >= top && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth
+      && el.scrollWidth <= el.clientWidth;
+  })).toBe(true);
+  await panel.getByText("累计释放").scrollIntoViewIfNeeded();
+  await expect(panel.getByText("累计释放")).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(launcher).toBeFocused();
+});
+
 test("slide-over traps keyboard focus and restores the launcher", async ({ page }, testInfo) => {
   const fixture = await installApiFixture(page);
   await page.goto("/");

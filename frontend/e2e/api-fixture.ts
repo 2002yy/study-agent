@@ -458,6 +458,7 @@ export async function installApiFixture(
     session?: { row: SessionRow; detail: SessionDetail };
     learningResume?: Record<string, unknown>;
     failNextChat?: boolean;
+    runtimeProfile?: Record<string, unknown>;
   } = {},
 ): Promise<ApiFixtureState> {
   await page.addInitScript((noticeKey) => {
@@ -580,7 +581,9 @@ export async function installApiFixture(
       return;
     }
     if (path === "/runtime/settings") {
-      await fulfillJson(route, RUNTIME_SETTINGS);
+      await fulfillJson(route, options.runtimeProfile
+        ? { ...RUNTIME_SETTINGS, runtime_profile: options.runtimeProfile }
+        : RUNTIME_SETTINGS);
       return;
     }
     if (path === "/memory") {

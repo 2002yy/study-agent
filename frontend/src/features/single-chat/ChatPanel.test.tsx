@@ -774,7 +774,14 @@ it("labels the budget as reservations and never substitutes a balance for missin
   const view=render(<WorkspaceActions {...props} budget={{scope:"experiment",cap_micros:10000000,reserved_micros:6032161,remaining_micros:3967839,calls:28}} serviceOnline/>);
   fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("剩余 ¥3.97");
-  expect(screen.getByLabelText("用量与预算")).toHaveTextContent("28 次调用预留");
+  expect(screen.getByLabelText("用量与预算")).toHaveTextContent("28 次调用");
+  view.rerender(<WorkspaceActions {...props} budget={{scope:"experiment",cap_micros:10000000,
+    reserved_micros:610894,remaining_micros:9389106,reconciled_micros:110894,gross_reserved_micros:2783296}}/>);
+  fireEvent.click(screen.getByText("实验限额"));
+  expect(screen.getByText("按用量计入")).toHaveTextContent("按用量计入 ¥0.11");
+  expect(screen.getByText("待核实预留")).toHaveTextContent("待核实预留 ¥0.50");
+  expect(screen.getByText("累计释放")).toHaveTextContent("累计释放 ¥2.17");
+  expect(screen.getByText("预算剩余")).toHaveTextContent("预算剩余 ¥9.39");
   view.rerender(<WorkspaceActions {...props}/>);
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("预算数据暂不可用");
   expect(view.container.textContent).not.toContain("¥");
@@ -788,10 +795,11 @@ it("shows process estimates separately from a hidden reservation limit and flags
     budget={{scope:"experiment",cap_micros:10000000,reserved_micros:6032161,remaining_micros:3967839}} />);
   fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
   expect(screen.getByText("¥0.22")).toBeVisible();
-  expect(screen.getByText("缓存命中 263,808")).toBeVisible();
-  expect(screen.getByText("已预留 ¥6.03")).not.toBeVisible();
+  expect(screen.getByText("缓存命中")).toHaveTextContent("缓存命中 263,808");
+  expect(screen.getByText("已预留")).not.toBeVisible();
   fireEvent.click(screen.getByText("实验限额"));
-  expect(screen.getByText("已预留 ¥6.03")).toBeVisible();
+  expect(screen.getByText("已预留")).toBeVisible();
+  expect(screen.getByText("已预留")).toHaveTextContent("已预留 ¥6.03");
   view.rerender(<WorkspaceActions {...props} usage={{...usage,priced_calls:27}}/>);
   expect(screen.getByText(/1 次缺少用量/)).toBeVisible();
   view.rerender(<WorkspaceActions {...props} usage={{...usage,priced_calls:0,estimated_cost_cny:null}}/>);
