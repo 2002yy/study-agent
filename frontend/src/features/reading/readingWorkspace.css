@@ -2,7 +2,7 @@
    Shared tokens cover both conversation and reading. */
 .app-shell:has(.reading-layout) {
   color: var(--text);
-  --font-interface: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-interface: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-display: "Noto Serif SC", "Source Han Serif SC", STSong, serif;
   --font-reading: var(--font-interface);
   font-family: var(--font-interface);
@@ -158,10 +158,6 @@
 @media (hover: hover) and (pointer: fine) {
   .session-sidebar .session-sidebar-row-actions { opacity: 0; }
   .session-sidebar .session-sidebar-row:hover .session-sidebar-row-actions, .session-sidebar .session-sidebar-row:focus-within .session-sidebar-row-actions { opacity: 1; }
-  .session-sidebar .session-sidebar-row:hover .session-sidebar-row-main, .session-sidebar .session-sidebar-row:focus-within .session-sidebar-row-main { padding-right: 58px; }
-}
-@media (hover: none) {
-  .session-sidebar .session-sidebar-row-main { padding-right: 58px; }
 }
 .reading-layout .chat-panel { display: flex; flex-direction: column; height: 100%; background: var(--bg); }
 .reading-layout .conversation-shell { flex: 1; min-height: 0; }

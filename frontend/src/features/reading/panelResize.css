@@ -25,6 +25,18 @@
   }
   .session-sidebar[data-collapsed] + .panel-resize-sidebar { display:none; }
 }
+/* Only the fold control eases the column. Dragging and arrow keys own the edge immediately. */
+@media (min-width:1101px) and (prefers-reduced-motion:no-preference) {
+  .app-shell:has(> .session-sidebar .sidebar-fold:focus) {
+    transition:grid-template-columns 190ms cubic-bezier(.2,.75,.25,1);
+  }
+  .session-sidebar[data-collapsed] :is(.session-sidebar-header,.reading-library-navigation,.workspace-navigation-actions) {
+    width:64px;
+  }
+  .session-sidebar[data-collapsed] .reading-library-navigation { width:43px; }
+  .session-sidebar:not([data-collapsed]):has(.sidebar-fold:focus) > :not(.reading-library-navigation,.session-history-filter) { min-width:179px; }
+  .session-sidebar:not([data-collapsed]):has(.sidebar-fold:focus) > :is(.reading-library-navigation,.session-history-filter) { min-width:155px; }
+}
 .panel-resize-handle:not(:hover,:focus-visible,[data-dragging])::after {
   background: #d5d9df; width: 3px; height: 30px; margin-top:-15px;
 }
