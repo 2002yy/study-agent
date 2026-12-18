@@ -512,7 +512,7 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
     await expect(page.locator(".chat-welcome h2")).toHaveText("想聊聊哪一段？");
     await expect(page.locator(".topbar-copy")).not.toHaveText(/伴读对话\s*伴读对话/);
   }
-  await page.screenshot({ path: testInfo.outputPath("read.png") });
+  await page.screenshot({ path: testInfo.outputPath("read.png"), animations: "disabled" });
   await reader.getByRole("button", { name: "接着讨论" }).click();
   await expect(composer).toHaveValue(/^我有一个新想法。.*我的批注.*十亿个数.*助手回答.*O\(log n\).*我的问题：$/s);
   await expect(page.locator("article.message.user")).toHaveCount(0);
