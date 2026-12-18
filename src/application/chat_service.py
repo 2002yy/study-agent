@@ -681,18 +681,40 @@ class ChatService:
         from src.web.research.research_interaction import steering_answer_instruction
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
-        stop_instruction = ""
-        if web_tools.stop_reason in {
-            "deadline", "model_call_budget", "max_rounds", "spend_reserve",
-            "continuation_limit", "unfinished_gap", "access_blocked", "routes_exhausted",
-            "repeated_routes", "search_quota", "read_quota", "tool_quota", "wall_time",
-        }:
-            stop_instruction = (
-                f"本轮研究未充分完成（实际停止原因：{web_tools.stop_reason}）。"
-                "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
-                "必须说明仍未核实的关键问题及实际停止原因。"
+        visual_instruction = ""
+        if any(call.get("name") in {"research_visual_note", "video_inspect_local"}
+               for call in web_tools.admitted_calls()):
+            visual_instruction = (
+                "视频按同一对象和采样时点对照，先后变化不算冲突。局部没拍到不等于没有发生。"
+                "给出采样中看到的读数，别把它写成完整序列。逐项区分画面高亮与实际操作。"
+                "描述按键请逐点列明，例如「在 t1、t2 两帧都亮，中间未知」。"
+                "禁止用「一直、持续到、全程」连接离散帧，即使观察笔记这样概括也要改成点读数。"
             )
-        return "\n\n".join(part for part in (effective, skill_instruction, stop_instruction) if part)
+        stop_instruction = ""
+        reason = {
+            "deadline": "已到研究时限",
+            "wall_time": "已到研究时限",
+            "model_call_budget": "已到本轮模型调用上限",
+            "max_rounds": "已到研究轮数上限",
+            "spend_reserve": "为生成回答预留费用后，剩余额度不足以继续研究",
+            "continuation_limit": "已到继续研究的次数上限",
+            "unfinished_gap": "仍有证据缺口",
+            "access_blocked": "资料访问受限",
+            "routes_exhausted": "已尝试可用的检索途径",
+            "repeated_routes": "检索途径重复",
+            "search_quota": "已到搜索次数上限",
+            "read_quota": "已到读取次数上限",
+            "tool_quota": "已到工具调用次数上限",
+        }.get(web_tools.stop_reason)
+        if reason:
+            stop_instruction = (
+                f"本轮研究未充分完成，{reason}。"
+                "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
+                "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
+            )
+        return "\n\n".join(part for part in (
+            effective, skill_instruction, visual_instruction, stop_instruction,
+        ) if part)
 
     @staticmethod
     def _research_work_record(web_tools: WebToolTrace) -> str:
