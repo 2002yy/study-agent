@@ -4,6 +4,8 @@ import {
   ArrowUp,
   BookOpen,
   Bookmark,
+  Check,
+  Copy,
   Clipboard,
   Clock,
   Download,
@@ -28,6 +30,7 @@ import {
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { AnswerQuote } from "./AnswerQuote";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { AnswerProgress } from "../answer-ui/AnswerProgress";
 import { InteractiveComputation } from "../answer-ui/InteractiveComputation";
@@ -244,6 +247,40 @@ function AnswerVisibilityProbe({ onVisible }: { onVisible?: () => void }) {
     return () => cancelAnimationFrame(frame);
   }, [onVisible]);
   return <span aria-hidden="true" className="answer-visibility-probe" hidden />;
+}
+
+function LearningMenu({ children }: { children: ReactNode }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    // WebKit can blur the summary without focusing the button clicked inside.
+    function dismiss(event: Event) {
+      if (menu.current && event.target instanceof Node && !menu.current.contains(event.target)) {
+        menu.current.open = false;
+      }
+    }
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [open]);
+
+  return (
+    <details ref={menu} className="workspace-learning-state split-learning"
+      onToggle={event => setOpen(event.currentTarget.open)}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }
+      }}>
+      <summary aria-label="学习状态" title="学习状态"><GraduationCap size={19} /></summary>
+      <div className="split-learning-panel">{children}</div>
+    </details>
+  );
 }
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -594,9 +631,15 @@ export function ChatPanel(props: ChatPanelProps) {
       </span>
       {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
-      {!reading?.target && props.learningState && <details className="workspace-learning-state">
-        <summary>学习状态</summary>{props.learningState}
-      </details>}
+      {!isSending && <AnswerQuote key={sessionId} conversation={conversationRef} onQuote={text => {
+        clearPendingRestoreTarget();
+        setRestoreTarget(null);
+        setPendingRepairTarget(null, sessionId);
+        setComposerMode("chat");
+        const quote = text.split("\n").map(line => "> " + line).join("\n");
+        setInput(input.trim() ? `${input}\n\n${quote}\n\n` : `${quote}\n\n`);
+        composerRef.current?.focus();
+      }}/>}
       <header className="topbar">
           <div className="topbar-copy">
             <h1 title={topic || undefined}>{reading?.target ? topic || "伴读对话" : !displayMessages.length ? "新对话"
@@ -606,17 +649,7 @@ export function ChatPanel(props: ChatPanelProps) {
               : contextLabel && <small className="chat-context-label">{contextLabel}</small>}
           </div>
           <div className="topbar-actions">
-            {reading?.target && props.learningState && <details className="workspace-learning-state split-learning"
-              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
-              onKeyDown={event => {
-                if (event.key === "Escape") {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}>
-              <summary aria-label="学习状态" title="学习状态"><GraduationCap size={19} /></summary>
-              <div className="split-learning-panel">{props.learningState}</div>
-            </details>}
+            {props.learningState && <LearningMenu>{props.learningState}</LearningMenu>}
             <MoreActions label="更多对话操作">
               <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
                 onChange={event => {
@@ -654,27 +687,10 @@ export function ChatPanel(props: ChatPanelProps) {
             const sentPassage = message.role === "user" && splitPassage(message.content);
             const cancelNotice = message.cancelNotice ?? null;
             return (
-              <article aria-label={`${label}的消息`} className={`message ${message.role}`} key={`${message.role}-${index}`}>
+              <article aria-label={`${label}的消息`} data-speaker={avatarRole} className={`message ${message.role}`} key={`${message.role}-${index}`}>
                 <RoleAvatar fallback={message.role === "user" ? "user" : "assistant"} roleId={avatarRole} />
                 <div className="message-header">
                   <span className="message-author">{label}</span>
-                  {message.role === "assistant" && message.content ? (
-                    <button
-                      aria-label="复制回答正文"
-                      className={`ghost-action compact message-copy-button${currentCopyState === "error" ? " copy-error" : ""}`}
-                      onClick={() => void copyMessage(message.content, index)}
-                      type="button"
-                    >
-                      <Clipboard size={13} />
-                      {currentCopyState === "success" ? "已复制" : currentCopyState === "error" ? "复制失败" : "复制"}
-                    </button>
-                  ) : null}
-                  {props.onSaveDiscussion && completedAnswer(message) &&
-                    <button className="ghost-action compact discussion-save" type="button"
-                      aria-label="保存为资料" title="保存本轮对话和引用到我的资料"
-                      onClick={() => setDiscussion(discussionFrom(displayMessages, index))}>
-                      <Bookmark size={14} aria-hidden/>保存
-                    </button>}
                 </div>
                 <div className="message-body">
                   {message.researchQueued ? (
@@ -777,7 +793,24 @@ export function ChatPanel(props: ChatPanelProps) {
                       ) : null}
                     </div>
                   )}
-                  {message.role === "assistant" && message.evidence ? <EvidenceTrail evidence={message.evidence} /> : null}
+                  {message.role === "assistant" && <div className="answer-tools">
+                    {message.content && <button
+                      aria-label="复制回答正文" title="复制回答正文"
+                      className={`message-copy-button${currentCopyState === "error" ? " copy-error" : ""}`}
+                      onClick={() => void copyMessage(message.content, index)}
+                      type="button"
+                    >
+                      {currentCopyState === "success" ? <><Check size={16} aria-hidden/>已复制</>
+                        : currentCopyState === "error" ? "复制失败" : <Copy size={16} aria-hidden/>}
+                    </button>}
+                    {props.onSaveDiscussion && completedAnswer(message) &&
+                      <button className="discussion-save" type="button"
+                        aria-label="保存为资料" title="保存本轮对话和引用到我的资料"
+                        onClick={() => setDiscussion(discussionFrom(displayMessages, index))}>
+                        <Bookmark size={16} aria-hidden/>
+                      </button>}
+                    {message.evidence && <EvidenceTrail evidence={message.evidence}/>}
+                  </div>}
                   {message.role === "assistant" &&
                   message.content.trim() &&
                   message.turnStatus === "completed" &&

@@ -33,11 +33,6 @@
 .discussion-dialog button[type=submit] { background: #28674f; color: white; border: 0; font-weight: 500; }
 .discussion-dialog button[type=submit]:hover { background: #20583f; }
 .discussion-dialog button:disabled { opacity: .55; }
-.reading-layout .message-header .discussion-save {
-  width: auto; min-width: 40px; min-height: 44px; padding: 0 8px; display: inline-flex;
-  align-items: center; gap: 5px; border: none; color: var(--muted); background: transparent; font-size: 12px;
-}
-.reading-layout .message-header .discussion-save:hover { color: #28674f; background: #eef6f1; }
 @media (max-width: 520px) {
   .discussion-dialog form { padding: 12px 16px 16px; gap: 10px; }
   .discussion-dialog input, .discussion-dialog textarea, .discussion-filter { font-size: 16px; }
