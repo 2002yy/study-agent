@@ -321,9 +321,31 @@ test("following a saved page samples on demand and stops when dismissed", async 
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(toggle.locator("i")).toHaveCSS("background-color", "rgb(49, 117, 92)");
   await page.screenshot({path:testInfo.outputPath("reader-white.png"), animations: "disabled"});
+  if (page.viewportSize()!.width > 1100) {
+    const sidebar = page.locator(".session-sidebar");
+    const learning = page.locator(".split-learning > summary");
+    await learning.click();
+    await expect(page.locator(".split-learning-panel")).toBeVisible();
+    await learning.press("Escape");
+    await expect(page.locator(".split-learning-panel")).toBeHidden();
+    const original = (await sidebar.boundingBox())!.width;
+    await page.getByRole("button", {name:"收起侧栏"}).click();
+    await expect(sidebar).toHaveCSS("width","64px");
+    await expect(page.getByRole("button", { name:"新会话", exact:true })).toBeVisible();
+    await expect(page.getByRole("button", { name:"管理阅读资料" })).toBeVisible();
+    await expect(page.locator(".panel-resize-sidebar")).toBeHidden();
+    await page.screenshot({path:testInfo.outputPath("reader-collapsed.png"), animations:"disabled"});
+    const profile = sidebar.locator(".workspace-menu-trigger");
+    await profile.click();
+    await expect(sidebar.getByRole("menuitem", { name: /设置/ }).first()).toBeInViewport();
+    await profile.press("Escape");
+    await page.getByRole("button", {name:"展开侧栏"}).click();
+    await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(original);
+    await expect(toggle).toHaveAttribute("aria-checked","true");
+  }
   await page.getByRole("button",{name:"阅读选项"}).click();
-  await page.getByRole("combobox", { name: "阅读字号", exact: true }).selectOption("17");
-  await expect(page.locator(".document-paper")).toHaveCSS("font-size", "17px");
+  await page.getByRole("combobox", { name: "阅读字号", exact: true }).selectOption("18");
+  await expect(page.locator(".document-paper")).toHaveCSS("font-size", "18px");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "去提问" }).click();
   await page.getByRole("button", { name: "停止跟随阅读" }).click();

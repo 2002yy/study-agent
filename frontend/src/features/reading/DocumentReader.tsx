@@ -16,7 +16,7 @@ export function DocumentReader() {
   const wholeDiscussion = discussion && document && document.start_line === 1 && document.end_line === document.total_lines
     && document.text.length <= 4000 && !document.content_truncated ? document : null;
   const { bodyRef } = reader;
-  const [fontSize, setFontSize] = useState(18);
+  const [fontSize, setFontSize] = useState(17);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [jumpLine, setJumpLine] = useState("1");
   const [selection, setSelection] = useState<{text:string;start:number;end:number} | null>(null);
@@ -73,11 +73,11 @@ export function DocumentReader() {
   return <section className="document-reader" aria-label="资料正文" data-web={web || undefined}>
     <header className="document-reader-toolbar">
       <div className="document-reader-title">
-        {web ? <Globe size={18} aria-hidden/> : <BookOpen size={18} aria-hidden/>}
+        <span className="reader-symbol">{web ? <Globe size={18} aria-hidden/> : <BookOpen size={18} aria-hidden/>}</span>
         <div>
           <strong title={title}>{title}</strong>
           {web && site ? <a href={document.source_path} target="_blank" rel="noreferrer" aria-label="打开原网站">
-            {site} · 已保存网页 <ExternalLink size={12} aria-hidden/>
+            {site} · 已保存 <ExternalLink size={12} aria-hidden/>
           </a> : <small>{discussion ? "讨论记录" : document ? document.file_type.toUpperCase() : "只读正文"}</small>}
         </div>
       </div>

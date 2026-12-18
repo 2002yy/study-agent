@@ -143,7 +143,6 @@ export function SessionNavigatorBody({
   }
   return (
     <>
-      <div className="session-history-heading"><span>最近对话</span>{navigator.semanticSessions.length > 0 ? <small>{navigator.semanticSessions.length}</small> : null}</div>
       <details className="session-history-filter">
         <summary><Search aria-hidden="true" size={16}/><span>查找会话</span></summary>
       <div className={`session-navigation-controls${isPanel ? " wide" : ""}`}>
@@ -171,6 +170,7 @@ export function SessionNavigatorBody({
         </select>
       </div>
       </details>
+      <div className="session-history-heading"><span>最近对话</span>{navigator.semanticSessions.length > 0 ? <small>{navigator.semanticSessions.length}</small> : null}</div>
       {navigator.renameError ? (
         <div className="session-navigation-error" role="alert">
           {navigator.renameError}

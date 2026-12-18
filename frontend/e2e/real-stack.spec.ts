@@ -507,6 +507,11 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
   const reader = page.getByRole("region", { name: "资料正文" });
   await expect(reader).toContainText(FIRST_REPLY);
   await expect(reader).toContainText("下次试试从十亿个数里猜数字。");
+  if (page.viewportSize()!.width > 1100) {
+    await expect(page.locator(".session-sidebar .reading-library-document.is-current strong")).toHaveText("二分查找的直觉");
+    await expect(page.locator(".chat-welcome h2")).toHaveText("想聊聊哪一段？");
+    await expect(page.locator(".topbar-copy")).not.toHaveText(/伴读对话\s*伴读对话/);
+  }
   await page.screenshot({ path: testInfo.outputPath("read.png") });
   await reader.getByRole("button", { name: "接着讨论" }).click();
   await expect(composer).toHaveValue(/^我有一个新想法。.*我的批注.*十亿个数.*助手回答.*O\(log n\).*我的问题：$/s);

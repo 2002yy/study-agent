@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   Globe,
+  GraduationCap,
   Ellipsis,
   PanelRight,
   Settings2,
@@ -124,6 +125,7 @@ function restoreFailure(message: ChatMessage): string | null {
 }
 
 type ChatPanelProps = {
+  learningState?: ReactNode;
   messages: ChatMessage[];
   sessionId?: string;
   sessionNavigation: SemanticSessionRow | null;
@@ -592,13 +594,29 @@ export function ChatPanel(props: ChatPanelProps) {
       </span>
       {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
+      {!reading?.target && props.learningState && <details className="workspace-learning-state">
+        <summary>学习状态</summary>{props.learningState}
+      </details>}
       <header className="topbar">
           <div className="topbar-copy">
-            <h1 title={topic || undefined}>{reading?.target ? "伴读对话" : !displayMessages.length ? "新对话"
+            <h1 title={topic || undefined}>{reading?.target ? topic || "伴读对话" : !displayMessages.length ? "新对话"
               : topic ? <><span className="visually-hidden">对话 · </span>{topic}</> : "对话"}</h1>
-            {contextLabel && <small className="chat-context-label">{contextLabel}</small>}
+            {reading?.target && topic
+              ? <small className="chat-context-label">{[contextLabel, "伴读对话"].filter(Boolean).join(" · ")}</small>
+              : contextLabel && <small className="chat-context-label">{contextLabel}</small>}
           </div>
           <div className="topbar-actions">
+            {reading?.target && props.learningState && <details className="workspace-learning-state split-learning"
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+              onKeyDown={event => {
+                if (event.key === "Escape") {
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector("summary")?.focus();
+                }
+              }}>
+              <summary aria-label="学习状态" title="学习状态"><GraduationCap size={19} /></summary>
+              <div className="split-learning-panel">{props.learningState}</div>
+            </details>}
             <MoreActions label="更多对话操作">
               <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
                 onChange={event => {
@@ -624,7 +642,11 @@ export function ChatPanel(props: ChatPanelProps) {
       <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
-          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务"><img src="/study-agent.svg" width="52" height="52" alt="" /><h2>今天想了解什么？</h2><p>从一个问题开始，把原理想明白。</p></section> : null}
+          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务">
+            <img src="/study-agent.svg" width="52" height="52" alt="" />
+            <h2>{reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
+            <p>{reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
+          </section> : null}
           {displayMessages.map((message, index) => {
             const avatarRole = message.avatarRole ?? (message.role === "user" ? "user" : "auto");
             const label = message.role === "user" ? "你" : roleLabel(avatarRole);
@@ -842,7 +864,7 @@ export function ChatPanel(props: ChatPanelProps) {
       >
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
         {following && !isSending && <div className="reading-passage follow-indicator">
-          <span role="status">{emptyScreen ? "当前没有可读文字，请滚动正文或关闭跟随。" : "跟随阅读 · 发送时附上当前屏幕的网页文字"}</span>
+          <span role="status">{emptyScreen ? "没有可读文字，请滚动正文或关闭跟随。" : "跟随阅读 · 发送时附上当前页可见文字"}</span>
           <button type="button" aria-label="停止跟随阅读" onClick={() => reading.setFollowing(false)}><X size={16}/></button>
         </div>}
         {passage && !isSending && <div className="reading-passage">

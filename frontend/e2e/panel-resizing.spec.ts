@@ -63,6 +63,10 @@ test("panel widths can be dragged, restored and kept across reload without chang
   expect(await width(".document-reader")).toBeGreaterThanOrEqual(359);
   expect(await width(".chat-column")).toBeGreaterThanOrEqual(359);
   expect(await noHorizontalOverflow(page)).toBe(true);
+  await sidebar.press("Home");
+  const brand = page.locator(".session-sidebar-header .workspace-sidebar-brand");
+  expect(await brand.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect((await brand.locator("strong").boundingBox())!.height).toBeLessThan(26);
   await sidebar.dblclick();
   await reading.focus();
   await reading.press("Enter");
