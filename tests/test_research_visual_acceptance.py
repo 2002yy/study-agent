@@ -72,6 +72,84 @@ def test_each_delivered_batch_needs_its_own_observation():
 
 
 
+def test_skipped_batch_reappears_once_without_displacing_new_images():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    first = _sample(workspace, 10)
+    args = {"url": URL, "timestamps": [20]}
+    result = workspace.sample(args, time.monotonic() + 20)
+    current = json.dumps(workspace.messages())
+    assert F2 in current and F1 not in current
+    assert not workspace.note(_note_args(F2, "Not yet delivered."))["ok"]
+    workspace.acknowledge_delivery()
+    calls = [first, {"name": "video_frames", "arguments": args, "result": result},
+             _note(workspace, F2, "Second batch.")]
+    assert F1 in research_completion_gap(calls, "Done.", "stop")
+    assert not workspace.note(_note_args(F1, ""))["ok"]
+    reminder = json.dumps(workspace.messages())
+    assert F1 in reminder and F2 not in reminder
+    assert "data:image/jpeg;base64," in reminder
+    assert "base64" not in json.dumps(calls)
+    workspace.acknowledge_delivery()
+    assert workspace.messages() == []
+    assert F1 in research_completion_gap(calls, "Done.", "stop")
+    calls.append(_note(workspace, F1, "First batch revisited."))
+    assert research_completion_gap(calls, "Done.", "stop") is None
+
+
+def test_late_note_cancels_skipped_batch_reminder():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    _sample(workspace, 10)
+    _sample(workspace, 20)
+    assert workspace.note(_note_args(F1, "First batch."))["ok"]
+    assert workspace.messages() == []
+
+
+def test_revisiting_already_noted_frame_does_not_trigger_an_extra_image_charge():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    _sample(workspace, 10)
+    assert workspace.note(_note_args(F1, "Already covered."))["ok"]
+    _sample(workspace, 10)
+    _sample(workspace, 20)
+    assert workspace.note(_note_args(F2, "Second batch."))["ok"]
+    assert workspace.messages() == []
+
+
+def test_answer_keeps_times_attached_to_views():
+    from src.web.answer_evidence import assemble_answer_evidence
+
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    for timestamp in [10, 20, 30]:
+        _sample(workspace, timestamp)
+    note = workspace.note({"frame_ids": [F1, F2, F3], "observation": "100 then 90",
+                           "uncertainty": "Exact time unknown."})
+    note["frames"][1].update(view="detail", crop={"x": 0.25})
+    context = assemble_answer_evidence([{"name": "research_visual_note", "result": note}])
+    assert "overview crop=全画面 → 10s, 30s" in context
+    assert "detail crop={'x': 0.25} → 20s" in context
+    assert "Exact time unknown." in context
+
+
+def test_only_admitted_visual_observations_add_sampling_guidance():
+    from src.application.chat_service import ChatCommand, ChatService
+    from src.tools.web_agent import WebToolTrace
+
+    service = ChatService.__new__(ChatService)
+    command = ChatCommand(user_input="Which keys?", conversation_instruction="Short reply")
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    batch = _sample(workspace, 10)
+    note = _note(workspace, F1, "Overlay visible.")
+    trace = WebToolTrace(calls=(batch, note), evidence_calls=(), stop_reason="spend_reserve")
+    assert "离散帧" not in service._preparation_instruction(command, trace, "")
+    trace = WebToolTrace(calls=(batch, note), evidence_calls=(note,), stop_reason="spend_reserve")
+    instruction = service._preparation_instruction(command, trace, "Skill")
+    assert "先后变化不算冲突" in instruction and "离散帧" in instruction
+    assert all(text in instruction for text in ("Short reply", "Skill", "为生成回答预留费用"))
+    assert "spend_reserve" not in instruction and trace.stop_reason == "spend_reserve"
+    for reason, label in [("model_call_budget", "模型调用上限"), ("deadline", "研究时限")]:
+        instruction = service._preparation_instruction(command, WebToolTrace(stop_reason=reason), "")
+        assert label in instruction and reason not in instruction and "离散帧" not in instruction
+
+
 def test_replayed_request_supersedes_old_unrecorded_frame():
     def reader(arguments, deadline):
         result, images = _reader(arguments, deadline)
