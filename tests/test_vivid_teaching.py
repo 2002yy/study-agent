@@ -401,6 +401,18 @@ def test_comment_does_not_replace_other_intents(mode, question):
     assert "像朋友发来的语音" not in system
     assert "谁比谁多知道了一点" not in system
 
+def test_visible_fish_opener_reaches_only_the_history_of_a_short_reply():
+    opening = "背包里那瓶药水陪你看完了名单。"
+    history = [{"role": "assistant", "content": opening, "avatarRole": "dafeiyu"}]
+    turn = build_messages("哈哈哈我就是", build_role_prompt("dafeiyu"), "普通", {},
+                          chat_history=history, runtime_modes=RuntimeModes())
+    system = turn[0]["content"]
+    assert opening not in system
+    assert "顺他的逻辑多想一步" in system and "别续写情节" in system
+    assert "一句短话收尾" in system and "遇到明确任务马上办事" in system
+    assert turn[1:] == [{"role": "assistant", "content": opening}, {"role": "user", "content": "哈哈哈我就是"}]
+
+
 def test_fish_is_opt_in_and_respects_auto_and_explicit_keep():
     for selected, keep, fish in [
         ("dafeiyu", False, True), ("auto", False, False), ("auto", True, True), ("keqing", True, False)

@@ -40,6 +40,7 @@ import {
 import { evidenceFromResponse, evidenceFromSessionTurns, pedagogySummaryFromSnapshot } from "../evidence/evidenceHelpers";
 import { phaseTrail } from "../pedagogy/pedagogyLabels";
 import { turnStatusCopy } from "./turnStatusCopy";
+import { openers } from "../roles/fishTopics";
 
 const WEB_CONSENT_MARKER = "__STUDY_AGENT_WEB_CONSENT__";
 
@@ -73,6 +74,7 @@ type ControllerOptions = {
 };
 
 type SendOptions = {
+  openerIndex?: number;
   continuationOfTurnId?: string;
   retryOfTurnId?: string;
   partialReply?: string;
@@ -423,6 +425,13 @@ export function useChatController(options: ControllerOptions) {
       );
     };
     const shouldConsumeWebLookup = options.useWebLookup && Boolean(options.webLookupSource);
+    // Only the request sees this visible, authored line. Do not add it to nextMessages,
+    // user_input, saved instructions, or later history.
+    const history = toChatHistoryPayload(historyBase);
+    const openerIndex = options.chatSettings.selectedRole === "dafeiyu" && !shouldConsumeWebLookup &&
+      !extraOpts.attachmentIds?.length && (!history.length || isContinuation) ? extraOpts.openerIndex : undefined;
+    const opener = openerIndex === undefined ? undefined : openers[openerIndex];
+    if (opener) history.unshift({ role: "assistant", avatarRole: "dafeiyu", content: opener.line });
     let turnWebContext = shouldConsumeWebLookup ? options.webLookupSource : "";
     if (
       !turnWebContext &&
@@ -457,7 +466,7 @@ export function useChatController(options: ControllerOptions) {
     try {
       const response = await sendChatStream(
         question,
-        toChatHistoryPayload(historyBase),
+        history,
         {
           ragEnabled: options.ragEnabled,
           sessionId: state.activeChatThreadId,
@@ -589,6 +598,7 @@ export function useChatController(options: ControllerOptions) {
             // The recovery card stays available after a cooperative stop:
             // retry creates a fresh operation with full retrieval (decision 8).
             setStreamRecovery({
+              openerIndex,
               question,
               reply: fullPartial,
               reason: "已停止生成",
@@ -703,6 +713,7 @@ export function useChatController(options: ControllerOptions) {
         ? `${fullPartial}\n\n---\n生成中断：${message}`
         : `生成中断：${message}`;
       setStreamRecovery({
+        openerIndex,
         question,
         reply: fullPartial,
         reason: message,
@@ -844,16 +855,17 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const retry = async () => {
+  const retry = async (allowOpener = false) => {
     const recovery = state.streamRecovery;
     if (!recovery || isSending) return;
     const trimmedHistory = buildRetryHistory(state.chatMessages, recovery);
     await send(recovery.question, trimmedHistory, {
       retryOfTurnId: recovery.turnId ?? undefined,
+      openerIndex: allowOpener ? recovery.openerIndex : undefined,
     });
   };
 
-  const continueInterrupted = async () => {
+  const continueInterrupted = async (allowOpener = false) => {
     const recovery = state.streamRecovery;
     if (!recovery?.reply || isSending) return;
     if (!recovery.turnId) {
@@ -864,6 +876,7 @@ export function useChatController(options: ControllerOptions) {
     setStreamRecovery(null);
     await send(recovery.question, history, {
       continuationOfTurnId: recovery.turnId,
+      openerIndex: allowOpener ? recovery.openerIndex : undefined,
       partialReply: recovery.reply,
       turnId: recovery.turnId,
     });

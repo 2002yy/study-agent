@@ -21,6 +21,8 @@ type RenderOptions = {
   input?: string;
   sessionId?: string;
   selectedRole?: string;
+  allowOpenerContext?: boolean;
+  attachmentSelection?: string[];
   onSelectRole?: ReturnType<typeof vi.fn>;
   isSending?: boolean;
   canSteer?: boolean;
@@ -55,6 +57,8 @@ function panelElement(options: RenderOptions = {}) {
       input={options.input ?? ""}
       setInput={options.setInput ?? vi.fn()}
       selectedRole={options.selectedRole}
+      allowOpenerContext={options.allowOpenerContext}
+      attachmentSelection={options.attachmentSelection}
       onSelectRole={options.onSelectRole}
       isSending={options.isSending ?? false}
       canSteer={options.canSteer}
@@ -148,6 +152,37 @@ it("keeps the fish research expression on the pending reply across supplements a
     { role: "assistant", avatarRole: "dafeiyu", content: "灯是你关的。嘿，这回算我猜中了。", turnId: "two" },
   ] }));
   expect(faces()).toEqual(["proud"]);
+});
+
+describe("direct replies to a welcome line", () => {
+  const replying = { selectedRole: "dafeiyu", allowOpenerContext: true, input: "哈哈哈我就是" };
+  it("lets the user opt out for the draft without altering their words", () => {
+    const submit = vi.fn();
+    const { container } = renderPanel({ ...replying, onSubmit: submit });
+    fireEvent.click(screen.getByRole("button", { name: "移除开场白" }));
+    expect(screen.getByLabelText("输入学习问题")).toHaveFocus();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(submit).toHaveBeenCalledWith(expect.anything(), replying.input);
+  });
+  it("never retargets a draft when the visible topic changes", () => {
+    const {rerender} = renderPanel(replying);
+    expect(screen.getByText("回复大肥鱼 · 速通玩家")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "换个话题" }));
+    expect(screen.queryByText(/回复大肥鱼/)).toBeNull();
+    rerender(panelElement({ ...replying, input: "" }));
+    rerender(panelElement(replying));
+    expect(screen.getByText("回复大肥鱼 · 恐怖片里的静音")).toBeVisible();
+  });
+  it.each([{allowOpenerContext:false}, {attachmentSelection:["one"]}, {selectedRole:"nahida"},
+    {input:"帮我写一行 Java"}, {messages:[{role:"user" as const,content:"旧消息"}]}])(
+    "does not send the opener in an unrelated context %o", overrides => {
+      const submit = vi.fn();
+      const options = {...replying, ...overrides, onSubmit:submit};
+      const {container} = renderPanel(options);
+      expect(screen.queryByText(/回复大肥鱼/)).toBeNull();
+      fireEvent.submit(container.querySelector("form")!);
+      expect(submit).toHaveBeenCalledWith(expect.anything(), options.input);
+    });
 });
 
 describe("continuous conversation input", () => {

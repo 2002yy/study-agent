@@ -6,7 +6,11 @@ import { fishPassages, openers } from "./fishTopics";
 import { FishFace } from "./FishFace";
 import { fishExpressions } from "./fishMood";
 
-export function FishWelcome({ onDraft }: { onDraft: (text: string) => void }) {
+export function FishWelcome({ onDraft, openerIndex, onNext }: {
+  onDraft: (text: string) => void;
+  openerIndex: number;
+  onNext: () => void;
+}) {
   const reader = useReadingWorkspace();
   const portrait = useRef<HTMLDialogElement>(null);
   const [showPortrait, setShowPortrait] = useState(false);
@@ -15,7 +19,7 @@ export function FishWelcome({ onDraft }: { onDraft: (text: string) => void }) {
   const doc = reader?.document;
   const passages = doc ? fishPassages(doc) : [];
   const pick = passages.length ? passages[index % passages.length] : undefined;
-  const opener = openers[index % openers.length];
+  const opener = openers[openerIndex];
   const notes = reader?.documents.filter(item => discussionTitle(item.title) && item.document_id && item.revision_id && item.source_path) ?? [];
   const note = notes.length ? notes[index % notes.length] : undefined;
   const inReader = !!reader?.target;
@@ -66,7 +70,7 @@ export function FishWelcome({ onDraft }: { onDraft: (text: string) => void }) {
       {(!inReader || pick) && !blocked && <button type="button" className="fish-draft" onClick={draft}>
         <CornerDownLeft size={15}/>{inReader ? "引用这句" : "聊聊这个"}
       </button>}
-      {(!inReader || passages.length > 1) && <button type="button" onClick={() => setIndex(i => i + 1)}>
+      {(!inReader || passages.length > 1) && <button type="button" onClick={() => { setIndex(i => i + 1); if (!inReader) onNext(); }}>
         <RefreshCw size={14}/>{inReader ? "换一句" : "换个话题"}
       </button>}
     </div>

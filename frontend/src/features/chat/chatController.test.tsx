@@ -51,13 +51,14 @@ function controllerHarness(
     use: false,
   },
   initialState?: Record<string, unknown>,
+  selectedRole = "auto",
 ) {
   const onResearchRunDiscovered = vi.fn();
   const setUseWebLookup = setter<boolean>();
   const { result } = renderHook(
     () =>
       useChatController({
-        chatSettings,
+        chatSettings: { ...chatSettings, selectedRole },
         chatSettingsDefaults: chatSettings,
         setChatSettings: setter<ChatSettings>(),
         ragSettings,
@@ -118,6 +119,24 @@ describe("continuous research conversation", () => {
         id: "steer-1", request_id: request.requestId, content: "add omega", status: "pending",
       }] },
     }));
+  });
+
+  it("keeps the selected opener only for the interrupted request and its explicit retry", async () => {
+    const { result } = controllerHarness(undefined, undefined, "dafeiyu");
+    apiMocks.sendChatStream.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      reply:"那瓶药水都快成传家宝了。",session_id:"chat-fish",route:{role:"dafeiyu"},rag:{},
+    });
+    await act(async () => { await result.current.send("哈哈哈", undefined, {openerIndex:3}); });
+    expect(result.current.streamRecovery?.openerIndex).toBe(3);
+    await act(async () => { await result.current.retry(true); });
+    for (const [question, history] of apiMocks.sendChatStream.mock.calls) {
+      expect(question).toBe("哈哈哈");
+      expect(history).toEqual([{role:"assistant",avatarRole:"dafeiyu",content:expect.stringContaining("背包里最珍贵")}]);
+    }
+    expect(apiMocks.sendChatStream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(result.current.messages)).not.toContain("背包里最珍贵");
+    await act(async () => { await result.current.send("聊点别的"); });
+    expect(JSON.stringify(apiMocks.sendChatStream.mock.calls[2][1])).not.toContain("背包里最珍贵");
   });
 
   it("renders the final published answer instead of an earlier streamed draft", async () => {

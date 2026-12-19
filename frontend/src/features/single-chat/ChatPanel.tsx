@@ -14,6 +14,7 @@ import {
   PanelsTopLeft,
   Ellipsis,
   PanelRight,
+  Reply,
   Settings2,
   Square,
   X,
@@ -58,6 +59,7 @@ import { normalizeEvidence } from "../evidence/evidenceHelpers";
 import { EvidenceTrail } from "../evidence/EvidenceTrail";
 import { fishMoodFor } from "../roles/fishMood";
 import { FishWelcome } from "../roles/FishWelcome";
+import { openers, repliesToOpener } from "../roles/fishTopics";
 import { roleLabel } from "../roles/roleCatalog";
 import type { SemanticSessionRow } from "../sessions/sessionNavigation";
 import type { TaskIntent } from "../task/taskContract";
@@ -146,7 +148,8 @@ type ChatPanelProps = {
   onQueue?: (question: string) => void | Promise<void>;
   onSendQueued?: (id: string) => void | Promise<void>;
   isSteering?: boolean;
-  onSubmit: (event: FormEvent, question?: string) => void | Promise<void | boolean>;
+  allowOpenerContext?: boolean;
+  onSubmit: (event: FormEvent, question?: string, openerIndex?: number) => void | Promise<void | boolean>;
   onStop: () => void;
   streamRecovery: {
     question: string;
@@ -394,6 +397,18 @@ export function ChatPanel(props: ChatPanelProps) {
             !message.turnId
           ),
       );
+  const [openerIndex, setOpenerIndex] = useState(0);
+  const [dismissedOpener, setDismissedOpener] = useState(false);
+  const showFish = !streamRecovery && !sessionNavigation?.has_completed_turns &&
+    !displayMessages.length && props.selectedRole === "dafeiyu" && !isSending;
+  const canReplyToOpener = showFish && props.allowOpenerContext && !reading?.target && !passage && !following &&
+    !props.attachmentSelection?.length && !useResearchInChat && !isResearchBusy && composerMode === "chat";
+  const replyToOpener = canReplyToOpener && !dismissedOpener && repliesToOpener(input, openerIndex);
+  useEffect(() => {
+    setOpenerIndex(0);
+    setDismissedOpener(false);
+  }, [sessionId, props.selectedRole]);
+  useEffect(() => { if (!input.trim()) setDismissedOpener(false); }, [input]);
   const activeAssistant = isSending ? displayMessages.map(item => item.role).lastIndexOf("assistant") : -1;
   const firstQuestion = displayMessages.find(item => item.role === "user" && !item.transient)?.content;
   const firstAnswer = displayMessages.find(item => item.role === "assistant" && !item.transient)?.content;
@@ -553,7 +568,7 @@ export function ChatPanel(props: ChatPanelProps) {
       const message = excerpt && !isSending
         ? `${question}${passageMarker}${excerpt.source}（L${excerpt.start}–L${excerpt.end}）\n${excerpt.text.replace(/^/gm, "> ")}`
         : question;
-      const accepted = await onSubmit(event, message);
+      const accepted = await (replyToOpener ? onSubmit(event, message, openerIndex) : onSubmit(event, message));
       if (accepted !== false && passage && !isSending) reading?.clearPassage();
     } finally {
       // The request builder consumed the identity; drop the visible chip too.
@@ -694,8 +709,11 @@ export function ChatPanel(props: ChatPanelProps) {
       <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
-          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length && props.selectedRole === "dafeiyu" && !isSending ? (
-            <FishWelcome key={[sessionId, reading?.document?.document_id, reading?.document?.revision_id, reading?.document?.start_line].join(":")} onDraft={text => {
+          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : showFish ? (
+            <FishWelcome openerIndex={openerIndex} onNext={() => {
+              setOpenerIndex(i => (i + 1) % openers.length);
+              setDismissedOpener(!!input.trim());
+            }} key={[sessionId, reading?.document?.document_id, reading?.document?.revision_id, reading?.document?.start_line].join(":")} onDraft={text => {
               clearPendingRestoreTarget();
               setRestoreTarget(null);
               setPendingRepairTarget(null, sessionId);
@@ -932,6 +950,16 @@ export function ChatPanel(props: ChatPanelProps) {
         }}
       >
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
+        {replyToOpener && <div className="reading-passage fish-reply">
+          <details>
+            <summary><Reply size={15} aria-hidden />回复大肥鱼 · {openers[openerIndex].subject}</summary>
+            <div>{openers[openerIndex].line}{"\n"}这句开场白只随本次回复发送。</div>
+          </details>
+          <button type="button" aria-label="移除开场白" title="只发送我写的内容" onClick={() => {
+            setDismissedOpener(true);
+            composerRef.current?.focus();
+          }}><X size={16}/></button>
+        </div>}
         {following && !isSending && <div className="reading-passage follow-indicator">
           <span role="status">{emptyScreen ? "没有可读文字，请滚动正文或关闭跟随。" : "跟随阅读 · 发送时附上当前页可见文字"}</span>
           <button type="button" aria-label="停止跟随阅读" onClick={() => reading.setFollowing(false)}><X size={16}/></button>
@@ -959,7 +987,7 @@ export function ChatPanel(props: ChatPanelProps) {
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; }}
             onKeyDown={handleComposerKeyDown}
-            placeholder={isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : "输入问题，或继续对话…"}
+            placeholder={isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : canReplyToOpener ? "直接接话，或问个新问题…" : "输入问题，或继续对话…"}
             aria-describedby={isSending ? "research-composer-hint" : undefined}
             title={
               enterToSend

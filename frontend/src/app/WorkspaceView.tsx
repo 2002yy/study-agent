@@ -100,10 +100,16 @@ export function WorkspaceView({
     snapshot.runtimeSettings?.settings?.memory_policy ?? "auto",
   );
 
-  const submit = async (event: React.FormEvent, question?: string) => {
+  const cloudContext = snapshot.runtimeSettings?.settings?.cloud_context_policy;
+  const allowOpenerContext = !!snapshot.runtimeSettings?.settings &&
+    ["recent_chat", "allow_local_evidence"].includes(cloudContext ?? "allow_local_evidence") &&
+    ["auto", "普通"].includes(ui.chatSettings.selectedMode);
+  const submit = async (event: React.FormEvent, question?: string, openerIndex?: number) => {
     event.preventDefault();
     const attachmentIds = attachmentSelection;
-    const accepted = await chatController.send(question ?? ui.input.trim(), undefined, { attachmentIds });
+    const accepted = await chatController.send(question ?? ui.input.trim(), undefined, {
+      attachmentIds, openerIndex: allowOpenerContext ? openerIndex : undefined,
+    });
     // Failed supplements retain their selection for retry; preserve files
     // selected while this request was in flight as well.
     if (accepted !== false) {
@@ -283,11 +289,12 @@ export function WorkspaceView({
           selectedRole={ui.chatSettings.selectedRole}
           onSelectRole={role=>ui.setChatSettings(current=>({...current,selectedRole:role}))}
           isSending={learningView.isSending}
+          allowOpenerContext={allowOpenerContext}
           onSubmit={submit}
           onStop={chatController.stop}
           streamRecovery={learningView.streamRecovery}
-          onContinueInterruptedReply={chatController.continueInterrupted}
-          onRetry={chatController.retry}
+          onContinueInterruptedReply={() => chatController.continueInterrupted(allowOpenerContext)}
+          onRetry={() => chatController.retry(allowOpenerContext)}
           onAbandonInterruptedReply={learningView.abandonRecovery}
           onCopyInterruptedReply={chatController.copyInterrupted}
           onUploadClick={() => requestUpload("upload")}

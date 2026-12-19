@@ -97,6 +97,72 @@ test("a playful observation keeps its own face after an uncertain follow-up", as
   }
 });
 
+test("a direct reply uses just the visible starter, never saving it as a chat turn", async ({page}, info) => {
+  const fixture = {reply: "那瓶药水都快熬成传家宝了。"};
+  await installApiFixture(page, fixture);
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  const hello = page.getByRole("region", {name:"大肥鱼的开场"});
+  for (let i = 0; i < 3; i++) await hello.getByRole("button", {name:"换个话题"}).click();
+  const line = await hello.locator("h2").innerText();
+  expect(line).toContain("药水");
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("哈哈哈我就是");
+  const currentViewport = page.viewportSize()!;
+  const hint = page.getByText("回复大肥鱼 · 舍不得用的药水");
+  await expect(hint).toBeInViewport();
+  await hint.click();
+  await expect(page.getByText("这句开场白只随本次回复发送。", {exact:false})).toBeVisible();
+  await hint.click();
+  for (const width of [320, currentViewport.width]) {
+    await page.setViewportSize({width, height:currentViewport.height});
+    await expect(input).toBeInViewport();
+    await expect(page.getByRole("button", {name:"发送",exact:true})).toBeInViewport({ratio:1});
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await expect(page.getByRole("button", {name:"发送",exact:true})).toBeInViewport();
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-direct.png")});
+  const send = async () => {
+    const req = page.waitForRequest(r => r.method() === "POST" && new URL(r.url()).pathname === "/chat/stream");
+    await input.press("Enter");
+    await expect(page.getByText(fixture.reply, {exact:true})).toBeVisible();
+    return (await req).postDataJSON();
+  };
+  const first = await send();
+  expect(first.user_input).toBe("哈哈哈我就是");
+  expect(first.chat_history).toEqual([{role:"assistant", avatarRole:"dafeiyu", content:line}]);
+  expect(first.conversation_instruction).not.toContain(line);
+  await expect(page.getByRole("article", {name:"大肥鱼的消息"})).toHaveCount(1);
+  const priorReply = fixture.reply;
+  fixture.reply = "那还得给第二阶段留一瓶。";
+  await input.fill("万一后面还有隐藏 Boss 呢？");
+  const next = await send();
+  expect(next.chat_history.map((m:{content:string}) => m.content)).toEqual(["哈哈哈我就是",priorReply]);
+  await page.reload();
+  await expect(page.getByText(fixture.reply, {exact:true})).toBeVisible();
+  await expect(page.getByText(line, {exact:true})).toHaveCount(0);
+  await expect(page.getByRole("article", {name:"你的消息"}).getByText("哈哈哈我就是", {exact:true})).toBeVisible();
+});
+
+test("question-only mode keeps the fish starter out of the request", async ({page}) => {
+  await installApiFixture(page, {cloudContextPolicy:"question_only"});
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  await expect(page.getByRole("region", {name:"大肥鱼的开场"})).toContainText("速通玩家");
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("哈哈，确实。");
+  await expect(page.getByText(/回复大肥鱼/)).toHaveCount(0);
+  const request = page.waitForRequest(r => r.method() === "POST" && new URL(r.url()).pathname === "/chat/stream");
+  await input.press("Enter");
+  const body = (await request).postDataJSON();
+  expect(body.chat_history).toEqual([]);
+  expect(body.user_input).toBe("哈哈，确实。");
+  expect(JSON.stringify(body)).not.toContain("速通玩家");
+  await expect(page.getByText(FIRST_REPLY, {exact:true})).toBeVisible();
+});
+
 test("fish starts locally, switches topic and only drafts when asked", async ({page}, info) => {
   await installApiFixture(page);
   const sent: string[] = [];

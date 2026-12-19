@@ -1,6 +1,26 @@
 .reading-layout .message[data-speaker="dafeiyu"] { --speaker: #236590; }
 .chat-role-options button[data-role="dafeiyu"] { grid-column: 1 / -1; }
 .chat-role-options button[data-role="dafeiyu"][aria-pressed="true"] { background: #eff7fc; border-color: #c9dfed; }
+.reading-layout .composer:has(> .fish-reply) { flex-wrap: wrap; }
+.composer .fish-reply { background: transparent; color: #325f7d; }
+.fish-reply.reading-passage details {
+  flex: 0 1 auto;
+  padding: 0;
+  border-radius: 16px 0 0 16px;
+  background: #eff6fa;
+}
+.fish-reply summary { display: flex; align-items: center; gap: 7px; padding-left: 13px; min-height: 44px; }
+.fish-reply summary::-webkit-details-marker { display: none; }
+.fish-reply.reading-passage button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 0 16px 16px 0;
+  background: #eff6fa;
+}
+.fish-reply.reading-passage button:hover { background: #ddecf6; }
+.fish-reply.reading-passage details div { margin: 0; padding: 0 12px 10px; }
 .fish-welcome {
   width: min(100%, 520px);
   margin: auto;

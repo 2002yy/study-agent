@@ -459,6 +459,7 @@ export async function installApiFixture(
     learningResume?: Record<string, unknown>;
     failNextChat?: boolean;
     reply?: string;
+    cloudContextPolicy?: "question_only" | "recent_chat";
   } = {},
 ): Promise<ApiFixtureState> {
   await page.addInitScript((noticeKey) => {
@@ -581,7 +582,9 @@ export async function installApiFixture(
       return;
     }
     if (path === "/runtime/settings") {
-      await fulfillJson(route, RUNTIME_SETTINGS);
+      await fulfillJson(route, options.cloudContextPolicy ? {
+        ...RUNTIME_SETTINGS, settings: {...RUNTIME_SETTINGS.settings, cloud_context_policy: options.cloudContextPolicy},
+      } : RUNTIME_SETTINGS);
       return;
     }
     if (path === "/memory") {
