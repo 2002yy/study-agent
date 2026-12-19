@@ -56,6 +56,7 @@ import type {
 } from "../../types";
 import { normalizeEvidence } from "../evidence/evidenceHelpers";
 import { EvidenceTrail } from "../evidence/EvidenceTrail";
+import { fishMoodFor } from "../roles/fishMood";
 import { FishWelcome } from "../roles/FishWelcome";
 import { roleLabel } from "../roles/roleCatalog";
 import type { SemanticSessionRow } from "../sessions/sessionNavigation";
@@ -393,6 +394,7 @@ export function ChatPanel(props: ChatPanelProps) {
             !message.turnId
           ),
       );
+  const activeAssistant = isSending ? displayMessages.map(item => item.role).lastIndexOf("assistant") : -1;
   const firstQuestion = displayMessages.find(item => item.role === "user" && !item.transient)?.content;
   const firstAnswer = displayMessages.find(item => item.role === "assistant" && !item.transient)?.content;
   const savedTitle = sessionNavigation?.title?.trim() || sessionNavigation?.name?.trim();
@@ -707,14 +709,19 @@ export function ChatPanel(props: ChatPanelProps) {
             <p>{reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
           </section> : null}
           {displayMessages.map((message, index) => {
-            const avatarRole = message.avatarRole ?? (message.role === "user" ? "user" : "auto");
+            const active = index === activeAssistant;
+            const progress = message.researchProgress ?? (active ? researchProgress : null);
+            const pendingFish = active && props.selectedRole === "dafeiyu" && message.avatarRole === "auto" &&
+              (!message.turnStatus || message.turnStatus === "streaming");
+            const avatarRole = pendingFish ? "dafeiyu" : message.avatarRole ?? (message.role === "user" ? "user" : "auto");
             const label = message.role === "user" ? "你" : roleLabel(avatarRole);
             const currentCopyState = messageCopy?.index === index ? messageCopy.state : "idle";
             const sentPassage = message.role === "user" && splitPassage(message.content);
             const cancelNotice = message.cancelNotice ?? null;
             return (
               <article aria-label={`${label}的消息`} data-speaker={avatarRole} className={`message ${message.role}`} key={`${message.role}-${index}`}>
-                <RoleAvatar fallback={message.role === "user" ? "user" : "assistant"} roleId={avatarRole} />
+                <RoleAvatar fallback={message.role === "user" ? "user" : "assistant"} roleId={avatarRole}
+                  mood={avatarRole === "dafeiyu" ? fishMoodFor(message, active, progress) : undefined} />
                 <div className="message-header">
                   <span className="message-author">{label}</span>
                 </div>
@@ -756,8 +763,8 @@ export function ChatPanel(props: ChatPanelProps) {
                           {restoreFailure(message)}
                         </p>
                       ) : null}
-                      {message.role === "assistant" && (message.researchProgress || (isSending && !displayMessages.slice(index + 1).some(item => item.role === "assistant")))
-                        ? <AnswerProgress hasContent={!!message.content.trim()} progress={message.researchProgress ?? researchProgress} /> : null}
+                      {message.role === "assistant" && (message.researchProgress || active)
+                        ? <AnswerProgress hasContent={!!message.content.trim()} progress={progress} /> : null}
                       {sentPassage && <details className="sent-passage">
                         <summary>网页摘录</summary><div>{sentPassage.quote}</div>
                       </details>}
@@ -780,7 +787,7 @@ export function ChatPanel(props: ChatPanelProps) {
                         }}
                         generation={message.evidence?.route?.generation}
                         stopped={message.turnStatus === "interrupted" || message.turnStatus === "cancelled"}
-                        streaming={message.role === "assistant" && (message.turnStatus === "interrupted" || message.turnStatus === "cancelled" || (isSending && !displayMessages.slice(index + 1).some(item => item.role === "assistant")))}
+                        streaming={message.role === "assistant" && (message.turnStatus === "interrupted" || message.turnStatus === "cancelled" || active)}
                         onRestoreBase={handleRestoreBase}
                         sessionId={sessionId}
                         onDraft={(prompt, repair) => {

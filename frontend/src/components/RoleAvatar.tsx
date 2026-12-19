@@ -1,8 +1,10 @@
 import { Bot, User } from "lucide-react";
 import { useState } from "react";
 import { roleAvatarUrl } from "../features/roles/roleCatalog";
+import { FishFace } from "../features/roles/FishFace";
+import type { FishMood } from "../features/roles/fishMood";
 
-export function RoleAvatar({ roleId, fallback }: { roleId?: string; fallback: "user" | "assistant" }) {
+export function RoleAvatar({ roleId, fallback, mood }: { roleId?: string; fallback: "user" | "assistant"; mood?: FishMood }) {
   const avatarUrl = roleAvatarUrl(roleId);
   const [failedUrl, setFailedUrl] = useState("");
   const showImage = Boolean(avatarUrl && failedUrl !== avatarUrl);
@@ -15,6 +17,7 @@ export function RoleAvatar({ roleId, fallback }: { roleId?: string; fallback: "u
       ) : (
         <Bot size={16} />
       )}
+      {mood && roleId === "dafeiyu" && fallback === "assistant" && <FishFace mood={mood} />}
     </div>
   );
 }

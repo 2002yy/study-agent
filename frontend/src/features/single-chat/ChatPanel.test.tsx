@@ -124,6 +124,25 @@ function findByRoleAndText(container: HTMLElement, role: string, text: string) {
   );
 }
 
+it("keeps the fish research expression on the pending reply across supplements and restores the final face", () => {
+  const messages: ChatMessage[] = [
+    { role: "assistant", avatarRole: "dafeiyu", content: "终于跑通了！", turnStatus: "completed" },
+    { role: "assistant", avatarRole: "nahida", content: "搞定了！" },
+    { role: "assistant", avatarRole: "auto", content: "", turnStatus: "streaming" },
+    { role: "user", content: "也看看旧版本" },
+  ];
+  const { container, rerender } = renderPanel({
+    selectedRole: "dafeiyu", messages, isSending: true,
+    researchProgress: { run_id: "r", status: "running", stage: "reading", provider_status: "ok", error: "",
+      stop_reason: "", query_attempt_count: 1, selected_source_count: 2, version: 2 },
+  });
+  const faces = () => Array.from(container.querySelectorAll(".message .fish-face"), el => el.getAttribute("data-mood"));
+  expect(faces()).toEqual(["proud", "studying"]);
+  rerender(panelElement({ selectedRole: "nahida", messages: [...messages.slice(0, 2),
+    { role: "assistant", avatarRole: "dafeiyu", turnStatus: "completed", content: "有个细节很有意思，旧版也有这个按钮。" }] }));
+  expect(faces()).toEqual(["proud", "discovery"]);
+});
+
 describe("continuous conversation input", () => {
   it("accepts an in-flight supplement while keeping stop independently available", () => {
     const submit = vi.fn();

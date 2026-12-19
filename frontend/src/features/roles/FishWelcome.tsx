@@ -3,12 +3,14 @@ import { useRef, useState } from "react";
 import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "../reading/ReadingContext";
 import { fishPassages, openers } from "./fishTopics";
-import "./fish.css";
+import { FishFace } from "./FishFace";
+import { fishExpressions } from "./fishMood";
 
 export function FishWelcome({ onDraft }: { onDraft: (text: string) => void }) {
   const reader = useReadingWorkspace();
   const portrait = useRef<HTMLDialogElement>(null);
   const [showPortrait, setShowPortrait] = useState(false);
+  const [expression, setExpression] = useState<typeof fishExpressions[number]>();
   const [index, setIndex] = useState(0);
   const doc = reader?.document;
   const passages = doc ? fishPassages(doc) : [];
@@ -34,11 +36,27 @@ export function FishWelcome({ onDraft }: { onDraft: (text: string) => void }) {
       <img alt="" width="112" height="112" src="/assets/avatars/dafeiyu_chibi.png"/>
     </button>
     <dialog ref={portrait} className="fish-portrait" aria-label="大肥鱼立绘"
-      onClose={() => setShowPortrait(false)}>
+      onClose={() => { setShowPortrait(false); setExpression(undefined); }}>
       <button type="button" aria-label="关闭立绘" onClick={() => portrait.current?.close()}><X size={19}/></button>
-      {showPortrait && <img src="/assets/avatars/dafeiyu_standing.png" alt="大肥鱼捧着笔记本，举起一枚浅蓝色书签"/>}
-      <strong>大肥鱼</strong>
-      <p>“别急着翻页，我在这儿夹了张书签。”</p>
+      {showPortrait && <>
+        <div className="fish-stage">
+          {expression ? <FishFace mood={expression.id} /> :
+            <img src="/assets/avatars/dafeiyu_standing.png" alt="大肥鱼捧着笔记本，举起一枚浅蓝色书签"/>}
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <strong>{expression ? expression.label : "大肥鱼"}</strong>
+          <p>“{expression?.line ?? "别急着翻页，我在这儿夹了张书签。"}”</p>
+        </div>
+        <div className="fish-expressions" role="group" aria-label="表情示例">
+          <button type="button" aria-label="立绘" title="立绘" aria-pressed={!expression} onClick={() => setExpression(undefined)}>
+            <img src="/assets/avatars/dafeiyu_standing.png" alt="" />
+          </button>
+          {fishExpressions.map(item => <button key={item.id} type="button" aria-label={item.label} title={item.label}
+            aria-pressed={expression === item} onClick={() => setExpression(item)}>
+            <FishFace mood={item.id} />
+          </button>)}
+        </div>
+      </>}
     </dialog>
     <div aria-live="polite" aria-atomic="true">
       <span className="fish-topic">大肥鱼 · {title}</span>

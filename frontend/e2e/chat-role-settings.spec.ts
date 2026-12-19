@@ -39,6 +39,28 @@ for (const [role, label] of [["march7", "三月七"], ["keqing", "刻晴"], ["na
   });
 }
 
+test("fish reacts to the finished answer without changing the text", async ({page}, info) => {
+  const reply = "我看岔了，那个按钮写的是预约，还不能下载。";
+  await installApiFixture(page, {reply});
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("你再看看，这游戏能下载了吗？");
+  const sprite = page.waitForResponse(r => r.url().endsWith("/assets/avatars/dafeiyu_moods.png"));
+  await input.press("Enter");
+  const message = page.getByRole("article", {name:"大肥鱼的消息"});
+  await expect(message.getByText(reply, {exact:true})).toBeVisible();
+  await expect(message.locator(".avatar .fish-face")).toHaveAttribute("data-mood", "sheepish");
+  expect((await sprite).ok()).toBeTruthy();
+  await page.evaluate(async () => {
+    const image = new Image();
+    image.src = "/assets/avatars/dafeiyu_moods.png";
+    await image.decode();
+  });
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-correction.png")});
+});
+
 test("fish starts locally, switches topic and only drafts when asked", async ({page}, info) => {
   await installApiFixture(page);
   const sent: string[] = [];
@@ -59,11 +81,34 @@ test("fish starts locally, switches topic and only drafts when asked", async ({p
     await expect(hello.getByRole("button",{name:"聊聊这个"})).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
+  if (info.project.name === "desktop-chromium") {
+    await page.setViewportSize({width:320, height:568});
+    await hello.getByRole("button",{name:"查看大肥鱼立绘"}).click();
+    const small = page.getByRole("dialog",{name:"大肥鱼立绘"});
+    await small.getByRole("button",{name:"发现新鲜事"}).click();
+    expect(await small.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(small).not.toBeVisible();
+    await page.setViewportSize({width:1440, height:800});
+  }
   await hello.getByRole("button",{name:"查看大肥鱼立绘"}).click();
   const dialog = page.getByRole("dialog",{name:"大肥鱼立绘"});
   await expect(dialog).toBeVisible();
-  await expect.poll(() => dialog.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight)).toBeGreaterThan(0);
+  await expect(dialog.getByRole("button",{name:"立绘", exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect.poll(() => dialog.locator(".fish-stage img").evaluate((img: HTMLImageElement) => img.naturalHeight)).toBeGreaterThan(0);
   if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-portrait.png")});
+  for (const label of ["得意", "心虚", "认真研究", "发现新鲜事"]) {
+    const choice = dialog.getByRole("button", {name: label});
+    await expect(choice).toBeInViewport();
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-pressed", "true");
+    await expect(dialog.locator("strong")).toHaveText(label);
+    await expect(dialog.locator(".fish-stage .fish-face")).toBeVisible();
+  }
+  await expect(dialog).toContainText("镜子里的猫");
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-discovery.png")});
+  await dialog.getByRole("button", {name:"立绘", exact:true}).click();
+  await expect(dialog.locator(".fish-stage img")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   await hello.getByRole("button", {name:"换个话题"}).click();

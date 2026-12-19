@@ -458,6 +458,7 @@ export async function installApiFixture(
     session?: { row: SessionRow; detail: SessionDetail };
     learningResume?: Record<string, unknown>;
     failNextChat?: boolean;
+    reply?: string;
   } = {},
 ): Promise<ApiFixtureState> {
   await page.addInitScript((noticeKey) => {
@@ -485,7 +486,7 @@ export async function installApiFixture(
     const request = route.request();
     const path = new URL(request.url()).pathname;
 
-    if (["nahida", "march7", "firefly", "keqing", "dafeiyu", "dafeiyu_chibi", "dafeiyu_standing"].some(role => path === `/assets/avatars/${role}.png`)) {
+    if (["nahida", "march7", "firefly", "keqing", "dafeiyu", "dafeiyu_chibi", "dafeiyu_standing", "dafeiyu_moods"].some(role => path === `/assets/avatars/${role}.png`)) {
       await route.fulfill({
         status: 200,
         contentType: "image/png",
@@ -774,7 +775,7 @@ export async function installApiFixture(
       const turnId = String(payload.turn_id ?? `turn-browser-${state.chatAttempts}`);
       const retry = Boolean(payload.retry_of_turn_id);
       const taskIntent = taskIntentFor(question, existing);
-      const reply = replyFor(question, retry);
+      const reply = options.reply ?? replyFor(question, retry);
       const learningState = taskIntent === "learn"
         ? {
             protocol: "socratic",
@@ -790,7 +791,7 @@ export async function installApiFixture(
           }
         : {};
       const responseRoute = {
-        role: "nahida",
+        role: payload.selected_role === "dafeiyu" ? "dafeiyu" : "nahida",
         mode: taskIntent === "learn" ? "苏格拉底" : "auto",
         model_profile: "flash",
         task_contract: {
