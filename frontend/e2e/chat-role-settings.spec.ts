@@ -68,6 +68,35 @@ test("fish reacts to the finished answer without changing the text", async ({pag
   await expect(message.first().locator(".fish-face")).toHaveAttribute("data-mood", "sheepish");
 });
 
+test("a playful observation keeps its own face after an uncertain follow-up", async ({page}, info) => {
+  const options = {reply: "冠军拍下的不是领奖台，而是那些正把他框进镜头的人——镜头对调，主角和观众的身份瞬间互换。"};
+  await installApiFixture(page, options);
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  const input = page.getByLabel("输入学习问题");
+  const messages = page.getByRole("article", {name:"大肥鱼的消息"});
+  await input.fill("图里所有人都在给冠军拍照，唯独冠军举起相机拍观众。说说你发现的有趣细节，一句话。");
+  await input.press("Enter");
+  await expect(messages.first().getByText(options.reply, {exact:true})).toBeVisible();
+  const face = messages.first().locator(".fish-face");
+  await expect(face).toHaveAttribute("data-mood", "discovery");
+  await face.evaluate(async node => {
+    const image = new Image();
+    image.src = getComputedStyle(node).backgroundImage.slice(5, -2);
+    await image.decode();
+  });
+  options.reply = "看不清，也许是两个人的位置对调了。";
+  await input.fill("另一张照片有什么有趣的细节？");
+  await input.press("Enter");
+  await expect(messages.nth(1).getByText(options.reply, {exact:true})).toBeVisible();
+  await expect(messages.nth(1).locator(".fish-face")).toHaveCount(0);
+  await expect(face).toHaveAttribute("data-mood", "discovery");
+  if (process.env.UI_EVIDENCE_DIR) {
+    await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-observation.png")});
+  }
+});
+
 test("fish starts locally, switches topic and only drafts when asked", async ({page}, info) => {
   await installApiFixture(page);
   const sent: string[] = [];

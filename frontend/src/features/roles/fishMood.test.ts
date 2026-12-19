@@ -37,6 +37,37 @@ describe("fish expressions", () => {
     "does not act out the text when the user says %s", question => {
       expect(fishMoodFor({ ...answer, content: "是我看岔了。" }, false, null, question)).toBeUndefined();
     });
+  it.each([
+    ["图里所有人都在给冠军拍照，唯独冠军举起相机拍观众。说说你发现的有趣细节，一句话。",
+      "冠军拍下的不是领奖台，而是那些正把他框进镜头的人——镜头对调，主角和观众的身份瞬间互换。"],
+    ["全班都交卷了，只剩老师还在答题。你觉得这个梗好笑在哪里？一句话。",
+      "卷子本来就是老师出的，现在却要跟学生一起“答题”，交卷顺序一颠倒，老师成了最后那个被考试的人。"],
+    ["这张合照有什么好玩的？", "看右下角。原来负责拍照的人也在水壶的倒影里。"],
+    ["快看窗台上的花。", "咦，昨天还合着的花苞竟然开了。"],
+    ["仔细看，发现什么没有？", "最妙的是，钟摆停了，影子还在走。"],
+  ])("notices a detail without requiring a catchphrase in %s", (question, content) => {
+    expect(fishMoodFor({ ...answer, content }, false, null, question)).toBe("discovery");
+  });
+  it.each([
+    ["有什么有趣的细节？", "我没看清。"],
+    ["这个梗怎么理解？", "有人说“两个角色互换了”。"],
+    ["我要怎么改？", "把两个参数的位置互换。"],
+    ["你觉得这张图好玩吗？", "看不清，也许是两个人的身份互换了。"],
+    ["照片里有什么有趣的细节？", "应该是两个孩子的位置对调了吧。"],
+    ["有什么有趣的细节？", "重试还是失败了。原来文件已经损坏。"],
+    ["别开玩笑，今天家里出事了。", "咦，原来你在这里。"],
+    ["我家猫走丢了。", "咦，原来它跑出门了。"],
+    ["怎么回事？", "咦，我还以为已经修好了。"],
+    ["在吗", "咦，你也在。"],
+    ["哦", "咦，原来如此。"],
+    ["这是个有趣的细节。", "原来是这样。"],
+    ["你看到了什么？", "咦，原来是这样。你确定吗？"],
+    ["新闻里说了什么？", "我发现一个有趣的细节，但还没核实。"],
+    ["这段话有点意思。", "有个细节很有意思。可惜后来出了事故。"],
+    ["随便聊聊", "咦，可能只是我记错了。"],
+  ])("stays neutral for %s / %s", (question, content) => {
+    expect(fishMoodFor({ ...answer, content }, false, null, question)).toBeUndefined();
+  });
   it("only studies while actively researching, never guesses from a streaming sentence", () => {
     expect(fishMoodFor(answer, true)).toBeUndefined();
     expect(fishMoodFor(answer, true, reading)).toBe("studying");
