@@ -65,7 +65,7 @@ function Places({ card, onDraft }: Draft & { card: Extract<AnswerCard, { type: "
 
 export function AnswerCardView({ card, onDraft, onRestoreBase, sessionId }: { card: AnswerCard; onDraft?: (prompt: string, repair?: { id: string; revision: number }) => void; onRestoreBase?: (target: { id: string; revision: number; title: string }) => void; sessionId?: string }) {
   return <section className={`answer-card answer-card-${card.type}`} aria-label={card.title}>
-    {card.type !== "chart" && <h3>{card.title}</h3>}
+    {card.type !== "chart" && card.type !== "interactive" && <h3>{card.title}</h3>}
     {card.type === "interactive" ? <InteractiveDocument card={card} onDraft={onDraft} onRestoreBase={onRestoreBase} sessionId={sessionId} /> : card.type === "memory_lab" ? <MemoryLab card={card} /> : card.type === "performance_lab" ? <PerformanceLab card={card} /> : card.type === "evidence_lab" ? <EvidenceLab card={card} />
       : card.type === "plot" ? <Plot card={card} /> : card.type === "chart" ? <AnswerChart key={JSON.stringify(card)} card={card} onDraft={onDraft} /> : card.type === "media" ? <AnswerMedia key={card.src} card={card} onDraft={onDraft} /> : card.type === "image" ? <Picture card={card} /> : card.type === "map" ? <Places card={card} onDraft={onDraft} />
       : <><div className="answer-followups">{card.items.map((item, i) => <button type="button" key={i} disabled={!onDraft} onClick={() => onDraft?.(item.prompt)}>{item.label}<ArrowUpRight size={14} /></button>)}</div><small>选择后放入输入框，由你决定发送。</small></>}

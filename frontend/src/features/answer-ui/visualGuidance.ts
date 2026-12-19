@@ -1,7 +1,7 @@
 // These are small working extracts of the lessons' interaction patterns, not
 // alternative renderers. Model output still goes through the normal protocol.
-const steps = `<div class="sa-pair"><pre id="line"></pre><div class="sa-panel"><small id="count"></small><output id="value"></output></div></div>
-<div class="sa-actions"><button id="back">上一步</button><button class="sa-primary" id="next">下一步</button></div>
+const steps = `<div class="sa-pair"><pre id="line"></pre><div class="sa-panel"><output id="value"></output><div class="sa-trace" id="bars" aria-label="各步的 x 值"></div></div></div>
+<div class="sa-actions"><span class="sa-count" id="count"></span><button id="back">上一步</button><button class="sa-primary" id="next">下一步</button></div>
 <script>
 const rows=[["x = 2",2],["x += 3",5],["x *= 2",10]],get=id=>document.getElementById(id);
 let i=0;
@@ -12,10 +12,17 @@ function draw(){
    row.textContent=line;
    return row;
  }));
- get("count").textContent="第 "+(i+1)+" 步 · 当前值";
+ get("bars").replaceChildren(...rows.map(([,v],j)=>{
+   const bar=document.createElement("span");
+   bar.style.height=(j<=i?v*10:0)+"%";
+   if(j<=i)bar.appendChild(document.createElement("span")).textContent=v;
+   if(j===i)bar.setAttribute("aria-current","step");
+   return bar;
+ }));
+ get("count").textContent="第 "+(i+1)+" / "+rows.length+" 步";
  get("value").textContent="x = "+x;
  get("back").disabled=i===0;
- get("next").textContent=i===rows.length-1?"重置":"下一步";
+ get("next").textContent=i===rows.length-1?"再走一遍":"下一步";
  window.studyUI.setState({step:i+1,code,x});
 }
 get("next").addEventListener("click",()=>{i=(i+1)%rows.length;draw()});
@@ -23,21 +30,29 @@ get("back").addEventListener("click",()=>{i=Math.max(0,i-1);draw()});
 draw();
 </script>`;
 
-const motion = `<div class="sa-panel"><svg viewBox="0 0 200 62" role="img" aria-label="小球与平衡位置"><path d="M10 31H190M100 9V53" stroke="#96abbe" stroke-dasharray="2 2"/><path id="coil" fill="none" stroke="#416899" stroke-width="1.5"/><circle id="dot" cy="31" r="9" fill="#23755d"/></svg></div>
-<label>相位 φ <input id="phase" type="range" min="0" max="360" value="60"></label>
-<output class="sa-note" id="readout"></output><button id="reset">重置</button>
+const motion = `<div class="sa-panel sa-axis"><svg viewBox="0 0 200 78" role="img" aria-label="弹簧振子，中线为平衡位置">
+<path d="M6 16V52M1 23L6 18M1 31L6 26M1 39L6 34M1 47L6 42M1 55L6 50" stroke="#79908e"/>
+<path d="M20 65H180M20 63V68M180 63V68M100 62V69" stroke="#8ba39e"/>
+<path d="M100 6V62M20 34H180" stroke="#88a5a0" stroke-dasharray="2 2"/>
+<path id="coil" fill="none" stroke="#416694" stroke-width="1.7" stroke-linejoin="round"/>
+<path id="distance" stroke="#218364" stroke-width="2.4" stroke-linecap="round"/>
+<circle id="dot" cy="34" r="9" fill="#218364" stroke="#fff" stroke-width="1.4"/>
+</svg><div><span>−8</span><span>0</span><span>+8</span></div></div>
+<div class="sa-measure"><label>相位 φ <input id="phase" type="range" min="0" max="360" value="60"></label>
+<output class="sa-note" id="readout"></output></div>
 <script>
 const get=id=>document.getElementById(id);
 function draw(){
  const angle=+get("phase").value,x=8*Math.cos(angle*Math.PI/180);
  const cx=100+10*x;
  get("dot").setAttribute("cx",cx);
- get("coil").setAttribute("d","M6 31"+Array.from({length:12},(_,j)=>"L"+(6+(cx-6)*(j+1)/13)+" "+(j%2?25:37)).join("")+"L"+cx+" 31");
+ get("distance").setAttribute("d","M100 65H"+cx);
+ get("coil").setAttribute("d","M6 34"+Array.from({length:16},(_,j)=>"L"+(6+(cx-6)*(j+1)/17)+" "+(j%2?27:41)).join("")+"L"+cx+" 34");
  get("readout").textContent=angle+"° · 位移 "+x.toFixed(1)+" cm";
  window.studyUI.setState({angle,xCm:+x.toFixed(2)});
 }
 get("phase").addEventListener("input",draw);
-get("reset").addEventListener("click",()=>{get("phase").value=60;draw()});
+
 draw();
 </script>`;
 

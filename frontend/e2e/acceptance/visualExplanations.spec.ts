@@ -123,6 +123,7 @@ test("HTML source inspection preserves the running example and draft state", asy
   await expect(demo.locator(".current")).toHaveText("31");
   await region.scrollIntoViewIfNeeded();
   await page.screenshot({path:info.outputPath("demo.png"),animations:"disabled"});
+  await region.getByRole("button", {name:"更多交互操作"}).click();
   await region.getByText("查看 HTML 源码").click();
   await region.getByRole("button",{name:"复制 HTML 源码"}).click();
   expect(await page.locator("html").getAttribute("data-copied")).toBe(html);

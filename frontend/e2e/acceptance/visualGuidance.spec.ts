@@ -10,6 +10,7 @@ for (const [kind, question] of [
 ] as const) {
   test(`turn-specific presentation · ${kind}`,async ({page},info)=>{
     const session=makeLearningSession();
+    session.row.title=kind==="motion"?"弹簧振子的位移":kind==="steps"?"变量的变化":"日常对话";
     await installApiFixture(page,{session});
     await seedWorkspaceRecovery(page,session.row.session_id);
     await page.addInitScript(({sessionId})=>{
@@ -21,7 +22,7 @@ for (const [kind, question] of [
         const body=JSON.parse(String(init.body));
         const prompt=JSON.parse(body.conversation_instruction.replace("__STUDY_AGENT_TURN_CONTEXT_V1__","")).turn_context;
         calls.push(prompt);
-        const html=prompt.match(/<div class="sa-(?:panel|pair)">[\s\S]*?<\/script>/)?.[0];
+        const html=prompt.match(/<div class="sa-(?:panel|pair)[^"]*">[\s\S]*?<\/script>/)?.[0];
         const card={type:"interactive",id:"example",revision:1,html,
           title:html?.includes("rows[i]")?"三行代码里的 x":"从相位读出位移",
           summary:html?.includes("rows[i]")?"高亮行刚刚执行完，观察 x 的值。":"拖动相位滑块，观察小球相对平衡位置的位移。"};
@@ -59,7 +60,9 @@ for (const [kind, question] of [
       await frame.locator("#next").click();
       await frame.locator("#next").click();
       await expect(frame.locator("#value")).toContainText("x = 10");
-      await expect(frame.locator("#next")).toHaveText("重置");
+      await expect(frame.locator("#next")).toHaveText("再走一遍");
+      await expect(frame.locator("#bars > span")).toHaveText(["2","5","10"]);
+      await expect(frame.locator("#bars [aria-current]")).toHaveText("10");
       const layout = await frame.locator(".sa-pair").evaluate(n=>{
         const [a,b] = Array.from(n.children,child=>child.getBoundingClientRect());
         return {width:n.clientWidth, sideBySide:a.right<=b.left && a.top===b.top,
@@ -68,15 +71,37 @@ for (const [kind, question] of [
       expect(layout.width<502 ? layout.stacked : layout.sideBySide).toBe(true);
     }else{
       await expect(frame.locator("#readout")).toContainText("4.0 cm");
+      const drift = await frame.locator(".sa-axis").evaluate(panel=>{
+        const plot = panel.querySelector("svg")!.getBoundingClientRect();
+        return Array.from(panel.querySelectorAll("span"), (label,i)=>{
+          const box=label.getBoundingClientRect();
+          const tick=plot.left+plot.width*[0.1,0.5,0.9][i];
+          return Math.abs(box.left+box.width/2-tick);
+        });
+      });
+      expect(drift).toHaveLength(3);
+      expect(Math.max(...drift)).toBeLessThan(1);
       await frame.locator("#phase").fill("180");
       await expect(frame.locator("#dot")).toHaveAttribute("cx","20");
-      await expect(frame.locator("#coil")).toHaveAttribute("d",/L20 31$/);
+      await expect(frame.locator("#coil")).toHaveAttribute("d",/L20 34$/);
       await expect(frame.locator("#readout")).toContainText("-8.0 cm");
-      await frame.locator("#reset").click();
+      await expect(frame.locator("#distance")).toHaveAttribute("d","M100 65H20");
+      await card.getByRole("button",{name:"重置",exact:true}).click();
       await expect(frame.locator("#phase")).toHaveValue("60");
     }
     expect(await frame.locator("body").evaluate(b=>b.scrollWidth<=b.clientWidth)).toBe(true);
+    const more=card.getByRole("button",{name:"更多交互操作"});
+    await expect(card.getByText("查看 HTML 源码")).toBeHidden();
+    await more.press("Enter");
+    await expect(card.getByText("查看 HTML 源码")).toBeVisible();
+    await more.press("Enter");
+    await expect(card.getByText("查看 HTML 源码")).toBeHidden();
+    await more.evaluate(button=>button.blur());
+    await page.mouse.move(0,0);
     await card.scrollIntoViewIfNeeded();
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+      await card.screenshot({path:info.outputPath(kind+"-card.png"),animations:"disabled"});
+    }
     await page.screenshot({path:info.outputPath(kind+".png"),animations:"disabled"});
     await card.getByRole("button",{name:"带着当前状态继续问"}).click();
     await expect(input).toHaveValue(kind==="steps"?/"x":10/:/"angle":60/);

@@ -709,6 +709,7 @@ describe("continuing from an older generated version", () => {
       panelElement({ setInput, messages: [{ role: "assistant", content }] })
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "更多交互操作" }));
     fireEvent.click(screen.getByRole("button", { name: "以此版本为基础继续" }));
 
     expect(setInput).toHaveBeenCalledWith(expect.stringContaining("版本 2"));
@@ -723,6 +724,7 @@ describe("continuing from an older generated version", () => {
     const { container } = renderPanel({ isSending: true, canSteer: true, canQueue: true,
       input: "repair draft", onQueue: queue, onSubmit: submit,
       messages: [{ role: "assistant", content }, { role: "assistant", content: "Working" }] });
+    fireEvent.click(screen.getByRole("button", { name: "更多交互操作" }));
     fireEvent.click(screen.getByRole("button", { name: "以此版本为基础继续" }));
     expect(screen.getByRole("button", { name: "追加要求" })).toBeDisabled();
     fireEvent.change(screen.getByRole("combobox", { name: "追加方式" }), { target: { value: "queue" } });
