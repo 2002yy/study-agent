@@ -40,8 +40,9 @@ for (const [role, label] of [["march7", "三月七"], ["keqing", "刻晴"], ["na
 }
 
 test("fish reacts to the finished answer without changing the text", async ({page}, info) => {
-  const reply = "我看岔了，那个按钮写的是预约，还不能下载。";
-  await installApiFixture(page, {reply});
+  const reply = "哦，是我看岔了——那个按钮写的是预约，还不能下载。";
+  const options = { reply };
+  await installApiFixture(page, options);
   await page.goto("/");
   await page.getByRole("button", {name:"对话设置", exact:true}).click();
   await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
@@ -59,6 +60,12 @@ test("fish reacts to the finished answer without changing the text", async ({pag
     await image.decode();
   });
   if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-correction.png")});
+  options.reply = "我看岔了，现在还不能下载。";
+  await input.fill("帮我写一句回复给朋友。");
+  await input.press("Enter");
+  await expect(message.nth(1).getByText(options.reply, {exact:true})).toBeVisible();
+  await expect(message.nth(1).locator(".fish-face")).toHaveCount(0);
+  await expect(message.first().locator(".fish-face")).toHaveAttribute("data-mood", "sheepish");
 });
 
 test("fish starts locally, switches topic and only drafts when asked", async ({page}, info) => {

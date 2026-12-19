@@ -212,6 +212,8 @@ def split_discussion_prompt(role_prompt: str, *, focus: str) -> tuple[str, str]:
     if focus == "闲聊":
         guidance.append("对方只是分享时，回应他实际说出的细节，不补写未提到的经历、症状或周围环境。无需诊断或布置任务。只想聊天时，把有意思的那一点说出来就可以停。不要顺手补一段教程、操作建议或排查问题。")
     elif focus == "短评":
+        # Flash can echo the scene selector as a literal prefix to a one-line review.
+        guidance = [line.removeprefix("短评｜") for line in guidance]
         # Put the role's example next to the final instruction, after the common constraints.
         guidance.insert(0, (
             "像朋友发来的语音，只挑一个具体细节，说出你自己的判断。换个名字仍然通用就重新找细节。"

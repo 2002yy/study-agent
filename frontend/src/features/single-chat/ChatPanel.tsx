@@ -710,6 +710,9 @@ export function ChatPanel(props: ChatPanelProps) {
           </section> : null}
           {displayMessages.map((message, index) => {
             const active = index === activeAssistant;
+            const previous = displayMessages[index - 1];
+            const question = previous?.role === "user" && (!message.turnId || previous.turnId === message.turnId)
+              ? previous.content : "";
             const progress = message.researchProgress ?? (active ? researchProgress : null);
             const pendingFish = active && props.selectedRole === "dafeiyu" && message.avatarRole === "auto" &&
               (!message.turnStatus || message.turnStatus === "streaming");
@@ -721,7 +724,7 @@ export function ChatPanel(props: ChatPanelProps) {
             return (
               <article aria-label={`${label}的消息`} data-speaker={avatarRole} className={`message ${message.role}`} key={`${message.role}-${index}`}>
                 <RoleAvatar fallback={message.role === "user" ? "user" : "assistant"} roleId={avatarRole}
-                  mood={avatarRole === "dafeiyu" ? fishMoodFor(message, active, progress) : undefined} />
+                  mood={avatarRole === "dafeiyu" ? fishMoodFor(message, active, progress, question) : undefined} />
                 <div className="message-header">
                   <span className="message-author">{label}</span>
                 </div>

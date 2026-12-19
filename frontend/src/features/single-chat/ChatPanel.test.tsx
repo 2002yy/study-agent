@@ -141,6 +141,13 @@ it("keeps the fish research expression on the pending reply across supplements a
   rerender(panelElement({ selectedRole: "nahida", messages: [...messages.slice(0, 2),
     { role: "assistant", avatarRole: "dafeiyu", turnStatus: "completed", content: "有个细节很有意思，旧版也有这个按钮。" }] }));
   expect(faces()).toEqual(["proud", "discovery"]);
+  rerender(panelElement({ messages: [
+    { role: "user", content: "帮我写一句回复", turnId: "one" },
+    { role: "assistant", avatarRole: "dafeiyu", content: "我看岔了。", turnId: "one" },
+    { role: "user", content: "说中了，真是旧地图的灯。", turnId: "two" },
+    { role: "assistant", avatarRole: "dafeiyu", content: "灯是你关的。嘿，这回算我猜中了。", turnId: "two" },
+  ] }));
+  expect(faces()).toEqual(["proud"]);
 });
 
 describe("continuous conversation input", () => {

@@ -376,7 +376,8 @@ def test_role_comment_keeps_evidence_without_turning_into_a_lesson(role, cue, qu
         question, build_role_prompt(role), "普通", {}, runtime_modes=RuntimeModes(),
         rag_context=evidence, pedagogy_plan=plan, learning_state=state,
     )[0]["content"]
-    assert system.count("｜") == 1 and "短评｜" in system and cue in system
+    assert "｜" not in system and system.count(cue) == 1
+    assert "像朋友发来的语音" in system
     assert "生动教学：场景与问题" not in system and "[Pedagogy turn plan]" in system
     assert "剧透边界" in system and "原意一个也不能改" in system
     assert "换个名字" in system and "复活币" not in system and "拆卸标签" not in system
@@ -397,7 +398,8 @@ def test_comment_does_not_replace_other_intents(mode, question):
     system = build_messages(
         question, build_role_prompt("nahida"), mode, {}, runtime_modes=RuntimeModes(),
     )[0]["content"]
-    assert "短评｜" not in system
+    assert "像朋友发来的语音" not in system
+    assert "谁比谁多知道了一点" not in system
 
 def test_fish_is_opt_in_and_respects_auto_and_explicit_keep():
     for selected, keep, fish in [

@@ -129,6 +129,10 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
         assert "你是大肥鱼" in first_wire and "你是大肥鱼" in second_wire
         assert "顺着新信息改判断" not in first_wire
         assert "顺着新信息改判断" in second_wire
+        assert "别故意犯错装迷糊" in first_wire
+        assert "对方证实你先前给的线索" not in first_wire
+        assert "对方证实你先前给的线索" in second_wire
+        assert "刚邀过功就收住" in second_wire
     assert expected_material in first_wire
     assert (
         "image_url" not in first_wire
