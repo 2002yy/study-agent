@@ -144,7 +144,7 @@ function buildChatPayload(userInput: string, history: ChatMessage[], options: Ch
     selected_skill_ids: options.scene && options.scene !== "single" ? [] : consumePendingSkillSelection(),
     selected_role: options.chatSettings.selectedRole,
     selected_mode: options.chatSettings.selectedMode,
-    selected_model: options.chatSettings.selectedModel,
+    selected_model: "flash",
     relationship_mode: options.chatSettings.relationshipMode,
     scene: options.scene ?? "single",
     conversation_instruction: options.conversationInstruction ?? "",
@@ -335,7 +335,7 @@ export async function createWechatOpening(chatSettings: ChatSettings, groupThrea
     method: "POST",
     body: JSON.stringify({
       selected_role: chatSettings.selectedRole,
-      selected_model: chatSettings.selectedModel,
+      selected_model: "flash",
       relationship_mode: chatSettings.relationshipMode,
       performance_mode: null,
       group_thread_id: groupThreadId
@@ -370,7 +370,7 @@ function buildWechatPayload(
   return {
     message,
     group_thread_id: options.groupThreadId,
-    selected_model: options.chatSettings.selectedModel,
+    selected_model: "flash",
     relationship_mode: options.chatSettings.relationshipMode,
     performance_mode: null,
     rag_enabled: options.ragEnabled,

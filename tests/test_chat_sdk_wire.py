@@ -34,8 +34,9 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
     for key, value in {
         "LLM_PROVIDER_PROFILE": "deepseek",
         "DEEPSEEK_API_KEY": "offline-fake",
-        "DEEPSEEK_MODEL_FLASH_NAME": "deepseek-flash",
-        "DEEPSEEK_MODEL_PRO_NAME": "deepseek-flash",
+        "DEEPSEEK_MODEL_FLASH_NAME": "deepseek-v4-pro",
+        "DEEPSEEK_MODEL_PRO_NAME": "deepseek-v4-pro",
+        "DEEPSEEK_DEFAULT_MODEL_PROFILE": "pro",
         "DEEPSEEK_BASE_URL": "https://offline.invalid/v1",
         "STUDY_AGENT_SETTLEMENT_ADMISSION": "0",
     }.items():
@@ -87,7 +88,7 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
             thread_id="thread-a",
             selected_role="nahida",
             selected_mode="普通",
-            selected_model="flash",
+            selected_model="pro",
             performance_mode="fast",
             context_mode="none",
             rag_enabled=False,
@@ -121,6 +122,7 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
         )
         service.generate(second)
     assert len(captured) == 2
+    assert all(body["model"] == "deepseek-flash" for body in captured)
     first_wire = json.dumps(captured[0]["messages"], ensure_ascii=False)
     second_wire = json.dumps(captured[1]["messages"], ensure_ascii=False)
     assert expected_material in first_wire

@@ -13,6 +13,8 @@ from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
 from dotenv import load_dotenv
 
+from src.constants import FLASH_MODEL_ID
+from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
 from src.llm_vision import has_image_parts, request_prompt_upper
@@ -213,6 +215,10 @@ def get_provider_settings(provider_profile: str | None = None) -> ProviderSettin
         "DEFAULT_MODEL_PROFILE",
         default="flash",
     ).lower()
+    if profile_name == "deepseek":
+        # Never interpret a stale .env profile or a model alias as permission to switch.
+        flash_model = pro_model = FLASH_MODEL_ID
+        default_profile = "flash"
     timeout_seconds = _env_float(
         _provider_env_name(profile_name, "TIMEOUT_SECONDS"),
         "LLM_TIMEOUT_SECONDS",
@@ -254,12 +260,18 @@ def get_provider_settings(provider_profile: str | None = None) -> ProviderSettin
     )
 
 
+def _generation_settings(provider_profile: str | None) -> ProviderSettings:
+    if _normalize_provider_profile(provider_profile) != "deepseek":
+        raise SpendConfigurationError("Study Agent requires DeepSeek Flash.")
+    return get_provider_settings(provider_profile)
+
+
 def get_client(provider_profile: str | None = None):
     global _client, _client_signature
 
     from openai import OpenAI
 
-    settings = get_provider_settings(provider_profile)
+    settings = _generation_settings(provider_profile)
     signature = (
         settings.api_key,
         settings.base_url,
@@ -284,7 +296,7 @@ def get_async_client(provider_profile: str | None = None):
 
     from openai import AsyncOpenAI
 
-    settings = get_provider_settings(provider_profile)
+    settings = _generation_settings(provider_profile)
     signature = (
         settings.api_key,
         settings.base_url,
@@ -311,7 +323,9 @@ def get_model_name(
     settings = get_provider_settings(provider_profile)
     profile = (model_profile or settings.default_profile).strip().lower()
     if profile == "pro":
-        return settings.pro_model
+        # App-level legacy selections are normalized earlier. Reject direct
+        # attempts here, before reserving or sending a request.
+        raise SpendConfigurationError("Pro is disabled. Use DeepSeek Flash.")
     if profile == "flash":
         return settings.flash_model
     raise RuntimeError(f"Unsupported model profile: {profile}")
@@ -459,6 +473,9 @@ def _build_request_kwargs(
         kwargs["response_format"] = resolved_response_format
     # Include the full wire payload in the reservation before sending.
     if extra_body is not None:
+        # The SDK merges extra_body after named parameters.
+        if "model" in extra_body:
+            raise SpendConfigurationError("A request cannot override the model.")
         kwargs["extra_body"] = dict(extra_body)
     if tools is not None:
         kwargs["tools"] = tools

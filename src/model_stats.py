@@ -83,14 +83,6 @@ def estimate_tokens(text: str) -> int:
 
 
 def suggest_model_by_rules(user_input: str, performance_mode: str = "standard") -> str:
-    # Legacy mode argument remains readable; task signals determine the model.
-    text = user_input.lower()
-    pro_keywords = ["论文", "代码", "bug", "方案", "架构", "原理", "机制"]
-    flash_keywords = ["复盘", "总结", "简单", "闲聊", "入门"]
-    pro_score = sum(1 for kw in pro_keywords if kw in text)
-    flash_score = sum(1 for kw in flash_keywords if kw in text)
-    if pro_score > flash_score or len(text) > 200:
-        return "pro"
     return "flash"
 
 

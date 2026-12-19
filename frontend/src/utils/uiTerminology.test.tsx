@@ -91,9 +91,9 @@ describe("product Chinese terminology at rendering boundaries", () => {
       ragSettings={RAG_SETTINGS_DEFAULTS} setRagSettings={vi.fn()} onSaveSettings={vi.fn()} isSavingSettings={false}
       onLoadRole={vi.fn()} roleDetail={null} keepCurrentRole={false} setKeepCurrentRole={vi.fn()}
       conversationInstruction="" setConversationInstruction={vi.fn()} isSending={false} refresh={vi.fn()} lastChat={null} />);
-    cleanText(view.container);
-    expect(view.container.querySelector('option[value="flash"]')).toHaveTextContent("快速档");
-    expect(view.container.querySelector('option[value="pro"]')).toHaveTextContent("高质量档");
+    expect(view.container.textContent?.replace("DeepSeek Flash", "")).not.toMatch(forbidden);
+    expect(view.container.querySelector('option[value="flash"]')).toHaveTextContent("DeepSeek Flash");
+    expect(view.container.querySelector('option[value="pro"]')).toBeNull();
     expect(view.container).toHaveTextContent("回车键");
   });
   it("renders learning confirmation without internal evaluation names", () => {

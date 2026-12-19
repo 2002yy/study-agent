@@ -2,11 +2,12 @@ import { expect, test } from "@playwright/test";
 import { installApiFixture } from "../api-fixture";
 import { noHorizontalOverflow } from "../journey-metrics";
 
-test("memory scope survives settings roundtrip without changing the selected model or speed", async ({ page }, info) => {
+test("memory scope survives settings roundtrip with Flash locked despite legacy Pro settings", async ({ page }, info) => {
   await installApiFixture(page);
   const firstSettings = page.waitForResponse(response => new URL(response.url()).pathname === "/runtime/settings");
   await page.goto("/");
   const runtime = await (await firstSettings).json();
+  runtime.settings.selected_model = "pro";
   const writes: Record<string, unknown>[] = [];
   await page.route("**/runtime/settings", async route => {
     if (route.request().method() === "PATCH") {
@@ -27,20 +28,20 @@ test("memory scope survives settings roundtrip without changing the selected mod
   const settings = page.getByRole("region", { name: "学习设置" });
   const model = settings.getByRole("combobox", { name: "模型档位", exact: true });
   const scope = settings.getByRole("combobox", { name: "个人记忆读取范围", exact: true });
-  await model.selectOption("pro");
+  await expect(model).toBeDisabled();
   await scope.selectOption("deep");
-  await expect(model).toHaveValue("pro");
+  await expect(model).toHaveValue("flash");
   await scope.selectOption("none");
-  await expect(model).toHaveValue("pro");
+  await expect(model).toHaveValue("flash");
   await settings.getByRole("button", { name: "设为全局默认", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].context_mode).toBe("none");
-  expect(writes[0].selected_model).toBe("pro");
+  expect(writes[0].selected_model).toBe("flash");
   expect(writes[0]).not.toHaveProperty("performance_mode");
   await page.reload();
   await openSettings();
   await expect(scope).toHaveValue("none");
-  await expect(model).toHaveValue("pro");
+  await expect(model).toHaveValue("flash");
   await scope.scrollIntoViewIfNeeded();
   expect(await noHorizontalOverflow(page)).toBe(true);
   await page.screenshot({ path: info.outputPath("none-settings-restored.png"), fullPage: true });
@@ -51,7 +52,7 @@ test("memory scope survives settings roundtrip without changing the selected mod
   const payload = (await sent).postDataJSON();
   expect(payload.context_mode).toBe("none");
   expect(payload.performance_mode).toBeNull();
-  expect(payload.selected_model).toBe("pro");
+  expect(payload.selected_model).toBe("flash");
   expect(await noHorizontalOverflow(page)).toBe(true);
   await page.screenshot({ path: info.outputPath("none-chat-payload.png"), fullPage: true });
 });

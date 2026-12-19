@@ -15,6 +15,10 @@ The handoff owns the current batch and exact state; this section owns the
 state from another worktree, a feature branch, or old chat messages. Use
 the current checked-out commit and verify whether it contains this policy.
 
+**长期模型约束（用户决定）**：Study Agent 实际对话、研究、视觉、后台生成和付费实验只用
+`deepseek-flash`。直到 DeepSeek 发布新版 Pro 后再评估，不按日期、任务难度、环境变量
+或失败重试自动解锁。保留历史用量归属和离线模拟能力。此规则不授予付费权限。
+
 **Two loops:** the Static Loop verifies deterministic code/UI/contract behavior
 without paid model calls; the Dynamic Loop uses consented, budgeted real user
 tasks to compare Study Agent with ChatGPT and independently verifiable truth.

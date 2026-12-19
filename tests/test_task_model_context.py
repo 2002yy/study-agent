@@ -7,14 +7,14 @@ from src.router import route_request
 
 
 @pytest.mark.parametrize("legacy_mode", ["fast", "standard", "deep"])
-def test_auto_model_follows_task_and_explicit_choice_wins(legacy_mode):
+@pytest.mark.parametrize("selection", ["auto", "flash", "pro"])
+def test_all_tasks_and_legacy_selections_use_flash(legacy_mode, selection):
     modes = RuntimeModes(performance_mode=legacy_mode)
-    for question, expected in [("谢谢", "flash"), ("排查代码报错", "pro")]:
-        result = route_request(question, "auto", "auto", "auto", modes)
-        assert result["model_profile"] == expected
-        override = route_request(question, "auto", "auto", "flash", modes)
-        assert override["model_profile"] == "flash"
-    assert suggest_model_by_rules("分析架构代码", legacy_mode) == "pro"
+    for question in ["谢谢", "排查代码报错", "分析架构代码" * 50]:
+        result = route_request(question, "auto", "auto", selection, modes)
+        assert result["model_profile"] == "flash"
+        assert not result["manual_override"]
+    assert suggest_model_by_rules("分析架构代码", legacy_mode) == "flash"
     assert suggest_model_by_rules("简单闲聊", legacy_mode) == "flash"
     assert build_runtime_profile(modes).preferred_model is None
     assert build_runtime_profile(modes).context_mode == "light"

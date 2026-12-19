@@ -62,6 +62,8 @@ WECHAT_MODE_ICONS = {
 
 ROLE_OPTIONS = ["auto", "march7", "keqing", "nahida", "firefly"]
 MODE_OPTIONS = ["auto", "普通", "苏格拉底", "费曼", "项目"]
+FLASH_MODEL_ID = "deepseek-flash"
+# Accept legacy settings on input only.
 MODEL_OPTIONS = ["auto", "flash", "pro"]
 PERFORMANCE_OPTIONS = ["fast", "standard", "deep"]
 ENTRY_OPTIONS = ["wechat", "single"]

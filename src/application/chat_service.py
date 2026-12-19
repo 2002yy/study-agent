@@ -2860,7 +2860,7 @@ def _session_settings(command: ChatCommand, context_mode: str) -> dict[str, Any]
     return {
         "selectedRole": command.selected_role,
         "selectedMode": command.selected_mode,
-        "selectedModel": command.selected_model,
+        "selectedModel": "flash",
         "relationshipMode": command.relationship_mode,
         "contextMode": context_mode,
         "ragEnabled": command.rag_enabled,

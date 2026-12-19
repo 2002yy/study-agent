@@ -3,9 +3,7 @@
 Contract (PROJECT_STATUS section 12, decisions 6 + acceptance gate 6):
 image bytes leave the machine only through this module, only when the
 independent attachment_vision_enabled setting is on, and every call is
-audited as purpose="image_description". The model id defaults to
-deepseek-v4-flash-vision-exp and can be overridden with
-DEEPSEEK_MODEL_VISION_NAME.
+audited as purpose="image_description". Image descriptions use the same pinned Flash model as chat.
 """
 
 from __future__ import annotations
@@ -17,13 +15,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError, SpendLimitExceeded
 from src.llm_usage import record_usage
 
 #: ``deepseek-flash`` (DeepSeek-V4.1-Flash-1017) understands images natively.
 #: The old ``deepseek-v4-flash-vision-exp`` id is retired: it is only forwarded
 #: to V4.1-Flash, so a run must not depend on it.
-DEFAULT_VISION_MODEL = "deepseek-flash"
+DEFAULT_VISION_MODEL = FLASH_MODEL_ID
 # Output cap for one image description; also the spend-reservation bound.
 _VISION_MAX_TOKENS = 1200
 
@@ -39,10 +38,10 @@ class VisionDescriptionError(RuntimeError):
 
 
 def vision_model_name() -> str:
-    return (
-        os.getenv("DEEPSEEK_MODEL_VISION_NAME", "").strip()
-        or DEFAULT_VISION_MODEL
-    )
+    configured = os.getenv("DEEPSEEK_MODEL_VISION_NAME", "").strip()
+    if configured and configured != DEFAULT_VISION_MODEL:
+        raise SpendConfigurationError("Image descriptions require DeepSeek Flash.")
+    return DEFAULT_VISION_MODEL
 
 
 def _data_url(image_path: Path) -> str:
@@ -77,14 +76,15 @@ def describe_image_with_deepseek(
         # any request is sent (image payload charged as a conservative proxy).
         from src.llm_spend_guard import require_allowed_model, reserve_call
 
-        require_allowed_model(vision_model_name(), purpose="vision:image_description")
+        model = vision_model_name()
+        require_allowed_model(model, purpose="vision:image_description")
         reserve_call(
             # base64 expands by ~4/3; x2 is a deliberately conservative proxy.
             prompt_chars=len(_DESCRIPTION_PROMPT) + image_path.stat().st_size * 2,
             max_tokens=_VISION_MAX_TOKENS,
             attempts=max(1, client.max_retries + 1),
             purpose="vision:image_description",
-            model=vision_model_name(),
+            model=model,
             request_key=request_key,
         )
 
@@ -109,7 +109,6 @@ def describe_image_with_deepseek(
                 ],
             }
         ]
-        model = vision_model_name()
         started = time.monotonic()
         response = api.chat.completions.create(
             model=model,

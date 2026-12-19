@@ -11,33 +11,6 @@ on:
         options:
           - smoke
           - full
-      provider_profile:
-        description: "Study Agent provider profile"
-        required: true
-        default: "volcengine"
-        type: choice
-        options:
-          - volcengine
-          - openai
-          - deepseek
-          - openrouter
-          - siliconflow
-      model_profile:
-        description: "Study Agent model profile"
-        required: true
-        default: "pro"
-        type: choice
-        options:
-          - pro
-          - flash
-      model_name:
-        description: "Exact provider model name or Volcengine Model/Endpoint ID"
-        required: true
-        type: string
-      base_url:
-        description: "Optional OpenAI-compatible base URL override"
-        required: false
-        type: string
       cost_cny:
         description: "Optional verified full-run cost in CNY; never inferred from tokens"
         required: false
@@ -56,10 +29,7 @@ jobs:
     timeout-minutes: 30
     env:
       SELECTED_REPLAY_SCOPE: ${{ inputs.replay_scope }}
-      SELECTED_PROVIDER: ${{ inputs.provider_profile }}
-      SELECTED_MODEL_PROFILE: ${{ inputs.model_profile }}
-      SELECTED_MODEL_NAME: ${{ inputs.model_name }}
-      SELECTED_BASE_URL: ${{ inputs.base_url }}
+      SELECTED_PROVIDER: deepseek
       SELECTED_COST_CNY: ${{ inputs.cost_cny }}
       SMOKE_CASE_ID: clean_requests_session
 
@@ -80,78 +50,14 @@ jobs:
         id: replay
         shell: bash
         env:
-          KEY_OPENAI: ${{ secrets.OPENAI_API_KEY }}
-          KEY_DEEPSEEK: ${{ secrets.DEEPSEEK_API_KEY }}
-          KEY_OPENROUTER: ${{ secrets.OPENROUTER_API_KEY }}
-          KEY_SILICONFLOW: ${{ secrets.SILICONFLOW_API_KEY }}
-          KEY_VOLCENGINE: ${{ secrets.VOLCENGINE_API_KEY }}
-          KEY_ARK: ${{ secrets.ARK_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: https://api.deepseek.com/v1
+          DEEPSEEK_MODEL_FLASH_NAME: deepseek-flash
         run: |
           set -euo pipefail
-
-          case "$SELECTED_MODEL_NAME" in
-            *$'\n'*|*$'\r'*)
-              echo "Model name must be a single line." >&2
-              exit 2
-              ;;
-          esac
-          case "$SELECTED_BASE_URL" in
-            *$'\n'*|*$'\r'*)
-              echo "Base URL must be a single line." >&2
-              exit 2
-              ;;
-          esac
-
-          case "$SELECTED_PROVIDER" in
-            volcengine)
-              selected_key="$KEY_VOLCENGINE"
-              if [ -z "$selected_key" ]; then
-                selected_key="$KEY_ARK"
-              fi
-              default_base_url="https://ark.cn-beijing.volces.com/api/v3"
-              ;;
-            openai)
-              selected_key="$KEY_OPENAI"
-              default_base_url="https://api.openai.com/v1"
-              ;;
-            deepseek)
-              selected_key="$KEY_DEEPSEEK"
-              default_base_url="https://api.deepseek.com/v1"
-              ;;
-            openrouter)
-              selected_key="$KEY_OPENROUTER"
-              default_base_url="https://openrouter.ai/api/v1"
-              ;;
-            siliconflow)
-              selected_key="$KEY_SILICONFLOW"
-              default_base_url="https://api.siliconflow.cn/v1"
-              ;;
-            *)
-              echo "Unsupported provider profile." >&2
-              exit 2
-              ;;
-          esac
-
-          if [ -z "$selected_key" ]; then
-            echo "The selected provider credential is not configured for this repository." >&2
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "DeepSeek credentials are missing." >&2
             exit 2
-          fi
-
-          resolved_base_url="$SELECTED_BASE_URL"
-          if [ -z "$resolved_base_url" ]; then
-            resolved_base_url="$default_base_url"
-          fi
-
-          export LLM_PROVIDER_PROFILE="$SELECTED_PROVIDER"
-          export OPENAI_API_KEY="$selected_key"
-          export OPENAI_BASE_URL="$resolved_base_url"
-          export MODEL_FLASH_NAME="$SELECTED_MODEL_NAME"
-          export MODEL_PRO_NAME="$SELECTED_MODEL_NAME"
-          if [ "$SELECTED_PROVIDER" = "volcengine" ]; then
-            export VOLCENGINE_API_KEY="$selected_key"
-            export VOLCENGINE_BASE_URL="$resolved_base_url"
-            export VOLCENGINE_MODEL_FLASH_NAME="$SELECTED_MODEL_NAME"
-            export VOLCENGINE_MODEL_PRO_NAME="$SELECTED_MODEL_NAME"
           fi
 
           scope_args=()
@@ -162,9 +68,7 @@ jobs:
           set +e
           python tools/run_rag_provider_replay.py \
             --provider-profile "$SELECTED_PROVIDER" \
-            --model-profile "$SELECTED_MODEL_PROFILE" \
-            --model-name "$SELECTED_MODEL_NAME" \
-            --base-url "$resolved_base_url" \
+            --model-profile flash \
             --output output/rag-provider-replay.json \
             "${scope_args[@]}"
           replay_status=$?
@@ -226,8 +130,8 @@ jobs:
           provider = provider_report.get("provider") or {}
           if provider.get("provider_profile") != selected_provider:
               raise SystemExit("Provider identity does not match the selected profile.")
-          if not provider.get("model_name") or not provider.get("endpoint_fingerprint"):
-              raise SystemExit("Provider identity is incomplete.")
+          if provider.get("model_name") != "deepseek-flash" or not provider.get("endpoint_fingerprint"):
+              raise SystemExit("Expected DeepSeek Flash and an endpoint fingerprint.")
 
           scope = provider_report.get("scope") or {}
           if replay_scope == "smoke":

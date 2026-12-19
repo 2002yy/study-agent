@@ -21,9 +21,9 @@ def test_get_provider_settings_uses_profile_specific_env(monkeypatch):
     assert settings.profile_name == "deepseek"
     assert settings.api_key == "deepseek-key"
     assert settings.base_url == "https://api.deepseek.com/v1"
-    assert settings.flash_model == "deepseek-chat"
-    assert settings.pro_model == "deepseek-reasoner"
-    assert settings.default_profile == "pro"
+    assert settings.flash_model == "deepseek-flash"
+    assert settings.pro_model == "deepseek-flash"
+    assert settings.default_profile == "flash"
     assert settings.timeout_seconds == 45.0
     assert settings.max_retries == 3
 
@@ -32,12 +32,13 @@ def test_get_provider_settings_uses_profile_specific_env(monkeypatch):
 def test_provider_client_cache_refreshes_when_credentials_change(monkeypatch, async_client):
     import openai
 
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
     credentials = {"key": "first-key"}
     creations = []
 
     def fake_settings(provider_profile=None):
         return llm_client.ProviderSettings(
-            profile_name="openai",
+            profile_name="deepseek",
             api_key=credentials["key"],
             base_url="https://example.test/v1",
             flash_model="flash",
@@ -260,3 +261,20 @@ def test_async_stream_chat_uses_async_provider_and_closes_response(monkeypatch):
     assert captured["stream"] is True
     assert captured["timeout"] == 20.0
     assert state["closed"] is True
+
+
+@pytest.mark.parametrize("client", [llm_client.get_client, llm_client.get_async_client])
+def test_no_foreign_generation_fallback(client):
+    with pytest.raises(llm_client.SpendConfigurationError, match="DeepSeek Flash"):
+        client("openrouter")
+
+
+def test_extra_body_cannot_override_the_model(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    with pytest.raises(llm_client.SpendConfigurationError, match="override"):
+        llm_client._build_request_kwargs(
+            messages=[], model_profile="flash", provider_profile="deepseek",
+            temperature=0, max_tokens=8, task_name="test", timeout=5,
+            stream=False, response_format=None, extra_body={"model": "deepseek-v4-pro"},
+        )

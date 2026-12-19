@@ -118,9 +118,8 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
             request.selected_mode, MODE_OPTIONS, "selected_mode"
         )
     if request.selected_model is not None:
-        frontend_settings["selected_model"] = validate_choice(
-            request.selected_model, MODEL_OPTIONS, "selected_model"
-        )
+        validate_choice(request.selected_model, MODEL_OPTIONS, "selected_model")
+        frontend_settings["selected_model"] = "flash"
     if request.rag_enabled is not None:
         frontend_settings["rag_enabled"] = request.rag_enabled
     if request.rag_retrieval_mode is not None:

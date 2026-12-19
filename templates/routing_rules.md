@@ -13,28 +13,28 @@
 - keywords: 为什么, 本质, 底层, 机制, 原理, 从根上讲
 - role: nahida
 - mode: 苏格拉底
-- model: pro
+- model: flash
 - reason: 追问本质/底层机制 → 纳西妲用苏格拉底深度引导
 
 ## rule
 - keywords: 怎么办, 下一步, 实现, 修改, 代码, bug, 报错, 测试, 方案, 部署, 配置
 - role: keqing
 - mode: 项目
-- model: pro
+- model: flash
 - reason: 任务/实现/排错 → 刻晴用项目模式收束
 
 ## rule
 - keywords: 我来讲, 你听我解释, 检查我理解, 我复述, 我的理解是, 你听听看, 我来解释, 帮你检查, 讲给你听, 说给你听, 我理解的是
 - role: nahida
 - mode: 费曼
-- model: pro
+- model: flash
 - reason: 用户尝试复述 → 纳西妲用费曼模式找漏洞
 
 ## rule
 - keywords: 论文, 摘要, 降AI, 章节, 参考文献, 表述, 替换, 论据, 论点
 - role: keqing
 - mode: 项目
-- model: pro
+- model: flash
 - reason: 论文/审读 → 刻晴按任务意图审视结构和修改步骤
 
 ## rule

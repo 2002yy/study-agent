@@ -84,11 +84,11 @@ def main() -> int:
         print("  note                 : LLM_SPEND_LEDGER_DB unset; the runtime database is used")
 
     allowed = os.getenv("LLM_EXPERIMENT_ALLOWED_MODELS", "").strip()
-    print(f"  allowed models       : {allowed or '(unrestricted - the router may pick pro)'}")
+    print(f"  allowed models       : {allowed or '(no experiment allowlist)'}")
     if not allowed:
         failures.append(
-            "LLM_EXPERIMENT_ALLOWED_MODELS is unset, so a hard question could be routed "
-            "to a model the reservation was not priced for"
+            "LLM_EXPERIMENT_ALLOWED_MODELS is unset. Explicitly pin "
+            "the experiment to the model covered by its reservation"
         )
     else:
         pinned = {part.strip() for part in allowed.split(",") if part.strip()}

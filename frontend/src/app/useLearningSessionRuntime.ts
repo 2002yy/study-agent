@@ -364,7 +364,7 @@ export function useLearningSessionRuntime(options: {
     setChatSettings({
       selectedRole: settings.selected_role,
       selectedMode: visibleMode,
-      selectedModel: settings.selected_model,
+      selectedModel: "flash",
       relationshipMode: settings.relationship_mode,
       contextMode:
         settings.context_mode === "none" ||

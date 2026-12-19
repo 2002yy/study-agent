@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
+from src.constants import FLASH_MODEL_ID
+from src.llm_spend_guard import SpendConfigurationError
 from src.llm_client import ModelProfile, get_client, get_model_name, get_provider_settings
 from src.rag.answer_eval import (
     RagAnswerAssertion,
@@ -89,7 +91,7 @@ class OpenAICompatibleReplayProvider:
         self,
         *,
         provider_profile: str | None = None,
-        model_profile: ModelProfile = "pro",
+        model_profile: ModelProfile = "flash",
         temperature: float = 0.0,
         max_tokens: int = 700,
         timeout: float = 60.0,
@@ -108,6 +110,8 @@ class OpenAICompatibleReplayProvider:
         self._client = get_client(provider_profile=self.provider_profile)
 
     def complete(self, messages: list[dict[str, str]]) -> ProviderCompletion:
+        if self.provider_profile != "deepseek" or self.model_name != FLASH_MODEL_ID:
+            raise SpendConfigurationError("Live replay requires DeepSeek Flash.")
         started = time.perf_counter()
         response = self._client.chat.completions.create(
             model=self.model_name,

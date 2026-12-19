@@ -895,10 +895,7 @@ export function useChatController(options: ControllerOptions) {
             typeof restoredSettings.selectedMode === "string"
               ? restoredSettings.selectedMode
               : options.chatSettingsDefaults.selectedMode,
-          selectedModel:
-            typeof restoredSettings.selectedModel === "string"
-              ? restoredSettings.selectedModel
-              : options.chatSettingsDefaults.selectedModel,
+          selectedModel: "flash",
           relationshipMode:
             typeof restoredSettings.relationshipMode === "string"
               ? restoredSettings.relationshipMode
@@ -1113,10 +1110,7 @@ export function useChatController(options: ControllerOptions) {
           typeof settings.selected_mode === "string"
             ? settings.selected_mode
             : options.chatSettingsDefaults.selectedMode,
-        selectedModel:
-          typeof settings.selected_model === "string"
-            ? settings.selected_model
-            : options.chatSettingsDefaults.selectedModel,
+        selectedModel: "flash",
         relationshipMode:
           typeof settings.relationship_mode === "string"
             ? settings.relationship_mode

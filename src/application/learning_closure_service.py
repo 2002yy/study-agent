@@ -155,7 +155,7 @@ class LearningClosureService:
                     else {},
                     str(last_turn.get("role") or "auto"),
                     str(last_turn.get("mode") or "auto"),
-                    model_profile="pro",
+                    model_profile="flash",
                 )
                 run = self.repository.checkpoint_generated(
                     run.id,
