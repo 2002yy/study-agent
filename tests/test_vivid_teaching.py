@@ -299,6 +299,7 @@ def test_sharing_a_small_win_does_not_load_a_lesson(role):
 
 
 @pytest.mark.parametrize("role,cue", [
+    ("dafeiyu", "顺着新信息改判断"),
     ("nahida", "前一句的意思"), ("keqing", "哪条建议该撤回"),
     ("march7", "笑点落在事情上"), ("firefly", "从那次尝试的结果往下接"),
 ])
@@ -359,6 +360,7 @@ def test_group_and_unrelated_context_do_not_force_research_persona():
     assert "研究｜" not in turn[0]["content"]
 
 @pytest.mark.parametrize("role, cue", [
+    ("dafeiyu", "主角之外的东西"),
     ("nahida", "谁比谁多知道了一点"), ("keqing", "算实际差值"),
     ("march7", "包袱落在事情上"), ("firefly", "具体动作或处境"),
 ])
@@ -396,3 +398,12 @@ def test_comment_does_not_replace_other_intents(mode, question):
         question, build_role_prompt("nahida"), mode, {}, runtime_modes=RuntimeModes(),
     )[0]["content"]
     assert "短评｜" not in system
+
+def test_fish_is_opt_in_and_respects_auto_and_explicit_keep():
+    for selected, keep, fish in [
+        ("dafeiyu", False, True), ("auto", False, False), ("auto", True, True), ("keqing", True, False)
+    ]:
+        route = route_request("继续", selected, "普通", "auto", RuntimeModes(performance_mode="fast"),
+                              previous_role="dafeiyu", keep_current_role=keep)
+        assert (route["role"] == "dafeiyu") is fish
+        assert route["model_profile"] == "flash"

@@ -20,7 +20,7 @@ export function ChatRoleSettings({ id, selectedRole, disabled, onSelect, onClose
       </div>
       <div className="chat-role-options" role="group" aria-label="选择对话角色">
         {roleOptions.filter(([role]) => role !== "auto").map(([role, label]) => (
-          <button key={role} type="button" disabled={disabled} aria-pressed={selectedRole === role}
+          <button key={role} data-role={role} type="button" disabled={disabled} aria-pressed={selectedRole === role}
             aria-label={label} aria-description={roleVoices[role]}
             onClick={() => onSelect(role)}>
             <RoleAvatar roleId={role} fallback="assistant"/>

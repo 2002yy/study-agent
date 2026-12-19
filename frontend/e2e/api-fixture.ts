@@ -485,7 +485,7 @@ export async function installApiFixture(
     const request = route.request();
     const path = new URL(request.url()).pathname;
 
-    if (["nahida", "march7", "firefly", "keqing"].some(role => path === `/assets/avatars/${role}.png`)) {
+    if (["nahida", "march7", "firefly", "keqing", "dafeiyu", "dafeiyu_chibi", "dafeiyu_standing"].some(role => path === `/assets/avatars/${role}.png`)) {
       await route.fulfill({
         status: 200,
         contentType: "image/png",

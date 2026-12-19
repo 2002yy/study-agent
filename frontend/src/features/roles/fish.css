@@ -1,0 +1,74 @@
+.reading-layout .message[data-speaker="dafeiyu"] { --speaker: #236590; }
+.chat-role-options button[data-role="dafeiyu"] { grid-column: 1 / -1; }
+.chat-role-options button[data-role="dafeiyu"][aria-pressed="true"] { background: #eff7fc; border-color: #c9dfed; }
+.fish-welcome {
+  width: min(100%, 520px);
+  margin: auto;
+  padding: 24px 8px 40px;
+  text-align: center;
+  font-family: var(--font-interface);
+  overflow-wrap: anywhere;
+}
+.fish-topic { color: #34698c; font-size: 14px; font-weight: 550; }
+.fish-welcome h2 {
+  margin: 12px auto 22px;
+  font: 550 clamp(19px, 2vw, 24px)/1.68 var(--font-interface);
+  color: var(--text);
+  text-wrap: balance;
+}
+.fish-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.fish-welcome button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 14px;
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  color: #4d5f70;
+  background: transparent;
+  font: 500 14px/1.5 var(--font-interface);
+}
+.fish-actions .fish-draft {
+  color: #215877;
+  border-color: #d2e3ed;
+  background: #f1f8fc;
+}
+.fish-welcome .fish-note { margin-top: 12px; max-width: 100%; font-size: 13px; }
+.fish-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fish-note svg { flex-shrink: 0; }
+.fish-welcome button:hover { background: #e6f2f8; color: #13496b; }
+.app-shell .fish-welcome button:focus-visible { outline: 2px solid #487ca4; outline-offset: 3px; }
+@media (max-width: 600px), (max-height: 660px) {
+  .fish-welcome { padding: 12px 4px 20px; }
+  .fish-welcome button { min-height: 44px; padding: 8px 10px; }
+  .fish-welcome h2 { margin: 8px auto 16px; }
+}
+
+.fish-welcome .fish-mark {
+  border: 0;
+  margin-bottom: 10px;
+  padding: 0;
+  border-radius: 16px;
+  cursor: zoom-in;
+}
+.fish-welcome .fish-mark:hover { background: transparent; }
+.fish-mark img { width: clamp(78px, 14vh, 122px); height: auto; aspect-ratio: 1; }
+.has-document .fish-mark img { width: 78px; }
+.fish-portrait {
+  width: min(410px, 92vw);
+  max-height: 90dvh;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 22px;
+  color: var(--text);
+  background: var(--surface, white);
+  box-shadow: 0 22px 66px #122e5124;
+}
+.fish-portrait::backdrop { background: #17263a59; }
+.fish-portrait img { display: block; width: 100%; height: min(60dvh, 520px); object-fit: contain; margin-bottom: 12px; }
+.fish-portrait strong { font-size: 18px; }
+.fish-portrait p { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
+.fish-portrait button { position: absolute; right: 8px; top: 8px; padding: 0; width: 40px; }
+.fish-settings-art { display: block; margin: 0 auto 12px; max-width: 100%; object-fit: contain; }

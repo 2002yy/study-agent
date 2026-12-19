@@ -61,6 +61,7 @@ ROLE_DESCRIPTIONS = {
     "march7": "轻快、鼓励式的学习伙伴，适合入门启动、卡住时破冰和用问题带你往前走。",
     "keqing": "偏执行、判断和推进，适合代码、项目计划、风险拆解、验收标准和下一步行动。",
     "nahida": "偏概念解释和知识连接，适合机制、原理、概念边界、知识结构和深入理解。",
+    "dafeiyu": "喜欢游戏、电影和互联网里的小细节。可以一起翻讨论摘记，接着上次的疑问往下聊。",
     "firefly": "偏陪伴、复盘和收束，适合整理感受、回顾学习过程、缓和压力并形成温和结论。",
 }
 
@@ -523,11 +524,12 @@ def wechat_state_payload() -> Any:
 # ── Chat context helpers ───────────────────────────────────────────────
 
 def previous_assistant_role(chat_history: list[Any]) -> str | None:
-    valid_roles = {"march7", "keqing", "nahida", "firefly"}
+    from src.role_manager import ROLE_IDS
+
     for message in reversed(chat_history):
         if message.role != "assistant":
             continue
-        if message.avatarRole in valid_roles:
+        if message.avatarRole in ROLE_IDS:
             return message.avatarRole
     return None
 

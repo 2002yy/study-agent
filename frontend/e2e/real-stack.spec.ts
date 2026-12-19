@@ -513,6 +513,20 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
     await expect(page.locator(".topbar-copy")).not.toHaveText(/伴读对话\s*伴读对话/);
   }
   await page.screenshot({ path: testInfo.outputPath("read.png"), animations: "disabled" });
+  const mobileTab = page.getByRole("navigation", {name:"阅读工作区"}).getByRole("button",{name:"对话"});
+  if (await mobileTab.isVisible()) await mobileTab.click();
+  await page.getByRole("button",{name:"对话设置",exact:true}).click();
+  await page.getByRole("button",{name:"大肥鱼",exact:true}).click();
+  const greeting = page.getByRole("region",{name:"大肥鱼的开场"});
+  await expect(greeting).toContainText("下次试试从十亿个数里猜数字。");
+  await expect(greeting).not.toContainText(FIRST_REPLY);
+  await greeting.getByRole("button",{name:"引用这句"}).click();
+  await expect(composer).toHaveValue(/我有一个新想法。[\s\S]+下次试试从十亿个数里猜数字。/);
+  await expect(composer).not.toHaveValue(new RegExp(FIRST_REPLY));
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+  await composer.fill("我有一个新想法。");
+  const readTab = page.getByRole("navigation",{name:"阅读工作区"}).getByRole("button",{name:"资料"});
+  if (await readTab.isVisible()) await readTab.click();
   await reader.getByRole("button", { name: "接着讨论" }).click();
   await expect(composer).toHaveValue(/^我有一个新想法。.*我的批注.*十亿个数.*助手回答.*O\(log n\).*我的问题：$/s);
   await expect(page.locator("article.message.user")).toHaveCount(0);

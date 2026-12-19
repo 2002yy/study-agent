@@ -2797,12 +2797,13 @@ def _requires_mastery_evidence(plan: PedagogyTurnPlan) -> bool:
 
 
 def _previous_assistant_role(history: list[dict[str, Any]]) -> str | None:
-    valid_roles = {"nahida", "march7", "keqing", "firefly"}
+    from src.role_manager import ROLE_IDS
+
     for message in reversed(history):
         if message.get("role") != "assistant":
             continue
         avatar_role = message.get("avatarRole")
-        if avatar_role in valid_roles:
+        if avatar_role in ROLE_IDS:
             return str(avatar_role)
     return None
 

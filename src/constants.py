@@ -6,6 +6,7 @@ ROLE_LABELS = {
     "keqing": "刻晴",
     "nahida": "纳西妲",
     "firefly": "流萤",
+    "dafeiyu": "大肥鱼",
 }
 
 ROLE_ICONS = {
@@ -14,6 +15,7 @@ ROLE_ICONS = {
     "keqing": "⚡",
     "nahida": "🍃",
     "firefly": "🦋",
+    "dafeiyu": "🐳",
 }
 
 MODE_LABELS = {
@@ -60,7 +62,7 @@ WECHAT_MODE_ICONS = {
     "interactive_group": "🗨️",
 }
 
-ROLE_OPTIONS = ["auto", "march7", "keqing", "nahida", "firefly"]
+ROLE_OPTIONS = list(ROLE_LABELS)
 MODE_OPTIONS = ["auto", "普通", "苏格拉底", "费曼", "项目"]
 FLASH_MODEL_ID = "deepseek-flash"
 # Accept legacy settings on input only.

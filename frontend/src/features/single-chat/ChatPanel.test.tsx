@@ -478,7 +478,7 @@ describe("ChatPanel learning product boundary", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps four role choices inside a collapsed conversation setting",()=>{
+  it("keeps five role choices inside a collapsed conversation setting",()=>{
     const select=vi.fn();const {container}=renderPanel({selectedRole:"nahida",onSelectRole:select});
     const toggle=container.querySelector('[aria-label="对话设置"]')!;
     expect(toggle).toHaveAttribute("aria-expanded","false");
@@ -486,7 +486,7 @@ describe("ChatPanel learning product boundary", () => {
     expect(container.querySelector('.chat-role-settings')).toBeNull();
     fireEvent.click(toggle);
     const choices=Array.from(container.querySelectorAll('.chat-role-options button'));
-    expect(choices.map(button=>button.getAttribute("aria-label"))).toEqual(["三月七","刻晴","纳西妲","流萤"]);
+    expect(choices.map(button=>button.getAttribute("aria-label"))).toEqual(["三月七","刻晴","纳西妲","流萤","大肥鱼"]);
     expect(choices[2]).toHaveAttribute("aria-pressed","true");
     fireEvent.click(choices[3]);expect(select).toHaveBeenCalledWith("firefly");
     expect(container.querySelector('.chat-role-settings')).toBeNull();

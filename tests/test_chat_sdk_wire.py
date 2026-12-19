@@ -14,8 +14,8 @@ from tests.test_chat_attachment_binding import _context, _ready
 from tests.test_session_attachments import _PNG_BYTES
 
 
-@pytest.mark.parametrize("kind", ["text", "image_description"])
-def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind, role", [("text", "nahida"), ("image_description", "nahida"), ("text", "dafeiyu")])
+def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind, role):
     repo, attachments = _context(tmp_path)
     if kind == "text":
         ready = _ready(attachments)
@@ -86,7 +86,7 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
         service = ChatService(repo, deps)
         common = dict(
             thread_id="thread-a",
-            selected_role="nahida",
+            selected_role=role,
             selected_mode="普通",
             selected_model="pro",
             performance_mode="fast",
@@ -125,6 +125,10 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
     assert all(body["model"] == "deepseek-flash" for body in captured)
     first_wire = json.dumps(captured[0]["messages"], ensure_ascii=False)
     second_wire = json.dumps(captured[1]["messages"], ensure_ascii=False)
+    if role == "dafeiyu":
+        assert "你是大肥鱼" in first_wire and "你是大肥鱼" in second_wire
+        assert "顺着新信息改判断" not in first_wire
+        assert "顺着新信息改判断" in second_wire
     assert expected_material in first_wire
     assert (
         "image_url" not in first_wire

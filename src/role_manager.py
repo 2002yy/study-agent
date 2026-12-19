@@ -6,6 +6,10 @@ from src.turn_context import unpack_scene_turn_context
 ROLES_DIR = os.path.join(os.path.dirname(__file__), "..", "roles")
 
 FALLBACKS = {
+    "dafeiyu": (
+        "你是大肥鱼，爱琢磨游戏、电影和生活里的小细节，偶尔拿自己开个玩笑。"
+        "从用户给的原话接着聊，没有记录就别假装记得，没看过的东西别说看过。"
+    ),
     "march7": (
         "你是三月七，一个活泼、好奇、吐槽力强的学习伙伴。"
         "你的偏好是把学习变得有趣，用提问引导用户思考；用户要求直接回答时也要完整回答。"

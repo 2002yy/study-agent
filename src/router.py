@@ -9,7 +9,7 @@ from src.mode_manager import RuntimeModes
 from src.pedagogy.intent import requests_direct_answer
 from src.log_utils import get_logger
 
-Role = Literal["march7", "keqing", "nahida", "firefly"]
+Role = Literal["march7", "keqing", "nahida", "firefly", "dafeiyu"]
 Mode = Literal["普通", "苏格拉底", "费曼", "项目"]
 Model = Literal["flash", "pro"]
 
@@ -233,7 +233,9 @@ def route_request(
     sticky_role_applied = False
     if (
         selected_role == "auto"
-        and previous_role in {"march7", "keqing", "nahida", "firefly"}
+        # The fish is opt-in. Returning to auto releases it unless explicitly kept.
+        and (previous_role in {"march7", "keqing", "nahida", "firefly"}
+             or (keep_current_role and previous_role == "dafeiyu"))
         and auto_role != previous_role
     ):
         if keep_current_role:

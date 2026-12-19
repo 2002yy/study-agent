@@ -210,6 +210,10 @@ def test_roles_endpoints_expose_labels_and_prompt():
     client = TestClient(app)
 
     roles = client.get("/roles")
+    fish = client.get("/roles/dafeiyu")
+    assert fish.status_code == 200
+    assert fish.json()["label"] == "大肥鱼"
+    assert any(item["id"] == "dafeiyu" for item in roles.json()["roles"])
     role = client.get("/roles/keqing")
     missing = client.get("/roles/not-a-role")
 

@@ -56,6 +56,7 @@ import type {
 } from "../../types";
 import { normalizeEvidence } from "../evidence/evidenceHelpers";
 import { EvidenceTrail } from "../evidence/EvidenceTrail";
+import { FishWelcome } from "../roles/FishWelcome";
 import { roleLabel } from "../roles/roleCatalog";
 import type { SemanticSessionRow } from "../sessions/sessionNavigation";
 import type { TaskIntent } from "../task/taskContract";
@@ -691,7 +692,16 @@ export function ChatPanel(props: ChatPanelProps) {
       <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
-          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务">
+          {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : !displayMessages.length && props.selectedRole === "dafeiyu" && !isSending ? (
+            <FishWelcome key={[sessionId, reading?.document?.document_id, reading?.document?.revision_id, reading?.document?.start_line].join(":")} onDraft={text => {
+              clearPendingRestoreTarget();
+              setRestoreTarget(null);
+              setPendingRepairTarget(null, sessionId);
+              setComposerMode("chat");
+              if (text) setInput(input.trim() ? input + "\n\n" + text : text);
+              requestAnimationFrame(() => composerRef.current?.focus());
+            }} />
+          ) : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务">
             <img src="/study-agent.svg" width="52" height="52" alt="" />
             <h2>{reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
             <p>{reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>

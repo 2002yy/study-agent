@@ -411,6 +411,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
           ) : null}
           {roleDetail && roleDetail.id === chatSettings.selectedRole ? (
             <div className="role-preview">
+              {roleDetail.id === "dafeiyu" && <img className="fish-settings-art" alt="大肥鱼立绘"
+                src="/assets/avatars/dafeiyu_standing.png" width="148" height="222" />}
               <strong>{roleDetail.label}</strong>
               <p>{roleDetail.description || roleDetail.summary}</p>
               <details>
