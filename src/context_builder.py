@@ -203,7 +203,7 @@ def build_system_prompt(
     if mode_rule:
         parts.append(mode_rule)
 
-    if focus != "闲聊":
+    if focus not in {"闲聊", "短评"}:
         parts.append(VIVID_TEACHING_GUIDE)
 
     if pedagogy_plan is not None:
@@ -241,7 +241,9 @@ def build_system_prompt(
             f"{rag_context.strip()}"
         )
 
-    if discussion:
+    if discussion and focus == "短评":
+        parts.append("[讨论视角]\n" + discussion + "\n例子只示范语气，不借用它的内容。用户要求、教学计划和引用规则优先。")
+    elif discussion:
         parts.append(
             "[讨论视角]\n" + discussion
             + "\n直接像这位伙伴那样说话。让第一句有具体内容，整段围绕你注意到的关键细节展开。"
@@ -331,6 +333,7 @@ def build_messages(
                 "\n[接续对话]\n先分清对方是在接着说、纠正你，还是换了话题。"
                 "追问时从这次新增的细节说起，沿用仍然有效的限制，不重复已经说过的建议。"
                 "如果对方指出你理解错了，直接说清改了哪个判断，再接着答。"
+                "嫌上句空泛时，回到原话里被忽略的动作或数字，换个具体判断，不靠多加形容词。"
                 "若只是在分享结果，回应这次变化就好。换题时放下旧话题。"
                 + continuation_style(role_prompt)
             )

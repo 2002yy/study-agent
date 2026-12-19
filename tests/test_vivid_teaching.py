@@ -357,3 +357,42 @@ def test_group_and_unrelated_context_do_not_force_research_persona():
                           rag_context="本轮没有执行联网检索", runtime_modes=RuntimeModes())
     assert "项目｜" in turn[0]["content"]
     assert "研究｜" not in turn[0]["content"]
+
+@pytest.mark.parametrize("role, cue", [
+    ("nahida", "谁比谁多知道了一点"), ("keqing", "算实际差值"),
+    ("march7", "包袱落在事情上"), ("firefly", "具体动作或处境"),
+])
+@pytest.mark.parametrize("question, evidence", [
+    ("你怎么看这一幕？一句话就好。", ""),
+    ("来一句有意思的游戏短评。", ""),
+    ("这条新闻最值得聊的是什么？用一句话说说你的看法。", "[Evidence allowed for user disclosure]\n[1] 只有预告"),
+    ("挑个热点聊两句，别剧透。", "【联网检索结果】\n[1] 只看过海报"),
+])
+def test_role_comment_keeps_evidence_without_turning_into_a_lesson(role, cue, question, evidence):
+    plan, state = PedagogyEngine().plan(user_input=question, mode="普通", state=LearningState())
+    system = build_messages(
+        question, build_role_prompt(role), "普通", {}, runtime_modes=RuntimeModes(),
+        rag_context=evidence, pedagogy_plan=plan, learning_state=state,
+    )[0]["content"]
+    assert system.count("｜") == 1 and "短评｜" in system and cue in system
+    assert "生动教学：场景与问题" not in system and "[Pedagogy turn plan]" in system
+    assert "剧透边界" in system and "原意一个也不能改" in system
+    assert "换个名字" in system and "复活币" not in system and "拆卸标签" not in system
+    if evidence:
+        assert system.index(evidence) < system.index("[讨论视角]")
+        assert "保留必要引用" in system
+
+
+@pytest.mark.parametrize("mode, question", [
+    ("普通", "别写短评，帮我详细分析电影原理"),
+    ("普通", "这段代码你怎么看？"),
+    ("普通", "我只想吐槽两句。"),
+    ("普通", "最近的新闻有哪些？"),
+    ("费曼", "我来点评一下这段剧情。"),
+    ("项目", "给这个短评组件加按钮。"),
+])
+def test_comment_does_not_replace_other_intents(mode, question):
+    system = build_messages(
+        question, build_role_prompt("nahida"), mode, {}, runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "短评｜" not in system

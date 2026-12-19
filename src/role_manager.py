@@ -143,9 +143,32 @@ def build_role_prompt(
     return "\n\n".join(part for part in parts if part).strip() or raw
 
 
+def _wants_comment(question: str) -> bool:
+    """Recognise a request for a take, not a topic mention or quoted review."""
+    if re.search(
+        r"(?:只|就)(?:是)?想吐槽|(?:别|不要|无需|不用).{0,5}(?:点评|短评|吐槽|评论|锐评|剧评)", question
+    ):
+        return False
+    if re.search(r"详细分析|深度研究|逐条|长评|写一篇|教我|讲解|原理|纠正|怎么实现|哪里错|理解对吗|这样对吗|错在哪", question):
+        return False
+    if re.search(
+        r"^(?:请)?(?:锐评|点评|吐槽)|(?:来|给|写|说|发|求|做|要|句).{0,9}(?:短评|点评|锐评|吐槽)"
+        r"|(?:短评|点评|锐评|吐槽).{0,8}(?:一下|几句|一句|两句)|一句话.{0,10}(?:看法|观点|评价|评论)"
+        r"|(?:找|挑|选).{0,8}(?:热点|新闻|话题).{0,10}(?:开场|开个头|聊聊|聊两句)",
+        question,
+    ):
+        return True
+    return bool(
+        re.search(r"电影|剧情|桥段|这一?幕|这段(?:戏|台词|剧情|视频)|镜头|结局|这局|这条新闻|这场比赛|这个梗|热搜", question)
+        and re.search(r"你怎么看|你觉得|有(?:啥|什么)看法|怎么评价|聊聊|聊两句", question)
+    )
+
+
 def discussion_focus(*, mode: str, question: str, has_evidence: bool, move: str = "") -> str:
     """Choose a conversation style without changing the task or disclosure plan."""
-    if has_evidence:
+    if mode == "普通" and move in {"", "direct_explain"} and _wants_comment(question):
+        focus = "短评"
+    elif has_evidence:
         focus = "研究"
     elif move in {"minimal_repair", "identify_main_gap", "surface_contradiction"} or re.search(
         r"理解对吗|这样对吗|哪里错|不对吧|纠正|说错了|错在哪", question
@@ -184,6 +207,19 @@ def split_discussion_prompt(role_prompt: str, *, focus: str) -> tuple[str, str]:
     guidance = [line for line in lines if "｜" not in line or line.startswith(focus + "｜")]
     if focus == "闲聊":
         guidance.append("对方只是分享时，回应他实际说出的细节，不补写未提到的经历、症状或周围环境。无需诊断或布置任务。只想聊天时，把有意思的那一点说出来就可以停。不要顺手补一段教程、操作建议或排查问题。")
+    elif focus == "短评":
+        # Put the role's example next to the final instruction, after the common constraints.
+        guidance.insert(0, (
+            "像朋友发来的语音，只挑一个具体细节，说出你自己的判断。换个名字仍然通用就重新找细节。"
+            "只用用户原话或可公开资料，保留必要引用。先默核动作、先后和因果，原意一个也不能改。"
+            "计划不等于完成，意外不等于故意。材料没说的前史、动机、后果和口碑别编，别替所有人下结论。"
+            "只看到海报就只谈海报。尊重剧透边界，主动开场不剧透。"
+        ))
+        guidance.append(
+            "把现场一个最有用的词原样留下，尤其别漏掉表示时间或习惯的词。物件上的字只说明写了什么，不能据此断定事件已发生。"
+            "受影响的人要说具体，按条件说，别以一概全。一句短评尽量四十字内，带必要出处。"
+            "开口就说发现，删掉复述、对仗、破折号和邀聊结尾。"
+        )
     elif focus == "研究":
         guidance.append("把资料用于回答用户的取舍，保留原文数值、单位、上限和适用条件。逐项核对最终建议是否越过这些限制。"
                         "单个案例不能推成常态，推测不能当成事实。先从你最关心的矛盾切入，不用逐条概括资料。")
