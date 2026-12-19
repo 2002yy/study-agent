@@ -54,7 +54,7 @@ type ControllerOptions = {
   setRagEnabled: Dispatch<SetStateAction<boolean>>;
   keepCurrentRole: boolean;
   setKeepCurrentRole: Dispatch<SetStateAction<boolean>>;
-  conversationInstruction: string;
+  conversationInstruction: (question: string) => string;
   setConversationInstruction: Dispatch<SetStateAction<string>>;
   webLookupSource: string;
   webLookupRunId?: string;
@@ -468,7 +468,7 @@ export function useChatController(options: ControllerOptions) {
             typeof state.lastChat?.route?.mode === "string"
               ? String(state.lastChat.route.mode)
               : undefined,
-          conversationInstruction: options.conversationInstruction,
+          conversationInstruction: options.conversationInstruction(question),
           webContext: turnWebContext,
           webContextRunId: shouldConsumeWebLookup ? options.webLookupRunId : undefined,
           memoryConsent,

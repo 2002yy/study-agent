@@ -1,0 +1,79 @@
+// These are small working extracts of the lessons' interaction patterns, not
+// alternative renderers. Model output still goes through the normal protocol.
+const steps = `<div class="sa-pair"><pre id="line"></pre><div class="sa-panel"><small id="count"></small><output id="value"></output></div></div>
+<div class="sa-actions"><button id="back">上一步</button><button class="sa-primary" id="next">下一步</button></div>
+<script>
+const rows=[["x = 2",2],["x += 3",5],["x *= 2",10]],get=id=>document.getElementById(id);
+let i=0;
+function draw(){
+ const [code,x]=rows[i];
+ get("line").replaceChildren(...rows.map(([line],j)=>{
+   const row=document.createElement(j===i?"mark":"span");
+   row.textContent=line;
+   return row;
+ }));
+ get("count").textContent="第 "+(i+1)+" 步 · 当前值";
+ get("value").textContent="x = "+x;
+ get("back").disabled=i===0;
+ get("next").textContent=i===rows.length-1?"重置":"下一步";
+ window.studyUI.setState({step:i+1,code,x});
+}
+get("next").addEventListener("click",()=>{i=(i+1)%rows.length;draw()});
+get("back").addEventListener("click",()=>{i=Math.max(0,i-1);draw()});
+draw();
+</script>`;
+
+const motion = `<div class="sa-panel"><svg viewBox="0 0 200 62" role="img" aria-label="小球与平衡位置"><path d="M10 31H190M100 9V53" stroke="#96abbe" stroke-dasharray="2 2"/><path id="coil" fill="none" stroke="#416899" stroke-width="1.5"/><circle id="dot" cy="31" r="9" fill="#23755d"/></svg></div>
+<label>相位 φ <input id="phase" type="range" min="0" max="360" value="60"></label>
+<output class="sa-note" id="readout"></output><button id="reset">重置</button>
+<script>
+const get=id=>document.getElementById(id);
+function draw(){
+ const angle=+get("phase").value,x=8*Math.cos(angle*Math.PI/180);
+ const cx=100+10*x;
+ get("dot").setAttribute("cx",cx);
+ get("coil").setAttribute("d","M6 31"+Array.from({length:12},(_,j)=>"L"+(6+(cx-6)*(j+1)/13)+" "+(j%2?25:37)).join("")+"L"+cx+" 31");
+ get("readout").textContent=angle+"° · 位移 "+x.toFixed(1)+" cm";
+ window.studyUI.setState({angle,xCm:+x.toFixed(2)});
+}
+get("phase").addEventListener("input",draw);
+get("reset").addEventListener("click",()=>{get("phase").value=60;draw()});
+draw();
+</script>`;
+
+const styleGuide = "交互 HTML 可直接用宿主样式类。sa-pair 双列窄屏自动堆叠，sa-panel 绘图区，sa-actions 操作行，sa-primary 主按钮，sa-note 读数说明。优先保留足够绘图空间，计量单位写在数值旁。";
+const format = /^(?:请)?(?:只用文字|只要文字|仅用文字|纯文字(?:回答|解释|说明)|text only\b)/i;
+
+// Only unambiguous turns opt out of the full catalogue. A mention in a quote
+// or a request with mixed media must not disable the interactive capability.
+export function conciseTurn(question: string) {
+  const text = question.trim();
+  if (/^(?:嗨|早安|晚安|你好|谢谢你?|hi|hello|thanks)[呀啊啦哦～!！。.…\s]*$/i.test(text)) {
+    return "简短自然地接话，尊重用户的表达习惯。";
+  }
+  const mixed = /[\n`]|(?:再|另外|然后|同时|还要|并且|也要|最后|和|以及|配上|加上|附上|并|[+＋、]|\band\b).{0,18}(?:图|表|动画|演示|交互|模拟|音频|视频|html|svg|chart|image)/i;
+  if (format.test(text) && !mixed.test(text)) {
+    return "本轮用户明确要求文字。用文字回应，保留必要的来源和单位，沿用已有上下文。";
+  }
+  return "";
+}
+
+export function visualHint(question: string) {
+  const text = question.trim();
+  if (!text || /只(?:用|要)文字|纯文字|仅用文字|(?:不要|不用|无需|不需要).{0,6}(?:图|交互|演示|动画|界面)|只.{0,4}(?:源码|代码)/.test(text)) return "";
+  if (/逐行(?:解释|分析|讲解)/.test(text) && !/交互|演示|动画|单步|模拟器/.test(text)) return "";
+  if (/静态图|示意图|流程图|结构图|关系图|静态\s*svg/i.test(text)
+      && !/可交互|能拖动|要动画/.test(text)) {
+    return "静态图参考。用 svg 围栏，先安排节点，再从边缘连线。箭头用折线，标签避开线段。手机上看不清的说明移至正文，保留图名和核心关系。";
+  }
+  if (!/交互|演示|逐行|逐步执行|单步|模拟器|动画|拖动|滑块|可调|可操作|interactive|step[ -]through|animate/i.test(text)) return "";
+  const code = /逐行|逐步执行|单步|算法|排序|二分查找|递归|代码|引用传递|传参|指针|堆栈|内存|\bjava\b|python/i.test(text);
+  const physics = /振动|振子|简谐|弹簧|抛体|摆动|波形|振幅|相位|加速度|运动轨迹|pendulum|oscillat/i.test(text)
+    || (!code && /物理|位移|受力|速度方向/.test(text));
+  if (!code && !physics) return /交互|模拟器|可操作|滑块|拖动|interactive/i.test(text) ? styleGuide : "";
+  const example = physics ? motion : steps;
+  const principle = physics
+    ? "让滑块、图形和读数共享一个物理量。时间演化时加播放和暂停，暂停后允许拖动。"
+    : "执行、回退和重置都用同一步骤更新高亮、变量和结果。对象图按创建时机显示，引用线跟随节点位置。";
+  return [styleGuide, principle, "如需交互，借鉴下面的局部实现。按实际问题重写内容、参数与计算，不能照搬示例数据。仍按 interactive JSON 格式交付。", example].join("\n");
+}

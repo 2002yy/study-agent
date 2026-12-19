@@ -67,7 +67,7 @@ function controllerHarness(
         setRagEnabled: setter<boolean>(),
         keepCurrentRole: false,
         setKeepCurrentRole: setter<boolean>(),
-        conversationInstruction: "",
+        conversationInstruction: () => "",
         setConversationInstruction: setter<string>(),
         webLookupSource: recoveredResearch.source,
         webLookupRunId: recoveredResearch.runId || undefined,

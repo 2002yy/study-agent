@@ -186,8 +186,9 @@ export function useLearningSessionRuntime(options: {
     () => buildFireflyConversationContext(fireflyLessonState),
     [fireflyLessonState],
   );
+
   const effectiveConversationInstruction = useMemo(
-    () => packAnswerUiContext(conversationInstruction, defaultLessonContext),
+    () => (question: string) => packAnswerUiContext(conversationInstruction, defaultLessonContext, question),
     [conversationInstruction, defaultLessonContext],
   );
 

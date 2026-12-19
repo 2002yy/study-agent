@@ -1,3 +1,4 @@
+import { conciseTurn, visualHint } from "./visualGuidance";
 import { CHAT_VISUAL_DESIGN } from "./chatVisualDesign";
 import { INTERACTIVE_CONTEXT, type InteractiveCard } from "./interactiveRuntime";
 
@@ -182,11 +183,17 @@ export const ANSWER_UI_CONTEXT = `【回答中的学习交互组件 v1；仅本�
 以上预设组件只接受对应数据。更自由的交互使用下述interactive格式；任何组件都不能调用外部操作。现有文本回答始终可用。
 ${INTERACTIVE_CONTEXT}`;
 
-export function packAnswerUiContext(instruction: string, lesson: string): string {
-  // Reuse the server's existing transient envelope; UI guidance is never saved as a user's instruction.
+export function packAnswerUiContext(instruction: string, lesson: string, question = ""): string {
+  // Preserve the history capability marker even when no generation recipe is needed.
+  const brief = conciseTurn(question);
+  const guidance = brief ? ["【自由交互界面 v1】", brief] : [ANSWER_UI_CONTEXT, CHAT_VISUAL_DESIGN];
+  const base = [...guidance, lesson.trim()].filter(Boolean).join("\n\n");
+  const hint = brief ? "" : visualHint(question);
+  // Never cut a reference snippet in half or push existing lesson state out of the envelope.
+  const enriched = hint ? base + "\n\n" + hint : base;
   return "__STUDY_AGENT_TURN_CONTEXT_V1__" + JSON.stringify({
     conversation_instruction: instruction,
-    turn_context: [ANSWER_UI_CONTEXT, CHAT_VISUAL_DESIGN, lesson.trim()].filter(Boolean).join("\n\n"),
+    turn_context: enriched.length <= 12000 ? enriched : base,
   });
 }
 

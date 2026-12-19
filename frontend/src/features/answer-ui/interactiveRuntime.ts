@@ -1,5 +1,6 @@
 /** A model document is data until mounted in an opaque-origin sandbox. */
 export { loadThreeSource } from "./threeSource";
+import { INTERACTIVE_THEME } from "./interactiveTheme";
 import { LAYOUT_DIAGNOSTICS } from "./layoutDiagnostics";
 export type InteractiveCard = {
   type: "interactive";
@@ -95,7 +96,7 @@ function makeSandboxContent(html: string, channel: string, threeSource = ""): st
     });
   })();`;
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-    :root { color-scheme: light; font: 15px/1.65 system-ui, sans-serif; color: #262626; background: white; }
+    ${INTERACTIVE_THEME}
     * { box-sizing: border-box; } body { margin: 0; padding: 20px; overflow-wrap: anywhere; }
     img,svg,canvas { max-width: 100%; } button,input,select,textarea { font: inherit; max-width: 100%; }
     button { min-height: 40px; cursor: pointer; } :focus-visible { outline: 2px solid #39765d; outline-offset: 3px; }
