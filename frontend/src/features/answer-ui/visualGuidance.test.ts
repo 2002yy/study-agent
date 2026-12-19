@@ -30,6 +30,9 @@ it("keeps examples separate across turns and sends no embedded user input",()=>{
   const motion = unpack("想拖动弹簧，看速度方向");
   const svg = unpack("请画出算法流程图");
   expect(code).toContain("sa-pair");
+  expect(code).toContain("沿用当前角色的口吻");
+  expect(code).toContain("别重述标题");
+  expect(motion).toContain("值得比较的两个位置");
   expect(unpack("用 Python 逐行演示排序速度")).toContain("rows[i]");
   expect(unpack("逐行解释代码，做成交互演示")).toContain("rows[i]");
   expect(unpack("逐行解释代码")).not.toContain("rows[i]");
@@ -37,8 +40,8 @@ it("keeps examples separate across turns and sends no embedded user input",()=>{
   expect(unpack("逐行解释代码，不需要界面")).not.toContain("rows[i]");
   expect(code).toContain("rows[i]");
   expect(code).not.toContain("123456789");
-  expect(code).not.toContain("angle,xCm");
-  expect(motion).toContain("angle,xCm");
+  expect(code).not.toContain("id=\"coil\"");
+  expect(motion).toContain("id=\"coil\"");
   expect(motion).not.toContain("rows[i]");
   expect(svg).toContain("静态图参考");
   expect(svg).not.toContain("sa-pair");

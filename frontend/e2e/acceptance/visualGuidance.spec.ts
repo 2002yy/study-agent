@@ -24,11 +24,14 @@ for (const [kind, question] of [
         calls.push(prompt);
         const html=prompt.match(/<div class="sa-(?:panel|pair)[^"]*">[\s\S]*?<\/script>/)?.[0];
         const card={type:"interactive",id:"example",revision:1,html,
-          title:html?.includes("rows[i]")?"三行代码里的 x":"从相位读出位移",
-          summary:html?.includes("rows[i]")?"高亮行刚刚执行完，观察 x 的值。":"拖动相位滑块，观察小球相对平衡位置的位移。"};
-        const reply=html?"```study-ui\n"+JSON.stringify(card)+"\n```":"晚安。";
+          title:html?.includes("rows[i]")?"三行代码里的 x":"同一个位置，两个方向",
+          summary:html?.includes("rows[i]")?"每走一步，蓝色高亮移到刚执行的那一行。":"振幅 8 cm，相位随时间增加。竖虚线是平衡位置。"};
+        const lead=html?.includes("rows[i]")
+          ? "先把 x 当作一张能反复擦写的纸条。到了第三行，纸条上写的还是最初的 2 吗？"
+          : "小球两次经过同一个地方，怎么分得清它是去，还是回呢？把 **60° 换成 300°**，留意球上方的箭头。";
+        const reply=html?lead+"\n\n"+"```study-ui\n"+JSON.stringify(card)+"\n```":"晚安。";
         const meta={session_id:sessionId,turn_id:"example-turn"};
-        const events=[["session",meta],["token",{text:reply}],["done",{...meta,reply}]];
+        const events=[["session",meta],["route",{route:{role:"nahida",mode:"苏格拉底",model_profile:"flash"}}],["token",{text:reply}],["done",{...meta,reply}]];
         return new Response(events.map(([event,data])=>"event: "+event+"\ndata: "+JSON.stringify(data)+"\n\n").join(""),
           {headers:{"Content-Type":"text/event-stream"}});
       };
@@ -47,7 +50,7 @@ for (const [kind, question] of [
       await expect(page.locator("iframe")).toHaveCount(0);
       return;
     }
-    const card=page.getByRole("region",{name:kind==="steps"?"三行代码里的 x":"从相位读出位移",exact:true});
+    const card=page.getByRole("region",{name:kind==="steps"?"三行代码里的 x":"同一个位置，两个方向",exact:true});
     const frame=card.frameLocator("iframe").frameLocator("iframe");
     await expect(card.locator("iframe")).toHaveAttribute("sandbox","allow-scripts");
     if(kind==="steps"){
@@ -60,6 +63,7 @@ for (const [kind, question] of [
       await frame.locator("#next").click();
       await frame.locator("#next").click();
       await expect(frame.locator("#value")).toContainText("x = 10");
+      await expect(frame.locator("#calc")).toHaveText("5 × 2");
       await expect(frame.locator("#next")).toHaveText("再走一遍");
       await expect(frame.locator("#bars > span")).toHaveText(["2","5","10"]);
       await expect(frame.locator("#bars [aria-current]")).toHaveText("10");
@@ -81,11 +85,29 @@ for (const [kind, question] of [
       });
       expect(drift).toHaveLength(3);
       expect(Math.max(...drift)).toBeLessThan(1);
+      await expect(frame.locator("#readout")).toContainText("向左");
+      await frame.getByRole("button",{name:"换到 300°"}).click();
+      await expect(frame.locator("#readout")).toHaveText("300° · 位移 4.0 cm，向右");
+      await expect(frame.locator("#dot")).toHaveAttribute("cx","140");
+      await expect(frame.locator("#direction")).toHaveAttribute("transform",/scale\(1 1\)/);
+      await frame.getByRole("button",{name:"换到 60°"}).click();
+      await expect(frame.locator("#direction")).toHaveAttribute("transform",/scale\(-1 1\)/);
       await frame.locator("#phase").fill("180");
       await expect(frame.locator("#dot")).toHaveAttribute("cx","20");
-      await expect(frame.locator("#coil")).toHaveAttribute("d",/L20 34$/);
+      const coilTip = await frame.locator("#coil").evaluate(el=>{
+        const coil=el as SVGPathElement;
+        const end=coil.getPointAtLength(coil.getTotalLength());
+        return [end.x,end.y];
+      });
+      expect(coilTip[0]).toBeCloseTo(12,2);
+      expect(coilTip[1]).toBeCloseTo(34,2);
+      await expect(frame.locator("#marker")).toHaveAttribute("transform","translate(20 0)");
       await expect(frame.locator("#readout")).toContainText("-8.0 cm");
       await expect(frame.locator("#distance")).toHaveAttribute("d","M100 65H20");
+      await frame.locator("#phase").fill("90");
+      await expect(frame.locator("#readout")).toHaveText("90° · 位移 0.0 cm，向左");
+      await frame.locator("#phase").fill("270");
+      await expect(frame.locator("#readout")).toHaveText("270° · 位移 0.0 cm，向右");
       await card.getByRole("button",{name:"重置",exact:true}).click();
       await expect(frame.locator("#phase")).toHaveValue("60");
     }
@@ -103,8 +125,10 @@ for (const [kind, question] of [
       await card.screenshot({path:info.outputPath(kind+"-card.png"),animations:"disabled"});
     }
     await page.screenshot({path:info.outputPath(kind+".png"),animations:"disabled"});
+    if(kind==="motion") await frame.getByRole("button",{name:"换到 300°"}).click();
     await card.getByRole("button",{name:"带着当前状态继续问"}).click();
-    await expect(input).toHaveValue(kind==="steps"?/"x":10/:/"angle":60/);
+    await expect(input).toHaveValue(kind==="steps"?/第 3 步执行 x \*= 2 后，x 从 5 变成 10/:/相位 300° 时，位移 4.0 cm，向右/);
+    expect(await input.inputValue()).not.toMatch(/\{|修改界面/);
     expect((await calls()).length).toBe(1);
   });
 }
