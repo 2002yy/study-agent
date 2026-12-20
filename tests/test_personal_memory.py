@@ -120,6 +120,7 @@ def test_association_respects_negation_before_read(monkeypatch):
     monkeypatch.setattr(personal, "read_notes", forbidden)
     assert not personal.recall_notes("别提以前的自动化脚本了。", True)
     assert not personal.recall_notes("不要再用我的记忆", True)
+    assert not personal.recall_notes("脚本终于又跑崩了，白忙一晚上，有点泄气。", True)
     assert not personal.recall_notes("自动化脚本，不要调用我的个人记忆。", True)
     assert not personal.recall_notes("自动化脚本\n\n以下是我的代码\n~~~\nprint(1)\n~~~\n别用记忆", True)
 
@@ -149,3 +150,51 @@ def test_unlisted_topic_and_distinct_turn_cues(notes_client):
     assert "只听他说" in memory_reply_cue("今天很累，不想听建议。", paused=True, has_note=False)
     assert "只听他说" not in memory_reply_cue("不用给建议，帮我翻译这段。", paused=True, has_note=False)
     assert "不能说记得" in memory_reply_cue("还记得我吗", paused=False, has_note=False)
+
+
+def test_association_does_not_combine_unrelated_sentences_or_guess_between_notes(notes_client):
+    path = note_path()
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("- 夜景练习：想学用相机拍星轨。\n- 厦门雨伞：落在公交车上。\n", encoding="utf8")
+    assert not recall_notes("上次那个镜头修好了。今晚银河几点能看到？", True)
+    assert not recall_notes("上次厦门住得很舒服；今晚出门带雨伞吗？", True)
+    assert recall_notes("上次拍银河的镜头修好了", True)[0][0] == "夜景练习"
+    path.write_text(path.read_text(encoding="utf8") + "- 周末郊游：带相机拍星空\n", encoding="utf8")
+    assert not recall_notes("上次拍银河的镜头修好了", True)
+
+
+def test_memory_does_not_turn_setbacks_or_tasks_into_celebrations():
+    from src.personal_memory import memory_reply_cue
+
+    def cue(text):
+        return memory_reply_cue(text, paused=False, has_note=True)
+
+    for text in (
+        "脚本终于又跑崩了，白忙一晚上，有点泄气。", "终于又失败了。", "谁说问题解决了，明明还没好",
+        "终于跑通了，但超时了。", "以为解决了，结果还不行。",
+        "终于跑通了，给我写一段测试", "终于跑通了，下一步怎么发布？",
+    ):
+        assert "报喜" not in cue(text), text
+    assert "报喜" in cue("上次那个程序，今天跑通了！")
+    assert "报喜" in cue("上次紧张得不行的那场演讲，今天终于顺顺当当讲完了！")
+    assert "先听" in cue("自动化脚本终于又跑崩了，有点泄气。")
+    assert "先听" not in cue("自动化脚本又崩了，有点泄气，帮我分析一下。")
+    assert "追问" not in cue("自动化脚本多久回本？只给结果。")
+    assert "改写" in cue("上次说错了，脚本实际花了三个小时。")
+
+
+def test_recall_leaves_room_for_an_open_follow_up_and_a_stop():
+    from src.personal_memory import memory_reply_cue, pause_recall
+
+    assert not pause_recall("今天脚本又崩了，有点泄气，帮我看看。")
+    assert pause_recall("今天脚本又崩了，有点泄气。")
+
+    def cue(text, asked=False):
+        return memory_reply_cue(text, paused=False, has_note=True, just_asked=asked)
+
+    assert "开放问题" in cue("那个程序周末又改了一版")
+    assert "开放问题" not in cue("那个程序周末又改了一版", True)
+    assert "不连着问" in cue("这次改了按钮", True)
+    assert "开玩笑" in cue("自动化脚本今天又帮我省了两秒，离退休更近了。")
+    assert "开玩笑" not in cue("给我写一段自动化脚本")
+    assert "不额外限定" in cue("那脚本多久能回本？")

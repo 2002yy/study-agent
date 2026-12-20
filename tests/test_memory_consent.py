@@ -288,3 +288,42 @@ def test_personal_recall_occurs_only_after_memory_authorization(tmp_path):
     assert not reads
     assert "私人背景" not in str(paused.messages)
     assert "personal_note_count" not in paused.route["external_data_policy"]
+
+
+def test_old_note_precedes_correction_and_follow_up_uses_only_allowed_history(tmp_path):
+    from dataclasses import replace
+    from src.application.policy_chat_service import PolicyChatCommand
+    from src.context_builder import build_messages
+    from src.turn_context import pack_scene_turn_context
+
+    chat, _ = _policy_service(tmp_path)
+    chat.dependencies = replace(
+        chat.dependencies, build_messages=build_messages,
+        read_memory_bundle=lambda _: {},
+        recall_personal=lambda *_: [("脚本", "以前每天省两秒")],
+    )
+    history = [
+        {"role": "user", "content": "上次说错了，现在每天五分钟。"},
+        {"role": "assistant", "content": "你这次又改了什么？"},
+    ]
+
+    def prepare(policy, question):
+        return chat.start_turn(PolicyChatCommand(
+            user_input=question, thread_id=f"chat_follow_{policy}",
+            operation_id=f"op_follow_{policy}", memory_policy="auto",
+            scene=pack_scene_turn_context("single", "UI enabled"),
+            cloud_context_policy=policy, context_mode="light", chat_history=history,
+        )).messages
+
+    allowed = prepare("allow_local_evidence", "脚本就改了一个按钮。")
+    assert "以前每天省两秒" in allowed[1]["content"]
+    assert allowed[2:4] == history
+    assert "不连着问" in allowed[0]["content"]
+    assert allowed[-1]["content"] == "脚本就改了一个按钮。"
+    recent = prepare("recent_chat", "这次就改了一个按钮。")
+    assert "不连着问" in recent[0]["content"]
+    assert "以前每天省两秒" not in str(recent)
+    private = prepare("question_only", "这次就改了一个按钮。")
+    assert "不连着问" not in private[0]["content"]
+    assert "以前每天省两秒" not in str(private)
+    assert "现在每天五分钟" not in str(private)

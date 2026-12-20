@@ -610,11 +610,17 @@ class ExternalDataPolicyChatService(ChatService):
                 pedagogy_plan=model_pedagogy_plan,
                 learning_state=model_learning_state, restore=restore,
             )
-            cue = memory_reply_cue(direct, paused=pause, has_note=bool(personal))
+            # Only look at the preceding message actually allowed into this request.
+            previous = messages[-2] if len(messages) > 1 else {}
+            just_asked = previous.get("role") == "assistant" and str(
+                previous.get("content", "")
+            ).rstrip().endswith(("?", "？"))
+            cue = memory_reply_cue(direct, paused=pause, has_note=bool(personal), just_asked=just_asked)
             if cue:
                 messages[0]["content"] += "\n" + cue
             if personal:
-                messages.insert(-1, {
+                # Keep the user's more recent corrections after the older note.
+                messages.insert(1, {
                     "role": "user",
                     "content": "【过去确认的背景】" + json.dumps(dict(personal), ensure_ascii=False),
                 })
