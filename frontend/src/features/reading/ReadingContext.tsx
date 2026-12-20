@@ -6,6 +6,7 @@ export type Passage = { text: string; title: string; source: string; start: numb
 
 export type ReadingContextValue = {
   documents: KnowledgeDocument[];
+  refreshDocuments?: () => Promise<boolean>;
   sessionId?: string;
   webCitation: (url:string, evidence:TurnEvidence) => ReadingTarget | null;
   target: ReadingTarget | null;
@@ -30,7 +31,7 @@ export type ReadingContextValue = {
   goToLine: (line: number) => void;
   retry: () => void;
   shrinkWindow: () => void;
-  ask: (quote: string, startLine: number, endLine: number) => void;
+  ask: (quote: string, startLine: number, endLine: number, question?: string) => void;
   citation: (id: string, source: string, results: RagResult[]) => ReadingTarget | null;
 };
 

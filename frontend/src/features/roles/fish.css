@@ -56,8 +56,21 @@
   background: #f1f8fc;
 }
 .fish-welcome .fish-note { margin-top: 12px; max-width: 100%; font-size: 13px; }
-.fish-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fish-note svg { flex-shrink: 0; }
+.fish-bookmarks [role="status"], .fish-source {
+  margin: 6px auto 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.fish-welcome .fish-choice { max-width: 100%; color: #245575; background: #f1f7fb; margin: 3px; }
+.fish-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fish-welcome .fish-quote {
+  margin: 14px auto;
+  color: #4d6476;
+  font-size: 16px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
 .fish-welcome button:hover { background: #e6f2f8; color: #13496b; }
 .app-shell .fish-welcome button:focus-visible { outline: 2px solid #487ca4; outline-offset: 3px; }
 @media (max-width: 600px), (max-height: 660px) {

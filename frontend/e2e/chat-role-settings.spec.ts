@@ -222,3 +222,62 @@ test("fish starts locally, switches topic and only drafts when asked", async ({p
   await expect(input).toBeFocused();
   expect(sent).toEqual([]);
 });
+
+test("fish checks titles on demand, reads just the chosen note and leaves a skipped topic out of chat", async ({page}, info) => {
+  await installApiFixture(page);
+  const saved = (name: string, id: string, status = "active") => ({
+    title: "讨论摘记 · " + name + " · 0123456789abcdef", source_path: id + ".md", document_id: id,
+    revision_id: "rev-" + id, content_hash: id, file_type: "md", metadata: {}, chunks: 1, evidence_status: status,
+  });
+  const film = saved("恐怖片的留白", "film");
+  const documents = [saved("速通的快乐", "speed"), saved("恐怖片旧稿", "old", "excluded"), film];
+  let catalog = 0;
+  const reads: string[] = [];
+  const sent: string[] = [];
+  page.on("request", r => {
+    if (r.method() === "POST" && /\/chat(?:\/stream)?$/.test(new URL(r.url()).pathname)) sent.push(r.postData() ?? "");
+  });
+  await page.route("**/knowledge-base/documents", async route => {
+    catalog++;
+    await route.fulfill({json:{documents, index_version:1, index_exists:true, chunks:3}});
+  });
+  await page.route("**/knowledge-base/documents/*/reading?*", async route => {
+    const url = new URL(route.request().url());
+    reads.push(url.pathname + "@" + url.searchParams.get("expected_revision"));
+    await route.fulfill({json:{...film, scope:"knowledge", representation:"indexed_text", schema_version:"document-reading-v1",
+      parser_version:"fixture", start_line:1, end_line:6, total_lines:6,
+      text:"## 我的提问\n> 长镜头里怎么让人忘记时间？\n## 我的批注\n> 恐怖片里音乐突然停了，我就不敢睁眼了。\n## 助手回答（待核实）\n> 可以把镜头停在门把手上。"}});
+  });
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  const hello = page.getByRole("region", {name:"大肥鱼的开场"});
+  await hello.getByRole("button", {name:"换个话题"}).click();
+  expect(catalog).toBe(0);
+  await hello.getByRole("button", {name:"从摘记找话题"}).click();
+  await expect(hello.locator(".fish-choice")).toHaveText(["恐怖片的留白", "速通的快乐"]);
+  expect(catalog).toBe(1);
+  expect(reads).toEqual([]);
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-choices.png")});
+  await hello.getByRole("button", {name:"恐怖片的留白"}).click();
+  await expect(hello.locator("h2")).toContainText("门轴");
+  await expect(hello).not.toContainText("门把手");
+  expect(reads).toEqual(["/knowledge-base/documents/film/reading@rev-film"]);
+  const input = page.getByLabel("输入学习问题");
+  await expect(input).toHaveValue("");
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-revisit.png")});
+  await hello.getByRole("button", {name:"换一句"}).click();
+  await expect(hello.locator("h2")).toContainText("长镜头");
+  await hello.getByRole("button", {name:"接着聊"}).click();
+  await expect(input).toHaveValue(/长镜头[\s\S]+直接说说你的看法/);
+  await expect(input).not.toHaveValue(/门轴|门把手|睁眼/);
+  await input.fill("哈哈，确实。");
+  await hello.getByRole("button", {name:"先放一放"}).click();
+  await expect(input).toHaveValue("哈哈，确实。");
+  await expect(page.getByText(/回复大肥鱼/)).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await input.press("Enter");
+  await expect(page.getByText(FIRST_REPLY, {exact:true})).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toMatch(/恐怖片|不敢睁眼|门把手|门轴|长镜头/);
+});

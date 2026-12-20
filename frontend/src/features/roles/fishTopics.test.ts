@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DocumentReading } from "../reading/readingApi";
-import { fishPassages, openers, repliesToOpener } from "./fishTopics";
+import { discussionChoices, discussionHook, fishPassages, openers, repliesToOpener } from "./fishTopics";
 
 function documentWindow(text: string, note = true): DocumentReading {
   return {
@@ -50,5 +50,40 @@ describe("fish local conversation starters", () => {
     const doc = documentWindow("调整后的部分服务时间。\n" + line + "\nhttps://example.org", false);
     expect(fishPassages(doc)[0]).toMatchObject({line: 32, text: line, label: "正文摘录"});
     expect(fishPassages({...doc, end_line: 31})).toHaveLength(1);
+  });
+});
+
+describe("returning to a discussion", () => {
+  const note = (name: string) => ({
+    title: "讨论摘记 · " + name + " · 0123456789abcdef", source_path: name + ".md",
+    document_id: name, revision_id: "rev", chunks: 1, file_type: "md", metadata: {},
+    content_hash: "hash", evidence_status: "active" as const,
+  });
+  it("matches the selected topic against active titles, requiring a usable revision", () => {
+    const notes = [note("配乐"), note("电影"), note("恐怖片"), note("速通"), note("攻略")];
+    const choices = discussionChoices([...notes,
+      {...note("恐怖片旧版"), evidence_status:"superseded"}, {...note("评论"), evidence_status:"excluded"},
+      {...note("未确认"), evidence_status:undefined}, {...note("缺版本"), revision_id:""},
+      {...note("空白"), chunks:0}, {...note("伪装"), title:"恐怖片.md"},
+    ], 1);
+    expect(choices.map(item => item.title)).toEqual(["恐怖片", "配乐", "电影", "速通", "攻略"]);
+    expect(discussionChoices(notes, 0).map(item => item.title)).toEqual(["速通", "攻略", "配乐", "电影", "恐怖片"]);
+  });
+  it.each([
+    ["下次试试从十亿个数里猜数字。", "十亿个数翻倍"],
+    ["从128个数里用二分查找猜数字。", "128个数翻倍"],
+    ["二分查找为什么是对数复杂度？", "从一百放大到一百万"],
+    ["恐怖片里突然没有音乐就很吓人。", "门轴"],
+    ["药水一直舍不得用。", "过了这关"],
+    ["速通要怎么练跳跃？", "计时器"],
+    ["脚本每天省了两秒。", "修一次脚本"],
+  ])("grounds the new question in the selected excerpt %s", (text, detail) => {
+    const [pick] = fishPassages(documentWindow("## 我的批注\n> " + text));
+    expect(discussionHook(pick)).toContain(detail);
+    expect(discussionHook({...pick, label:"正文摘录"})).toBeUndefined();
+  });
+  it("does not fill in missing context from the old answer", () => {
+    const [pick] = fishPassages(documentWindow("## 我的批注\n> 下次我也想试试看。\n## 助手回答（待核实）\n> 速通要多练跳跃。"));
+    expect(discussionHook(pick)).toBeUndefined();
   });
 });

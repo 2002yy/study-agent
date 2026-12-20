@@ -2,9 +2,46 @@ import { BookOpen, CornerDownLeft, RefreshCw, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "../reading/ReadingContext";
-import { fishPassages, openers } from "./fishTopics";
+import { discussionChoices, discussionHook, fishPassages, openers } from "./fishTopics";
 import { FishFace } from "./FishFace";
 import { fishExpressions } from "./fishMood";
+
+function FishBookmarks({openerIndex}: {openerIndex: number}) {
+  const reader = useReadingWorkspace();
+  const [state, setState] = useState<"closed" | "loading" | "ready" | "failed">("closed");
+  const [page, setPage] = useState(0);
+  const refresh = reader?.refreshDocuments;
+  if (!reader || !refresh) return null;
+  const notes = state === "ready" ? discussionChoices(reader.documents, openerIndex) : [];
+  const start = page * 3 < notes.length ? page * 3 : 0;
+  const expanded = state !== "closed";
+  return <div className="fish-bookmarks">
+    <button type="button" className="fish-note" aria-expanded={expanded} disabled={state === "loading"}
+      onClick={async () => {
+        if (expanded) return setState("closed");
+        setPage(0);
+        setState("loading");
+        setState(await refresh() ? "ready" : "failed");
+      }}>
+      <BookOpen size={15}/>{expanded ? "收起摘记" : "从摘记找话题"}
+    </button>
+    {expanded && <div role="status">
+      {state === "loading" ? "正在翻目录…" : state === "failed" ? "目录没打开，收起后再试一次。" :
+        !notes.length ? "把想接着聊的回答保存为资料，就能在这里找到它。" :
+        notes[start].score ? "我把标题相关的放前面了。选一篇再读正文。" : "选一篇，我从你的提问和批注里找找看。"}
+    </div>}
+    {notes.slice(start, start + 3).map(({doc, title}) =>
+      <button type="button" key={doc.document_id} className="fish-choice" title={title}
+        onClick={() => {
+          reader.open({scope:"knowledge", documentId:doc.document_id, revision:doc.revision_id, sourcePath:doc.source_path});
+          reader.showChat();
+        }}><span>{title}</span></button>
+    )}
+    {notes.length > 3 && <button type="button" onClick={() => setPage(start + 3 >= notes.length ? 0 : page + 1)}>
+      <RefreshCw size={14}/>换一批
+    </button>}
+  </div>;
+}
 
 export function FishWelcome({ onDraft, openerIndex, onNext }: {
   onDraft: (text: string) => void;
@@ -20,18 +57,20 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
   const passages = doc ? fishPassages(doc) : [];
   const pick = passages.length ? passages[index % passages.length] : undefined;
   const opener = openers[openerIndex];
-  const notes = reader?.documents.filter(item => discussionTitle(item.title) && item.document_id && item.revision_id && item.source_path) ?? [];
-  const note = notes.length ? notes[index % notes.length] : undefined;
+  const note = doc?.scope === "knowledge" && discussionTitle(doc.title)?.replace(/^讨论摘记 · /, "");
+  const hook = note && pick ? discussionHook(pick) : undefined;
+  const followUp = hook ? `你刚才问「${hook}」换你来答，你会怎么想？`
+    : note && pick ? "从这句话里挑一个值得细想的地方，直接说说你的看法。别复述原话。" : "";
   const inReader = !!reader?.target;
   const title = inReader ? pick ? pick.label + " · L" + pick.line : "一起读" : opener.topic;
   const line = !inReader ? opener.line : pick ? "“" + pick.text + "”"
     : reader.loading ? "等正文打开，我们再一起看。" : reader.error ? "这页没读到，先看看资料栏吧。"
     : "挑一段你在意的原文，我陪你看。";
   const blocked = !!reader?.passage || !!reader?.following;
-  function draft() {
+  function draft(question = "") {
     if (!inReader) return onDraft(opener.draft);
     if (!reader || !pick || blocked) return;
-    reader.ask(pick.text, pick.line, pick.line);
+    reader.ask(pick.text, pick.line, pick.line, question);
     onDraft(doc?.scope === "web" ? "这句里你最在意哪个细节？" : "");
   }
   return <section className="fish-welcome" aria-label="大肥鱼的开场">
@@ -63,19 +102,23 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
       </>}
     </dialog>
     <div aria-live="polite" aria-atomic="true">
-      <span className="fish-topic">大肥鱼 · {title}</span>
-      <h2>{line}</h2>
+      <span className="fish-topic">大肥鱼 · {note ? "接着上次聊" : title}</span>
+      {note && <div className="fish-source">《{note}》{pick && ` · ${pick.label} · 第 ${pick.line} 行`}</div>}
+      {hook && <p className="fish-quote">{line}</p>}
+      <h2>{hook ?? line}</h2>
     </div>
     <div className="fish-actions">
-      {(!inReader || pick) && !blocked && <button type="button" className="fish-draft" onClick={draft}>
+      {followUp && !blocked && <button type="button" className="fish-draft" title="把这句摘记和追问放进输入框"
+        onClick={() => draft(followUp)}><CornerDownLeft size={15}/>接着聊</button>}
+      {(!inReader || pick) && !blocked && <button type="button" className={followUp ? "" : "fish-draft"} onClick={() => draft()}>
         <CornerDownLeft size={15}/>{inReader ? "引用这句" : "聊聊这个"}
       </button>}
       {(!inReader || passages.length > 1) && <button type="button" onClick={() => { setIndex(i => i + 1); if (!inReader) onNext(); }}>
         <RefreshCw size={14}/>{inReader ? "换一句" : "换个话题"}
       </button>}
     </div>
-    {!inReader && note && <button type="button" className="fish-note" onClick={() => reader?.open({
-      scope: "knowledge", documentId: note.document_id, revision: note.revision_id, sourcePath: note.source_path,
-    })}><BookOpen size={15}/><span>翻翻摘记《{discussionTitle(note.title)?.replace(/^讨论摘记 · /, "")}》</span></button>}
+    {!inReader && <FishBookmarks openerIndex={openerIndex} key={openerIndex}/>}
+    {(note || (reader?.target?.scope === "knowledge" && reader.error)) &&
+      <button type="button" className="fish-note" onClick={reader?.close} title="关闭资料阅读，保留草稿">先放一放</button>}
   </section>;
 }

@@ -213,6 +213,7 @@ export function WorkspaceView({
       sessionId={learningView.sessionId}
       navigationKey={readingNavigationKey}
       documents={uploadController.documents?.documents ?? []}
+      refreshDocuments={uploadController.refreshDocuments}
       isSending={learningView.isSending}
       onAsk={(prompt) => ui.setInput(current => current.trim() ? `${current}\n\n${prompt}` : prompt)}
       onOpen={closeDrawer}

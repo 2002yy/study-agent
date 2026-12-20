@@ -1,3 +1,4 @@
+import type { EvidenceKnowledgeDocument } from "../rag/evidenceEligibilityApi";
 import { discussionTitle } from "../rag/discussion";
 import type { DocumentReading } from "../reading/readingApi";
 
@@ -5,6 +6,7 @@ import type { DocumentReading } from "../reading/readingApi";
 export const openers = [
   {
     topic: "游戏",
+    related: /游戏|速通|关卡|跑酷|跳跃|攻略|通关|蔚蓝/,
     subject: "速通玩家",
     mentions: /速通|急性子|慢性子|(?:省|快|就|才|差|这|那)三秒|练一整晚/,
     line: "为了快上三秒，能把同一个跳跃练一整晚。速通玩家到底算急性子，还是慢性子？",
@@ -12,6 +14,7 @@ export const openers = [
   },
   {
     topic: "电影",
+    related: /电影|影评|镜头|配乐|音效|恐怖片|悬疑片|剧情|结局/,
     subject: "恐怖片里的静音",
     mentions: /恐怖片|吓人|背景音|音乐一停|没声音|捂耳朵/,
     line: "恐怖片里最吓人的一刻，可能是背景音乐突然停了。耳朵比眼睛先跑出电影院。",
@@ -19,6 +22,7 @@ export const openers = [
   },
   {
     topic: "摸鱼",
+    related: /脚本|省时|自动化|效率|摸鱼/,
     subject: "摸鱼回本",
     mentions: /摸鱼|回本|三百天|300天|(?:每天|省|就|才|这|那)两秒|(?:花|这|那)十分钟/,
     line: "花十分钟写个脚本，每天省两秒。头三百天，都是在给那十分钟打工。",
@@ -26,6 +30,7 @@ export const openers = [
   },
   {
     topic: "游戏",
+    related: /游戏|背包|道具|消耗品|攻略|通关|关卡/,
     subject: "舍不得用的药水",
     mentions: /药水|舍不得用|通关|隐藏关|隐藏首领|boss|下一关/i,
     line: "背包里最珍贵的药水，往往能原封不动地陪人看完制作人员名单。",
@@ -65,4 +70,42 @@ export function fishPassages(doc: DocumentReading) {
       + (/\d/.test(text) ? 2 : 0);
     return [{ text, line, score, label: note ? section : "正文摘录" }];
   }).sort((a, b) => b.score - a.score || a.line - b.line);
+}
+
+// Rank titles only after the reader asks. Never infer a profile from other files.
+export function discussionChoices(documents: EvidenceKnowledgeDocument[], openerIndex: number) {
+  const opener = openers[openerIndex];
+  return documents.flatMap(doc => {
+    const title = discussionTitle(doc.title)?.replace(/^讨论摘记 · /, "");
+    if (!title || doc.evidence_status !== "active" || !doc.chunks ||
+        !doc.document_id || !doc.revision_id || !doc.source_path) return [];
+    const score = opener.mentions.test(title) ? 2 : opener.related.test(title) ? 1 : 0;
+    return [{doc, title, score}];
+  }).sort((a, b) => b.score - a.score);
+}
+
+// Each prompt is a new question, never a claim about what the user did or likes.
+// Only the explicitly selected line supplies the premise, not the old answer.
+export function discussionHook(pick: ReturnType<typeof fishPassages>[number]) {
+  const {text, label} = pick;
+  if (label !== "我的批注" && label !== "我的提问") return;
+  const count = text.match(/(?:^|[^零一二两三四五六七八九十百千万亿\d.,，．-])([零一二两三四五六七八九十百千万亿\d]{1,12}个数)/)?.[1];
+  if (count && /猜数|二分查找/.test(text)) {
+    return `我偷偷加点难度。把${count}翻倍，用二分查找，最坏情况下要多猜几次？`;
+  }
+  if (/药水|血瓶|回复药/.test(text) && /舍不得|囤|通关|背包|留到|攒/.test(text)) {
+    return "给那瓶药水加一行小字，过了这关就失效。你会立刻喝掉，还是留到最后一滴血？";
+  }
+  if (/恐怖片|惊悚片|悬疑片/.test(text) && /音乐|声音|静音|音效|配乐/.test(text)) {
+    return "门慢慢开了。你觉得哪版更吓人，门轴吱呀一声，还是连门轴都没响？";
+  }
+  if (/速通|跑酷/.test(text) && /跳/.test(text)) {
+    return "假如计时器坏了，那一下跳得比昨天漂亮，你还会再跑一遍吗？";
+  }
+  if (/脚本|自动化/.test(text) && /省时|省下|省了|秒|分钟|回本/.test(text)) {
+    return "要是省下的时间还不够修一次脚本，光凭以后不用惦记这件事，值不值？";
+  }
+  if (/二分查找/.test(text) && /复杂度|减半|对数/.test(text)) {
+    return "我把猜数范围从一百放大到一百万。先别套公式，你觉得猜的次数会涨多少？";
+  }
 }

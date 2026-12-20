@@ -60,10 +60,12 @@ export function useUploadController(options: UploadControllerOptions) {
       setDocuments(
         (await loadKnowledgeDocuments()) as EvidenceKnowledgeDocumentListResponse,
       );
+      return true;
     } catch (error) {
       options.setOperationError(
         `知识库文档读取失败：${error instanceof Error ? error.message : "读取失败"}`,
       );
+      return false;
     }
   };
 

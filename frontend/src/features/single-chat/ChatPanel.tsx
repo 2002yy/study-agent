@@ -408,7 +408,10 @@ export function ChatPanel(props: ChatPanelProps) {
     setOpenerIndex(0);
     setDismissedOpener(false);
   }, [sessionId, props.selectedRole]);
-  useEffect(() => { if (!input.trim()) setDismissedOpener(false); }, [input]);
+  useEffect(() => {
+    if (!input.trim()) setDismissedOpener(false);
+    else if (reading?.target) setDismissedOpener(true);
+  }, [input, reading?.target]);
   const activeAssistant = isSending ? displayMessages.map(item => item.role).lastIndexOf("assistant") : -1;
   const firstQuestion = displayMessages.find(item => item.role === "user" && !item.transient)?.content;
   const firstAnswer = displayMessages.find(item => item.role === "assistant" && !item.transient)?.content;
