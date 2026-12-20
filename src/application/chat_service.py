@@ -693,7 +693,27 @@ class ChatService:
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "必须说明仍未核实的关键问题及实际停止原因。"
             )
-        return "\n\n".join(part for part in (effective, skill_instruction, stop_instruction) if part)
+        visual_instruction = ""
+        if any(
+            call.get("name") in {"research_visual_note", "video_inspect_local"}
+            and (call.get("result") or {}).get("ok") and not call.get("cross_task")
+            for call in web_tools.calls
+        ):
+            visual_instruction = (
+                "视频采样时间只供回看。小数位是工具请求值，不能据此断言事件落在两个时刻之间。"
+                "未采到的事只能说采样画面无法确认，不能断言原视频没拍到、从未发生或发生在两帧之间。"
+                "不要把同色物体当成同一物体。形状改变、轨迹中断或多处同时出现时，不断言去向。"
+                "以下只适用于操作指引。开头直接告诉用户建议怎么做。时间是回看位置，不是要求他卡点。"
+                "只列与目标操作有关的关键变化，区分光标靠近、控件高亮、界面变化和只能推测的按键。"
+                "没有画面支持的按钮或快捷键不要推荐。"
+                "普通操作指引只需给建议、回看线索、局限。把相邻样本合并成两三个节点，"
+                "回看时间最多保留一位小数，不逐帧复述，也不要重复贴同一个链接。"
+                "例如“约 8 秒，光标靠近齿轮，图标随后变亮。约 9 秒，设置面板展开。"
+                "点齿轮是根据画面推测的，采样看不出具体按键。”不要套用示例里的事实。"
+            )
+        return "\n\n".join(
+            part for part in (effective, skill_instruction, visual_instruction, stop_instruction) if part
+        )
 
     @staticmethod
     def _research_work_record(web_tools: WebToolTrace) -> str:

@@ -1436,7 +1436,15 @@ class PersistentWebToolAgent(WebToolAgent):
                 "Start with a sparse range scan when the key event is unknown; then sample closer times. "
                 "If a note brackets a UI change but misses the requested action, prioritize that "
                 "interval and the last pointer position over scanning unrelated ranges. "
-                "Use detail and a source-coordinate crop when UI or small text matters. "
+                "Work backwards from the user's TARGET screen, not an earlier incidental transition. "
+                "If a control is already highlighted, inspect the approach BEFORE that highlight. "
+                "If a pointer disappears, use detail with a tight source-coordinate crop around its "
+                "last position, including adjacent controls. Compare several moments along that path "
+                "before and during the change. Do this before searching other regions. "
+                "Do not tile the screen with repeated crops of the same times. "
+                "Different times can yield identical images. Do not bisect milliseconds or repeat "
+                "observed views to prove a physical click. Once the visible evidence supports "
+                "practical instructions, finish and state what remains uncertain. "
                 "Do not confuse approximate clip times with exact source PTS."
             )
         if gate.local_vision.config is not None:

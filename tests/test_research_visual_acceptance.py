@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
 
+from src.application.chat_service import ChatService
 from src.llm_client import run_tool_loop
 from src.tools.persistent_web_agent import PersistentWebToolAgent
+from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget, research_route_signatures
 from src.tools.research_visual import VisualWorkspace
-from src.tools.web_agent import research_completion_gap
+from src.tools.web_agent import WebToolTrace, research_completion_gap
 from src.web.tool_evidence import admit_tool_evidence
+from src.web.video_frames import build_frame_plan
 from tests.support.autonomous import FakeService
 from tests.test_llm_tool_loop_continuation import _Client, _install, _text_only, _tool_call
 from tests.test_video_frames import DATA, DIGEST, URL
@@ -53,6 +57,108 @@ def _sample(workspace, timestamp):
 def _note(workspace, ident, text):
     args = _note_args(ident, text)
     return {"name": "research_visual_note", "arguments": args, "result": workspace.note(args)}
+
+
+def test_noted_views_reused_only_for_same_part_times_and_region():
+    reads = []
+
+    def reader(args, deadline):
+        plan = build_frame_plan(args)
+        reads.append(plan)
+        result, _ = _reader({"timestamps": [10]}, deadline)
+        result["scope"]["crop"] = plan.crop
+        result["frames"] = [
+            {**result["frames"][0], "frame_id": ident, "requested_seconds": timestamp,
+             "view": plan.view, "crop": plan.crop}
+            for ident, timestamp in zip((F1, F2), plan.times)
+        ]
+        return result, {F1: DATA, F2: DATA}
+
+    gate = AutonomousToolBudget(lambda *_: {}, AutonomousBudget(12, 0, 2, 12, 7, 60), time.monotonic() + 60)
+    gate.visual = VisualWorkspace(enabled=True, reader=reader)
+    crop = {"x": 0, "y": .6, "width": .35, "height": .4}
+    args = {"url": URL, "timestamps": [5.1, 5.14], "view": "detail", "crop": crop}
+    assert gate("video_frames", args)["ok"]
+    assert f"Identical image to {F1}" in str(gate.visual.messages())
+    assert "outside the crop" in str(gate.visual.messages())
+    gate.visual.acknowledge_delivery()
+    one = gate("research_visual_note", _note_args(F1, "One control."))
+    # An unnoted second image must still be available, even with identical pixels.
+    assert gate("video_frames", args)["ok"]
+    gate.visual.acknowledge_delivery()
+    two = gate("research_visual_note", _note_args(F2, "Same control."))
+    repeated = gate("video_frames", {
+        "url": URL + "&t=5", "start_seconds": 5.1, "end_seconds": 5.14,
+        "sample_count": 2, "view": "detail", "crop": dict(reversed(list(crop.items()))),
+    })
+    assert repeated["status"] == "duplicate" and not repeated["ok"]
+    assert repeated["observation_ids"] == [one["observation_id"], two["observation_id"]]
+    assert "2 noted views, including 2 crops" in gate.catalog_summary()
+    assert "optional_comparison" not in repeated
+    assert gate.visual.messages() == [] and len(reads) == gate.snapshot()["reads"] == 2
+    assert gate.snapshot()["tool_calls"] == 5
+    assert gate("video_frames", {**args, "timestamps": [5.14]})["status"] == "duplicate"
+    for change in ({"url": URL.replace("p=1", "p=2")}, {"timestamps": [5.0, 5.1]},
+                   {"view": "overview"}, {"crop": {**crop, "x": .1}}):
+        assert gate.visual.previous_observation({**args, **change}) is None
+    assert gate("video_frames", {**args, "timestamps": [5]})["reason"] == "read_quota"
+    assert gate("video_frames", args)["status"] == "duplicate"
+    assert gate("video_frames", args)["reason"] == "tool_quota"
+
+
+def test_duplicate_crop_suggests_only_nearby_whole_frame_times_from_same_part():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    crop = {"x": .1, "y": .1, "width": .2, "height": .2}
+    for seconds, region, url in (
+        (8, None, URL), (9.5, None, URL), (9.6, None, URL.replace("p=1", "p=2")),
+        (9.7, None, URL), (9.7, crop, URL), (10, crop, URL),
+    ):
+        result, _ = _reader({"timestamps": [10]}, 0)
+        workspace.delivered[F1] = {**result["frames"][0], "url": url,
+                                   "requested_seconds": seconds, "crop": region}
+        assert workspace.note(_note_args(F1, "Sample."))["ok"]
+    duplicate = workspace.previous_observation({"url": URL, "timestamps": [10], "crop": crop})
+    assert duplicate["optional_comparison"]["timestamps"] == [9.5, 10]
+    assert workspace.messages() == []
+
+
+def test_changing_regions_at_fixed_times_suggests_missing_temporal_detail_only():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    for x in (0, .5):
+        for ident, timestamp in ((F1, 4.8), (F2, 5.0), (F3, 5.04)):
+            workspace.delivered[ident] = {
+                "frame_id": ident, "url": URL, "requested_seconds": timestamp,
+                "crop": {"x": x, "y": 0, "width": .5, "height": .5},
+            }
+        workspace.note({**_note_args(F1, "Transition."), "frame_ids": [F1, F2, F3]})
+        assert ("timestamps [4.9]" in workspace.progress()) == (x == .5)
+        assert "5.02" not in workspace.progress()
+    assert workspace.messages() == []
+
+
+def test_paraphrasing_the_same_images_is_not_new_research():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    _sample(workspace, 10)
+    first = _note(workspace, F1, "A pointer approaches.")
+    second = _note(workspace, F1, "A pointer moves closer.")
+    assert research_route_signatures([first]) == research_route_signatures([second])
+    _sample(workspace, 20)
+    assert research_route_signatures([first]) != research_route_signatures([_note(workspace, F2, "Same.")])
+
+
+def test_visual_answer_guidance_is_scoped_and_preserves_stop_disclosure():
+    def instruction(call):
+        return ChatService._preparation_instruction(
+            None, SimpleNamespace(conversation_instruction="short"),
+            WebToolTrace(calls=(call,), stop_reason="max_rounds"), "",
+        )
+
+    row = {"name": "research_visual_note", "result": {"ok": True}}
+    assert "光标" in instruction(row) and "max_rounds" in instruction(row)
+    assert "多处同时出现" in instruction(row)
+    assert "光标" not in instruction({**row, "cross_task": True})
+    assert "光标" not in instruction({**row, "result": {"ok": False}})
+    assert "光标" not in instruction({**row, "name": "web_read"})
 
 
 def test_each_delivered_batch_needs_its_own_observation():
@@ -127,8 +233,10 @@ def test_real_autonomous_loop_retains_both_batches_through_draft(monkeypatch):
     assert "just before the change" in first_visual_request
     assert "unobserved physical input" in first_visual_request
     assert "including edges for the pointer" in first_visual_request
+    assert "coexist in any frame" in first_visual_request
     assert "do not guess a button from layout" in first_visual_request
     assert "last pointer position" in client.requests[0]["messages"][0]["content"]
+    assert "2 noted views" in json.dumps(client.requests[5]["messages"])
     admitted, _ = admit_tool_evidence(list(trace.calls), require_discovery=False)
     assert len([row for row in admitted if row["name"] == "research_visual_note"]) == 2
     timeline = next(row["result"] for row in trace.calls if row["name"] == "video_timeline")
