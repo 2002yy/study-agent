@@ -543,23 +543,27 @@ class AutonomousToolBudget:
         from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
 
         with self._lock:
+            if same_question:
+                for note in self.visual.restore_observations(calls):
+                    self._video_timeline.record("research_visual_note", note)
             for call in calls:
                 name = str(call.get("name") or "")
                 arguments = call.get("arguments")
                 result = call.get("result")
                 if not isinstance(arguments, dict) or not isinstance(result, dict):
                     continue
-                if same_question and not call.get("cross_task"):
+                current = same_question and not call.get("cross_task")
+                if current and name != "research_visual_note":
                     self._video_timeline.record(name, result)
                 if name == "web_search":
                     self._catalog.record(name, arguments, result)
                     key = self._query_key(arguments)
-                    if same_question and key and self._search_completed(result):
+                    if current and key and self._search_completed(result):
                         self._search_queries.add(key)
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
                     self._catalog.record(name, arguments, result)
-                elif same_question and name.startswith("github_"):
+                elif current and name.startswith("github_"):
                     call["result"] = self._structured.record(name, arguments, result)
 
     @staticmethod

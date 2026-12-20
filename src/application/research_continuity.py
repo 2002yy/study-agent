@@ -92,18 +92,20 @@ def merge_calls(
     best available representation rather than letting a preview or recall
     overwrite the body. No count cap removes accumulated source evidence.
     """
-    positions: dict[str, int] = {}
+    positions: dict[tuple[bool, str], int] = {}
     merged: list[dict[str, Any]] = []
     for call in [*older, *newer]:
         if not isinstance(call, dict):
             continue
         key = _call_key(call)
-        if key in positions:
-            index = positions[key]
+        # A previous task's lead cannot displace a fresh read with the same identity.
+        scoped_key = (bool(call.get("cross_task")), key)
+        if scoped_key in positions:
+            index = positions[scoped_key]
             if key.startswith("read:") and _read_quality(call) > _read_quality(merged[index]):
                 merged[index] = call
             continue
-        positions[key] = len(merged)
+        positions[scoped_key] = len(merged)
         merged.append(call)
     return merged
 

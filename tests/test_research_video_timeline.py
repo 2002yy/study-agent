@@ -49,14 +49,19 @@ def test_timeline_aligns_modalities_and_preserves_discrete_scope():
 
 
 def test_timeline_seed_and_navigation_do_not_perform_new_reads():
+    from tests.test_research_visual_acceptance import _note, _reader, _sample, F1
+    from src.tools.research_visual import VisualWorkspace
+
     budget = AutonomousBudget(4, 4, 4, 4, 12, 60)
     gate = AutonomousToolBudget(
         lambda *_: (_ for _ in ()).throw(AssertionError("unexpected external tool")),
         budget, time.monotonic() + 60,
     )
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
     gate.seed_catalog([
         {"name": "web_read", "arguments": {"url": URL}, "result": READ},
-        {"name": "research_visual_note", "arguments": {}, "result": NOTE},
+        _sample(workspace, 10),
+        _note(workspace, F1, "A sampled view."),
     ], same_question=True)
     result = gate("video_timeline", {"url": URL, "start_seconds": 10, "end_seconds": 12})
     assert result["total"] == 3

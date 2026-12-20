@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
+from collections.abc import Iterator
 from typing import Any, Callable
 
 from src.web.video_frames import build_frame_plan, read_frames
@@ -70,6 +72,56 @@ class VisualWorkspace:
     @staticmethod
     def _view_key(url, seconds, view, crop):
         return url, seconds, view, tuple(sorted((crop or {}).items()))
+
+    def _remember(self, key: str, frames: list[dict[str, Any]]) -> None:
+        for frame in frames:
+            self._observed[self._view_key(
+                frame["url"], frame["requested_seconds"], frame.get("view", "overview"), frame.get("crop")
+            )] = key
+        self._last_note = frames
+
+    def restore_observations(self, calls: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """Restore navigation and deduplication, never permission to describe old pixels."""
+        from src.web.tool_evidence import trusted_tool_calls
+
+        history = [
+            call for call in calls
+            if not call.get("cross_task") and call.get("name") in ("video_frames", "research_visual_note")
+            and isinstance(call.get("arguments"), dict)
+            and isinstance(call.get("result"), dict) and isinstance(call["result"].get("frames"), list)
+        ]
+        # The same ordered delivery / URL / digest checks as live evidence admission.
+        delivered = {}
+        for call in trusted_tool_calls(history, require_discovery=False):
+            result = call["result"]
+            url = result["url"]
+            if call["name"] == "video_frames":
+                try:
+                    plan = build_frame_plan(call["arguments"])
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if plan.url != url:
+                    continue
+                for frame in result["frames"]:
+                    if (isinstance(frame, dict)
+                            and type(frame.get("requested_seconds")) in (int, float)
+                            and frame["requested_seconds"] in plan.times
+                            and frame.get("view", "overview") == plan.view and frame.get("crop") == plan.crop):
+                        delivered[str(frame.get("frame_id"))] = frame
+                continue
+            key = result.get("observation_id")
+            if not isinstance(key, str) or not re.fullmatch(r"V[0-9a-f]{20}", key):
+                continue
+            frames = result["frames"]
+            if all(
+                (original := delivered.get(str(frame.get("frame_id")))) is not None
+                and frame.get("url") == url
+                and type(frame.get("requested_seconds")) in (int, float)
+                and all(frame.get(k) == original.get(k) for k in ("sha256", "requested_seconds", "view", "crop"))
+                for frame in frames
+            ):
+                self._remember(key, frames)
+                yield result
 
     def progress(self) -> str:
         if not self._observed:
@@ -224,11 +276,7 @@ class VisualWorkspace:
         observation = observation[:4000]
         uncertainty = uncertainty[:2000]
         key = "V" + hashlib.sha256(repr((ids, observation, uncertainty)).encode()).hexdigest()[:20]
-        for frame in frames:
-            self._observed[self._view_key(
-                frame["url"], frame["requested_seconds"], frame.get("view", "overview"), frame.get("crop")
-            )] = key
-        self._last_note = frames
+        self._remember(key, frames)
         return {
             "ok": True, "kind": "visual_observation", "observation_id": key,
             "url": frames[0]["url"], "frames": frames,

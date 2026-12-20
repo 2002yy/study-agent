@@ -697,7 +697,7 @@ class ChatService:
         if any(
             call.get("name") in {"research_visual_note", "video_inspect_local"}
             and (call.get("result") or {}).get("ok") and not call.get("cross_task")
-            for call in web_tools.calls
+            for call in (web_tools.evidence_calls if web_tools.evidence_calls is not None else web_tools.calls)
         ):
             visual_instruction = (
                 "视频采样时间只供回看。小数位是工具请求值，不能据此断言事件落在两个时刻之间。"

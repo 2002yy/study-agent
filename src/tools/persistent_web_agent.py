@@ -433,7 +433,9 @@ class _ResumePlan:
 
     @property
     def checkpoint_calls(self) -> list[dict[str, Any]]:
-        return self.calls if self.same_question else []
+        if not self.same_question:
+            return []
+        return [call for call in self.calls if not call.get("cross_task")]
 
 
 def _resume_plan(
@@ -458,6 +460,20 @@ def _resume_plan(
         raw_resume if isinstance(raw_resume, list) else [],
         raw_calls if isinstance(raw_calls, list) else [],
     )
+    # A turn snapshot and a later checkpoint can straddle a change of question.
+    # Scope each layer *before* deduplication so a lead cannot replace fresh evidence.
+    target = normalize_web_query(query).canonical_query
+    turn_query = str(trace.get("query") or prior_state.get("query") or "")
+    run_query = str(prior_state.get("query") or turn_query)
+    same_turn = not turn_query or normalize_web_query(turn_query).canonical_query == target
+    same_run = not run_query or normalize_web_query(run_query).canonical_query == target
+    if not same_turn:
+        calls = [dict(call, cross_task=True) for call in calls]
+        trace = {}
+    if not same_run:
+        prior_calls = [dict(call, cross_task=True) for call in prior_calls if isinstance(call, dict)]
+        prior_state = {}
+    same_question = same_turn or same_run
     calls = merge_calls(calls, prior_calls)
     stop_reason = str(
         trace.get("stop_reason") or prior_state.get("stop_reason") or ""
@@ -465,21 +481,16 @@ def _resume_plan(
     tasks = list(trace.get("research_tasks") or []) or list(
         prior_state.get("tasks") or []
     )
-    resumed_query = str(trace.get("query") or prior_state.get("query") or "")
-    same_question = True
-    if resumed_query:
-        same_question = (
-            normalize_web_query(resumed_query).canonical_query
-            == normalize_web_query(query).canonical_query
-        )
     from copy import deepcopy
     from src.web.research.deferred_journal import recover_deferred_journal
 
-    recovered, interrupted = recover_deferred_journal(prior_state, calls) if same_question else ([], [])
+    recovered, interrupted = recover_deferred_journal(
+        prior_state, [call for call in calls if not call.get("cross_task")]
+    )
     annotated = [deepcopy(call) for call in calls]
     for call in annotated:
         call["resumed"] = True
-        call["cross_task"] = not same_question
+        call["cross_task"] = not same_question or bool(call.get("cross_task"))
         if isinstance(call.get("result"), dict):
             call["result"]["resumed"] = True
     return _ResumePlan(
@@ -1362,11 +1373,10 @@ class PersistentWebToolAgent(WebToolAgent):
                     # reads and unresolved gaps stay on this identity instead of
                     # forking a second run that would pay for them again.
                     run = service.get(resumed_run_id)
-                    stored_context = getattr(run, "research_context", None)
-                    if isinstance(stored_context, dict):
-                        for field_name in ("deferred_read_completions", "deferred_read_requests", "deferred_read_dispositions"):
-                            prior_state[field_name] = stored_context.get(field_name) or {}
-                        prior_state.setdefault("query", str(getattr(run, "query", "") or ""))
+                    # A retry may have only a run ID, with no committed chat turn.
+                    # Keep a newer checkpoint owned by this turn when one exists.
+                    if not prior_state or prior_state.get("run_id") == resumed_run_id:
+                        prior_state = self._run_state(run)
                 else:
                     create_kwargs: dict[str, Any] = {
                         "owner_thread_id": owner_thread_id,
@@ -1811,6 +1821,11 @@ class PersistentWebToolAgent(WebToolAgent):
             latest = loader(turn_id)
         except Exception:
             return {}
+        return self._run_state(latest)
+
+    @staticmethod
+    def _run_state(latest: Any) -> dict[str, Any]:
+        """Read the same durable checkpoint for turn recovery and explicit retry."""
         context = getattr(latest, "research_context", None)
         if not isinstance(context, dict):
             return {}
@@ -1832,7 +1847,7 @@ class PersistentWebToolAgent(WebToolAgent):
             "tasks": continuity.get("tasks") or [],
             "coverage": continuity.get("coverage") or [],
             "query": str(
-                getattr(latest, "query", "") or continuity.get("question") or ""
+                continuity.get("question") or getattr(latest, "query", "") or ""
             ),
             "stop_reason": str(research_stop.get("reason") or getattr(latest, "stop_reason", "") or ""),
             "last_gap": str(research_stop.get("gap") or "")[:1000],
