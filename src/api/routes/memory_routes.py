@@ -121,6 +121,7 @@ def memory_availability(response: Response, context_mode: str | None = None) -> 
 
 @router.get("/memory/personal", response_model=PersonalNotes)
 def personal_notes(response: Response) -> PersonalNotes:
+    from src.application.helpers import load_frontend_settings
     from src.personal_memory import read_notes
 
     response.headers["Cache-Control"] = "no-store"
@@ -130,6 +131,7 @@ def personal_notes(response: Response) -> PersonalNotes:
         raise HTTPException(status_code=409, detail="无法读取共同记忆，原文件已保留。") from exc
     modes = load_runtime_modes()
     return PersonalNotes(
+        association_enabled=load_frontend_settings().get("memory_association") is True,
         preview_only=modes.memory_mode == "preview" and not modes.safe_mode,
         revision=revision, writable=is_memory_write_allowed(modes),
         notes=[PersonalNote(topic=k, text=v) for k, v in notes.items()],

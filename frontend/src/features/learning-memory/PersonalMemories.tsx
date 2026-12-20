@@ -67,7 +67,9 @@ export function PersonalMemories({ initial, close }: { initial: string; close: (
       <header><BookmarkCheck size={19} aria-hidden/><strong>共同记忆</strong>
         <button className="icon-button" type="button" aria-label="关闭共同记忆" onClick={close} disabled={pending}><X size={18}/></button>
       </header>
-      <small>保存在本机，各角色单聊共用。提问中出现话题原词、且隐私设置允许时，最多带两条给模型。</small>
+      <small>保存在本机，各角色单聊共用。隐私设置允许时，提到话题原词最多带两条给模型。
+        {data?.association_enabled && "已开启联想，换个说法提到旧事也可能带上一条。"}
+      </small>
       {error && <small role="alert">{error}</small>}
       {notice && <small role="status">{notice}</small>}
       {!data && !error && <small>正在读取…</small>}
@@ -110,7 +112,7 @@ export function PersonalMemories({ initial, close }: { initial: string; close: (
         {data.writable && <button type="button" className="new-note" disabled={pending || data.notes.length >= 40}
           onClick={() => edit({topic:"",text:""})}><Plus size={16}/>添加记忆</button>}
       </>)}
-      <small>记忆关闭、仅发问题、只发近期对话或只读索引时，不会自动带上这些内容。</small>
+      <small>可在「设置 → 外发数据与联网」调整记忆联想。关闭记忆、仅发问题、只发近期对话或只读索引时，不带上这些内容。</small>
     </form>
   </dialog>, document.body);
 }

@@ -24,6 +24,7 @@ class RuntimeSettingsPatch(BaseModel):
     rag_min_score: float | None = Field(default=None, ge=0)
     web_policy: str | None = None
     memory_policy: str | None = None
+    memory_association: bool | None = Field(default=None, strict=True)
     cloud_context_policy: str | None = None
 
 

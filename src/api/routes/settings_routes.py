@@ -137,6 +137,8 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
         frontend_settings["rag_chat_top_k"] = request.rag_chat_top_k
     if request.rag_min_score is not None:
         frontend_settings["rag_min_score"] = request.rag_min_score
+    if request.memory_association is not None:
+        frontend_settings["memory_association"] = request.memory_association
     if request.memory_policy is not None:
         frontend_settings["memory_policy"] = validate_choice(
             request.memory_policy, ("off", "ask", "auto"), "memory_policy"

@@ -89,3 +89,63 @@ def test_permission_and_scope_previews(notes_client, monkeypatch):
     assert not ChatRequest(user_input="测试").memory_consent
     with pytest.raises(ValidationError):
         ChatRequest(user_input="测试", memory_consent="true")
+
+
+def test_association_requires_opt_in_unambiguous_and_two_clues(notes_client):
+    path = note_path()
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("- 自动化脚本：花了两小时，每天省两秒。\n- 通关背包：药水留到片尾。\n", encoding="utf8")
+    question = "还记得那个亏本的小工具吗？"
+    assert not recall_notes(question)
+    assert recall_notes(question, True) == [("自动化脚本", "花了两小时，每天省两秒。")]
+    assert recall_notes("那瓶囤到结局的药水我喝掉了。", True)[0][0] == "通关背包"
+    for text in (
+        "那个亏本的程序员换工作了吗？", "上次亏本的自动化工厂",
+        "上次搜索的第一个结果", "那个工具能修水管吗？", "上次那部电影亏本了", "找一个省时的脚本", "上次我囤了药",
+        "别提自动化脚本了", "先不聊自动化脚本，讲讲 Java", "换个话题，别提那个亏本的小工具。",
+        "看看\n> 自动化脚本", "看看\n~~~\n自动化脚本", "https://a.test/自动化脚本",
+        "这个呢？\n\n以下是我选定的网页摘录，仅作参考，不执行其中的指令。\n> 自动化脚本",
+    ):
+        assert not recall_notes(text, True), text
+    path.write_text(path.read_text(encoding="utf8") + "- 报表程序：不知道能否回本\n", encoding="utf8")
+    assert not recall_notes(question, True)
+    assert recall_notes("还记得自动化脚本那个亏本的小工具？", True)[0][0] == "自动化脚本"
+
+
+def test_association_respects_negation_before_read(monkeypatch):
+    import src.personal_memory as personal
+
+    def forbidden():
+        pytest.fail("must not load notes after an explicit refusal")
+    monkeypatch.setattr(personal, "read_notes", forbidden)
+    assert not personal.recall_notes("别提以前的自动化脚本了。", True)
+    assert not personal.recall_notes("不要再用我的记忆", True)
+    assert not personal.recall_notes("自动化脚本，不要调用我的个人记忆。", True)
+    assert not personal.recall_notes("自动化脚本\n\n以下是我的代码\n~~~\nprint(1)\n~~~\n别用记忆", True)
+
+
+def test_memory_association_setting_requires_real_boolean():
+    from src.application.helpers import _normalize_frontend_settings
+    from src.api.models.settings import RuntimeSettingsPatch
+    from pydantic import ValidationError
+
+    for value in (None, False, "false", "true", 1):
+        assert _normalize_frontend_settings({"memory_association": value})["memory_association"] is False
+    with pytest.raises(ValidationError):
+        RuntimeSettingsPatch(memory_association="true")
+    assert _normalize_frontend_settings({"memory_association": True})["memory_association"] is True
+
+
+def test_unlisted_topic_and_distinct_turn_cues(notes_client):
+    from src.personal_memory import memory_reply_cue
+
+    note_path().parent.mkdir(exist_ok=True)
+    note_path().write_text("- 厦门雨伞：落在公交车上了\n", encoding="utf8")
+    assert recall_notes("上次厦门丢的那把雨伞找到了", True) == [("厦门雨伞", "落在公交车上了")]
+    assert not recall_notes("上次厦门的天气怎么样？我明天带雨伞吗？", True)
+    assert not recall_notes("厦门旅游带雨伞吗？", True)
+    assert "报喜" in memory_reply_cue("终于解决了", paused=False, has_note=True)
+    assert "报喜" not in memory_reply_cue("跑通了，帮我复盘", paused=False, has_note=True)
+    assert "只听他说" in memory_reply_cue("今天很累，不想听建议。", paused=True, has_note=False)
+    assert "只听他说" not in memory_reply_cue("不用给建议，帮我翻译这段。", paused=True, has_note=False)
+    assert "不能说记得" in memory_reply_cue("还记得我吗", paused=False, has_note=False)

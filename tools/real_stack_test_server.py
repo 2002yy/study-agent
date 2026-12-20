@@ -298,7 +298,7 @@ def _reply_for(messages: list[dict[str, Any]]) -> str:
         return ATTACHMENT_DELIVERY_REPLY
     if DEEP_OBSERVATION_MARKER in joined:
         return DEEP_ANSWER_REPLY
-    if user_input == "自动化脚本还值得吗？":
+    if user_input in {"自动化脚本还值得吗？", "还记得那个亏本的小工具吗？", "别再提自动化脚本。"}:
         for item in messages:
             context = str(item.get("content") or "")
             if context.startswith("【过去确认的背景】"):

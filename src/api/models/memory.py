@@ -55,6 +55,7 @@ class PersonalNote(BaseModel):
 
 
 class PersonalNotes(BaseModel):
+    association_enabled: bool
     preview_only: bool
     revision: str
     writable: bool

@@ -48,6 +48,7 @@ DEFAULT_FRONTEND_SETTINGS = {
     "cloud_context_policy": "allow_local_evidence",
     # G16 decision 1: independent read gate for cross-session memory.
     "memory_policy": "auto",
+    "memory_association": False,
     "deep_research_sensitivity": "balanced",
     # G14 gate 6: independent image-understanding switch (default off;
     # image bytes never leave the machine until explicitly enabled).
@@ -128,6 +129,8 @@ def _normalize_frontend_settings(settings: dict[str, Any]) -> dict[str, Any]:
     memory_policy = settings.get("memory_policy")
     if memory_policy in {"off", "ask", "auto"}:
         normalized["memory_policy"] = memory_policy
+    # Never infer permission from nonempty strings such as "false".
+    normalized["memory_association"] = settings.get("memory_association") is True
     # G18 decision 4: user-tunable deep-research auto-escalation gate.
     sensitivity = settings.get("deep_research_sensitivity")
     if sensitivity in {"conservative", "balanced", "eager"}:

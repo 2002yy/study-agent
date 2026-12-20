@@ -1052,7 +1052,7 @@ export async function commitTurn(sessionId: string, payload: {
 }
 
 export type PersonalNote = { topic: string; text: string };
-export type PersonalNotes = { preview_only: boolean; writable: boolean; revision: string; notes: PersonalNote[] };
+export type PersonalNotes = { association_enabled: boolean; preview_only: boolean; writable: boolean; revision: string; notes: PersonalNote[] };
 
 export function personalNotes(change?: {
   revision: string; original: string | null; replacement: PersonalNote | null;

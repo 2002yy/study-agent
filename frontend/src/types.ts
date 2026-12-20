@@ -267,6 +267,7 @@ export type RuntimeSettingsResponse = {
     web_policy?: "off" | "ask" | "auto";
     cloud_context_policy?: "question_only" | "recent_chat" | "allow_local_evidence";
     memory_policy?: "off" | "ask" | "auto";
+    memory_association?: boolean;
     deep_research_sensitivity?: "conservative" | "balanced" | "eager";
     attachment_vision_enabled?: boolean;
     enter_to_send?: boolean;

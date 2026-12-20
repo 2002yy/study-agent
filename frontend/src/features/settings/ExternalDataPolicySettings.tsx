@@ -79,6 +79,7 @@ export function ExternalDataPolicySettings({
     (settings.memory_mode === "preview" || settings.memory_mode === "confirm_write");
   const writeChanged = canChangeMode && !!writeMode && writeMode !== settings.memory_mode;
   useEffect(() => setWriteMode(String(settings.memory_mode ?? "")), [settings.memory_mode, settings.safe_mode]);
+  const [associate, setAssociate] = useState(false);
   const [memoryPolicy, setMemoryPolicy] = useState<MemoryPolicy>("auto");
   const [deepSensitivity, setDeepSensitivity] =
     useState("balanced" as (typeof DEEP_SENSITIVITY_OPTIONS)[number][0]);
@@ -91,9 +92,10 @@ export function ExternalDataPolicySettings({
     setWebPolicy(normalizeWebPolicy(settings.web_policy));
     setCloudContextPolicy(normalizeCloudContextPolicy(settings.cloud_context_policy));
     setMemoryPolicy(normalizeMemoryPolicy(settings.memory_policy));
+    setAssociate(settings.memory_association === true);
     setDeepSensitivity(normalizeDeepSensitivity(settings.deep_research_sensitivity));
     setVisionEnabled(Boolean(settings.attachment_vision_enabled));
-  }, [settings.web_policy, settings.cloud_context_policy, settings.memory_policy]);
+  }, [settings.web_policy, settings.cloud_context_policy, settings.memory_policy, settings.memory_association]);
 
   const save = async () => {
     setIsSaving(true);
@@ -103,6 +105,7 @@ export function ExternalDataPolicySettings({
         web_policy: webPolicy,
         cloud_context_policy: cloudContextPolicy,
         memory_policy: memoryPolicy,
+        ...(associate !== (settings.memory_association === true) ? {memory_association:associate} : {}),
         ...(writeChanged ? {memory_mode:writeMode} : {}),
         deep_research_sensitivity: deepSensitivity,
         attachment_vision_enabled: visionEnabled,
@@ -180,6 +183,15 @@ export function ExternalDataPolicySettings({
       </label>
       <small className="field-hint">
         控制长期记忆（如共同记忆和学习者画像）进入回答上下文。“每次会话询问”会在新会话首次使用前确认，且需同时允许本地资料片段。
+      </small>
+      <label className="toggle-row">
+        <input type="checkbox" checked={associate}
+          disabled={disabled || isSaving}
+          onChange={e => setAssociate(e.target.checked)}/>
+        <span>记忆联想</span>
+      </label>
+      <small className="field-hint">
+        换个说法提起旧事时，在本机对照已保存的话题和细节。只有匹配到唯一一条、且允许使用记忆时才发给模型。关闭后仅匹配话题原词。
       </small>
       <label className="field-row">
         <span>深度调研灵敏度</span>

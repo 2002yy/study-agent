@@ -576,6 +576,41 @@ test("personal memories stay in preview until writing is explicitly enabled", as
   await expect(dialog.getByRole("button", {name:"添加记忆"})).toBeVisible();
 });
 
+test("personal memories link an indirect reference only after opting in and stay quiet on refusal", async ({page, request}, info) => {
+  const path = API_BASE + "/memory/personal";
+  const snapshot = await (await request.get(path)).json();
+  expect(snapshot.association_enabled).toBe(false);
+  const save = await request.post(path, {data:{
+    revision:snapshot.revision, replacement:{topic:"自动化脚本", text:"脚本每天省两秒"},
+  }});
+  expect(save.ok()).toBe(true);
+  const question = "还记得那个亏本的小工具吗？";
+  await page.goto("/");
+  await send(page, question);
+  const absent = page.locator("article.message.assistant").getByText("本轮没有脚本记忆。", {exact:true});
+  await expect(absent).toHaveCount(1);
+  await page.getByLabel("查看隐私设置").click();
+  const toggle = page.getByRole("checkbox", {name:"记忆联想"});
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await page.getByRole("button", {name:"保存外发策略"}).click();
+  await expect(page.getByText("外发数据策略已保存", {exact:true})).toBeVisible();
+  await toggle.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath("association.png")});
+  expect((await (await request.get(path)).json()).association_enabled).toBe(true);
+  await page.reload();
+  await expect(absent).toHaveCount(1);
+  await send(page, question);
+  await expect(assistantMessage(page, "已读到最初的两秒。")).toBeVisible();
+  await send(page, "别再提自动化脚本。");
+  await expect(absent).toHaveCount(2);
+  const disable = await request.patch(API_BASE + "/runtime/settings", {data:{memory_association:false}});
+  expect((await disable.json()).settings.memory_association).toBe(false);
+  await send(page, question);
+  await expect(absent).toHaveCount(3);
+  await expect(page.getByLabel("引用回答正文")).toHaveCount(4);
+});
+
 test("personal memories respect off, ask and revoke even with the memory panel unopened", async ({page, request}, info) => {
   const question = "自动化脚本还值得吗？";
   const policy = async (value: "ask" | "off") => {
@@ -593,6 +628,7 @@ test("personal memories respect off, ask and revoke even with the memory panel u
   await send(page, question);
   const noMemory = page.locator("article.message.assistant").getByText("本轮没有脚本记忆。", {exact:true});
   await expect(noMemory).toHaveCount(1);
+  await expect(page.getByLabel("引用回答正文")).toHaveCount(1);
   await policy("ask");
   await page.reload();
   await expect(noMemory).toHaveCount(1);
@@ -619,6 +655,7 @@ test("personal memories respect off, ask and revoke even with the memory panel u
   await send(page, question);
   await expect(noMemory).toHaveCount(3);
   expect(prompts).toHaveLength(3);
+  await expect(page.getByLabel("引用回答正文")).toHaveCount(5);
 });
 
 test("personal memories follow the current topic across sessions, corrections and removal", async ({page}, info) => {
@@ -650,6 +687,7 @@ test("personal memories follow the current topic across sessions, corrections an
   await nextSession();
   await send(page, question);
   await expect(assistantMessage(page, "已读到最初的两秒。")).toBeVisible();
+  await expect(page.getByLabel("引用回答正文")).toHaveCount(1);
   await page.reload();
   await open();
   await dialog.getByLabel("编辑 自动化脚本").click();
@@ -670,6 +708,7 @@ test("personal memories follow the current topic across sessions, corrections an
   await nextSession();
   await send(page, question);
   await expect(assistantMessage(page, "本轮没有脚本记忆。")).toBeVisible();
+  await expect(page.getByLabel("引用回答正文")).toHaveCount(1);
 });
 
 test("saved discussion survives a fresh workspace and returns only as a draft", async ({ page }, testInfo) => {

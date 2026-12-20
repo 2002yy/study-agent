@@ -248,7 +248,7 @@ def test_personal_recall_occurs_only_after_memory_authorization(tmp_path):
     chat, _ = _policy_service(tmp_path)
     reads = []
 
-    def remember(question):
+    def remember(question, associate):
         reads.append(question)
         return [("脚本", "私人背景每天两秒")]
 
@@ -277,3 +277,14 @@ def test_personal_recall_occurs_only_after_memory_authorization(tmp_path):
         assert "私人背景" not in str(prepared.messages[0])
         assert "私人背景" not in str(prepared.rag) + str(prepared.route)
         assert prepared.route["external_data_policy"].get("personal_note_count", 0) == int(allowed)
+
+    reads.clear()
+    paused = chat.start_turn(PolicyChatCommand(
+        user_input="别再提脚本了，换个话题。", thread_id="chat_personal_paused",
+        operation_id="op_personal_paused", memory_policy="auto",
+        scene=pack_scene_turn_context("single", "UI enabled"),
+        cloud_context_policy="allow_local_evidence", context_mode="light",
+    ))
+    assert not reads
+    assert "私人背景" not in str(paused.messages)
+    assert "personal_note_count" not in paused.route["external_data_policy"]
