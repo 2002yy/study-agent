@@ -11,6 +11,26 @@ import {
   visibleProductSurfaces,
 } from "./journey-metrics";
 
+test("an expanded experiment budget stays visible above an empty history footer", async ({ page }) => {
+  await installApiFixture(page, {
+    runtimeProfile: {
+      budget: { scope: "experiment", cap_micros: 2000000, gross_reserved_micros: 1950554,
+        reserved_micros: 122921, remaining_micros: 1877079, calls: 13 },
+      process_usage: { calls: 13, usage_calls: 13, priced_calls: 13, estimated_cost_cny: 0.06145672,
+        prompt_tokens: 204314, completion_tokens: 2294, cached_tokens: 155136 },
+    },
+  });
+  await page.goto("/");
+  const launcher = page.getByLabel("打开更多学习工具").filter({ visible: true });
+  if (!(await launcher.isVisible())) await page.getByLabel("打开会话历史").click();
+  await launcher.click();
+  const usage = page.getByLabel("用量与预算").filter({ visible: true });
+  await usage.getByText("实验限额").click();
+  await expect(usage.getByText("¥0.061")).toBeInViewport({ ratio: 1 });
+  await expect(usage.getByText("预算剩余 ¥1.88")).toBeInViewport({ ratio: 1 });
+  await expect(usage.getByText("已占用 ¥0.12")).toBeVisible();
+});
+
 test("slide-over traps keyboard focus and restores the launcher", async ({ page }, testInfo) => {
   const fixture = await installApiFixture(page);
   await page.goto("/");

@@ -455,6 +455,7 @@ function closureResponse(
 export async function installApiFixture(
   page: Page,
   options: {
+    runtimeProfile?: Record<string, unknown>;
     session?: { row: SessionRow; detail: SessionDetail };
     learningResume?: Record<string, unknown>;
     failNextChat?: boolean;
@@ -582,9 +583,12 @@ export async function installApiFixture(
       return;
     }
     if (path === "/runtime/settings") {
+      const settings = options.runtimeProfile
+        ? { ...RUNTIME_SETTINGS, runtime_profile: options.runtimeProfile }
+        : RUNTIME_SETTINGS;
       await fulfillJson(route, options.cloudContextPolicy ? {
-        ...RUNTIME_SETTINGS, settings: {...RUNTIME_SETTINGS.settings, cloud_context_policy: options.cloudContextPolicy},
-      } : RUNTIME_SETTINGS);
+        ...settings, settings: {...settings.settings, cloud_context_policy: options.cloudContextPolicy},
+      } : settings);
       return;
     }
     if (path === "/memory") {

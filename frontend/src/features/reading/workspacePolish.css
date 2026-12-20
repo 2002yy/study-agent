@@ -649,6 +649,10 @@
 
 .session-sidebar .session-repeat-preview { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#626e7b; font-size:12px; line-height:1.5; }
 .session-sidebar .session-sidebar-row-main:has(.session-repeat-preview) { padding-block:6px; }
+/* Keep the upward-opening budget menu below the drawer header even with no history. */
+.slide-over .session-navigator.panel-mode {
+  display:flex; flex-direction:column; min-height:100%;
+}
 .session-navigator.panel-mode > .workspace-navigation-actions {
   position:sticky; bottom:-16px; z-index:3; background:var(--surface); padding:8px 0 16px; gap:4px;
 }
