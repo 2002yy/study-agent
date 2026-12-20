@@ -51,12 +51,23 @@ describe("time-linked research notes", () => {
     expect(note).toContain("视频线索（待复核）\n画面采样 ｜ 19.8、20.52 秒");
     expect(note).toContain("仅采样帧，无法确认按键");
     expect(line).not.toContain("\n");
-    expect(parseVideoLine(line)?.href).toBe(clip.url + "&t=19");
+    expect(parseVideoLine(line)?.href).toBe(clip.url + "&t=18");
     expect(videoReviewDraft(line)).toContain(clip.url);
     expect(videoReviewDraft(line)).not.toMatch(/值得讨论|明天再试/);
     expect(videoLine({...clip, uncertainty:""})).toBe("");
     expect(videoLine({...clip, times:[NaN]})).toBe("");
     expect(parseVideoLine(videoLine({...clip, times:[1]}))?.question).toContain("前后一秒");
+  });
+
+  it("looks just before a visual change without moving the observed times or a speech link", () => {
+    const visual = videoLine({...clip, times:[5,12]});
+    expect(parseVideoLine(visual)?.href).toBe(clip.url + "&t=4");
+    expect(videoReviewDraft(visual)).toContain("5、12 秒");
+    expect(videoReviewDraft(visual)).toContain("从约 4 秒开始看");
+    expect(parseVideoLine(videoLine({...clip, times:[0.5]}))?.start).toBe(0);
+    const speech = videoLine({...clip, kind:"subtitle", times:[5,12]});
+    expect(parseVideoLine(speech)?.href).toBe(clip.url + "&t=5");
+    expect(videoReviewDraft(speech)).not.toContain("从约 4 秒");
   });
 
   it("keeps quoted or modified text from promoting arbitrary URLs to a review target", () => {

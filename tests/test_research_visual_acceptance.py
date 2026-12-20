@@ -117,6 +117,9 @@ def test_real_autonomous_loop_retains_both_batches_through_draft(monkeypatch):
     assert F2 in json.dumps(client.requests[4]["messages"])
     media_requests = [req for req in client.requests if "data:image/jpeg;base64," in json.dumps(req["messages"])]
     assert len(media_requests) == 2
+    first_visual_request = json.dumps(media_requests[0]["messages"])
+    assert "just before the change" in first_visual_request
+    assert "unobserved physical input" in first_visual_request
     admitted, _ = admit_tool_evidence(list(trace.calls), require_discovery=False)
     assert len([row for row in admitted if row["name"] == "research_visual_note"]) == 2
     timeline = next(row["result"] for row in trace.calls if row["name"] == "video_timeline")

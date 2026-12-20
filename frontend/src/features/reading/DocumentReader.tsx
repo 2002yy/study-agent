@@ -189,7 +189,7 @@ export function DocumentReader() {
             {showNumbers && <span className="document-line-number" aria-hidden="true">{line}</span>}
             {Icon && <Icon aria-hidden="true" size={16} strokeWidth={1.8}/>}
             {clip ? <span className="discussion-mark">
-              <a href={clip.href} target="_blank" rel="noreferrer" title={clip.url}>{clip.label} · {clip.stamp} ↗</a>
+              <a href={clip.href} target="_blank" rel="noreferrer" title={clip.visual ? `从约 ${clip.start} 秒开始回看 · ${clip.url}` : clip.url}>{clip.label} · {clip.stamp} ↗</a>
               <button type="button" disabled={!reader.canAsk || reader.loading || !reader.reviewClip}
                 title={reader.reviewClip ? "加入可编辑的研究草稿，确认发送后复查" : "请先处理输入框里的草稿"} onClick={() => reader.reviewClip?.(line)}>复查这段</button>
               <br/>{clip.description}
