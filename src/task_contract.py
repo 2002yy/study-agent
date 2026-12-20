@@ -60,6 +60,15 @@ _LEARN_MARKERS = (
     "一步步学",
     "教我学习",
 )
+_VIDEO_LINK = re.compile(
+    r"https?://(?:(?:www|m)\.)?bilibili\.com/video/bv[a-z0-9]{10}(?![a-z0-9])"
+)
+_VIDEO_INSPECTION = re.compile(
+    r"(?:请|帮我|麻烦你)(?:看(?:一下|看)?|回看|分析|解读)\s*"
+    r"(?:(?:这段|这个)?\s*(?:b\s*站|视频|画面|镜头)|<video>)"
+    r"|(?:核对|看懂|回看|逐帧分析|截取)(?:这段|这个)?(?:视频|画面|镜头)"
+    r"|(?:视频里|视频中|画面|镜头).{0,20}(?:怎么|如何|点哪|哪一秒|几秒)"
+)
 _RESEARCH_PATTERNS = (
     # Explicit search composer command. Keep bare topics like 搜索算法 local.
     re.compile(r"^(?:请|帮我)?(?:搜索|搜一下|查找|检索)\s*[:：]\s*\S"),
@@ -179,7 +188,11 @@ def classify_task_contract(
         return _classified(
             "learn", confidence="high", reason="explicit_learning_request"
         )
-    if any(pattern.search(text) for pattern in _RESEARCH_PATTERNS):
+    if any(pattern.search(text) for pattern in _RESEARCH_PATTERNS) or (
+        _VIDEO_LINK.search(text)
+        and _VIDEO_INSPECTION.search(_VIDEO_LINK.sub("<video>", text))
+        and not re.search(r"(?:不要|不用|别)(?:打开|看|访问|播放|分析)", text)
+    ):
         return _classified(
             "research", confidence="high", reason="explicit_external_research"
         )

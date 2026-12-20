@@ -1003,6 +1003,7 @@ def run_tool_loop(
     round_stop_check: Callable[[], str | None] | None = None,
     request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
     request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
+    media_tool_name: str | None = None,
     on_media_delivered: Callable[[], None] | None = None,
     round_max_tokens: Callable[[], int] | None = None,
     completion_check: (
@@ -1118,6 +1119,7 @@ def run_tool_loop(
         # writer's evidence projection must be regenerated after new reads;
         # retaining every old projection in the transcript wastes context.
         wire_messages = list(transcript)
+        wire_tools = tools
         output_tokens = 4096
         media_messages: list[dict[str, Any]] = []
         try:
@@ -1128,6 +1130,15 @@ def run_tool_loop(
             if request_media_provider is not None:
                 media_messages = request_media_provider()
                 wire_messages.extend(media_messages)
+                # Pixels are transient. Offer the observation tool on this
+                # request, then restore normal planning on the next round.
+                if media_messages and media_tool_name:
+                    wire_tools = [
+                        tool for tool in tools
+                        if tool.get("function", {}).get("name") == media_tool_name
+                    ]
+                    if not wire_tools:
+                        raise ValueError("media observation tool unavailable")
             if round_max_tokens is not None:
                 output_tokens = max(1, min(16384, int(round_max_tokens())))
         except Exception as exc:
@@ -1149,7 +1160,7 @@ def run_tool_loop(
                 if remaining is not None:
                     request_shape: dict[str, Any] = {
                         "messages": wire_messages,
-                        "tools": tools,
+                        "tools": wire_tools,
                         "model": get_model_name(model_profile, provider_profile=provider_profile),
                         "extra_body": thinking_off,
                     }
@@ -1190,7 +1201,7 @@ def run_tool_loop(
                 timeout=round_timeout,
                 response_format=None,
                 stream=False,
-                tools=tools,
+                tools=wire_tools,
                 # Every round is its own paid send, so it gets its own key.
                 request_key=(
                     f"{request_key}#round{_round}" if request_key else None

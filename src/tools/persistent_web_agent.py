@@ -1434,6 +1434,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 "next request and record research_visual_note with delivered IDs, observed facts "
                 "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
                 "Start with a sparse range scan when the key event is unknown; then sample closer times. "
+                "If a note brackets a UI change but misses the requested action, prioritize that "
+                "interval and the last pointer position over scanning unrelated ranges. "
                 "Use detail and a source-coordinate crop when UI or small text matters. "
                 "Do not confuse approximate clip times with exact source PTS."
             )
@@ -1588,6 +1590,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     round_stop_check=execution.round_stop_reason,
                     request_context_provider=request_context if deferred is not None else execution.writer_context,
                     request_media_provider=gate.visual.messages,
+                    media_tool_name="research_visual_note",
                     on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
                     completion_check=check_completion if deferred is not None else execution.completion_check,

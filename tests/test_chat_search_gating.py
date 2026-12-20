@@ -272,6 +272,17 @@ def test_the_production_service_searches_todays_news(tmp_path):
     assert prepared.rag["web_tools"]["used_sources"][0]["url"].endswith("/docs")
 
 
+def test_linked_video_inspection_uses_research_only_when_web_is_allowed(tmp_path):
+    harness = _policy_service(tmp_path)
+    request = "请看这个 B 站游戏视频 https://www.bilibili.com/video/BV1Va4y167wd?p=1 画面是怎么切换的？"
+    for policy in ("off", "auto"):
+        prepared = harness.service.start_turn(
+            PolicyChatCommand(user_input=request, thread_id=f"video-{policy}", web_policy=policy)
+        )
+        assert prepared.route["task_contract"]["task_intent"] == "research"
+        assert harness.captured["research_intent"] == ([True] if policy == "auto" else [])
+
+
 def test_the_production_service_honours_no_web_inside_deep_mode(tmp_path):
     harness = _policy_service(tmp_path)
 

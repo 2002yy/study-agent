@@ -56,6 +56,24 @@ def test_search_composer_prefix_requests_research_without_matching_search_topics
         assert classify_task_contract(request).task_intent != "research"
 
 
+def test_video_inspection_requires_a_supported_link_and_a_request_to_watch():
+    link = "https://www.bilibili.com/video/BV1Va4y167wd?p=1"
+    for request in (
+        f"请看这个 B 站游戏视频 {link} 的开头 0 到 12 秒。",
+        f"{link} 画面是怎么切到角色选择界面的？",
+        f"帮我看看{link}",
+        f"请核对视频画面 {link}",
+    ):
+        assert classify_task_contract(request).task_intent == "research"
+        assert classify_task_contract(request, explicit_override="quick_answer").task_intent == "quick_answer"
+    for request in (
+        link, f"帮我看看这段代码，里面的链接是 {link}",
+        f"不用打开视频，帮我看看这个链接的格式 {link}",
+        "请核对视频画面", "请看这个视频 https://example.test/video/BV1Va4y167wd",
+    ):
+        assert classify_task_contract(request).task_intent == "quick_answer"
+
+
 def test_named_platform_lookups_request_research():
     for request in ("找 B 站半翻教程", "找一段 B 站刚体碰撞演示", "去 B 站找一个教程",
                     "查 Linux.do 和 V2EX 用户评价", "对照 Linux.do 和 V2EX 讨论",
