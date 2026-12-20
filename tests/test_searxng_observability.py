@@ -1,12 +1,13 @@
 """Offline contract: SearXNG failure is not a healthy empty result."""
 
 import json
-import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+
+from pytest import MonkeyPatch
 
 from src.news.search_sources import searxng_source
 from src.web.tool_gateway import GeneralWebGateway
@@ -29,14 +30,13 @@ class _Response:
 
 class SearxngObservabilityTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict(os.environ, {
-            "WEB_ENABLE_SEARXNG": "1",
-            "SEARXNG_BASE_URL": "https://search.example.com",
-            "WEB_ENABLE_BING_RSS": "0",
-            "WEB_ENABLE_DUCKDUCKGO": "0",
-        })
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        # Restoring all of os.environ deletes unrelated empty values on Windows.
+        self.env = MonkeyPatch()
+        self.addCleanup(self.env.undo)
+        self.env.setenv("WEB_ENABLE_SEARXNG", "1")
+        self.env.setenv("SEARXNG_BASE_URL", "https://search.example.com")
+        self.env.setenv("WEB_ENABLE_BING_RSS", "0")
+        self.env.setenv("WEB_ENABLE_DUCKDUCKGO", "0")
 
     def test_stopped_container_is_a_provider_failure_not_no_results(self):
         with patch.object(searxng_source, "urlopen", side_effect=ConnectionRefusedError("container stopped")) as fetch:
@@ -57,7 +57,8 @@ class SearxngObservabilityTests(unittest.TestCase):
         self.assertEqual(result["provider_errors"], [])
 
     def test_failed_searxng_and_empty_fallback_remain_distinguishable(self):
-        with patch.dict(os.environ, {"WEB_ENABLE_BING_RSS": "1"}), (
+        self.env.setenv("WEB_ENABLE_BING_RSS", "1")
+        with (
             patch.object(searxng_source, "urlopen", side_effect=ConnectionRefusedError("offline"))
         ), patch.object(GeneralWebGateway, "_search_bing_rss", return_value=([], "")):
             result = GeneralWebGateway(search_strategy="fallback").search_exact("SQLite backup")
@@ -67,7 +68,8 @@ class SearxngObservabilityTests(unittest.TestCase):
 
     def test_successful_fallback_keeps_original_provider_failure_auditable(self):
         row = {"title": "Backup API", "url": "https://sqlite.org/backup.html"}
-        with patch.dict(os.environ, {"WEB_ENABLE_BING_RSS": "1"}), (
+        self.env.setenv("WEB_ENABLE_BING_RSS", "1")
+        with (
             patch.object(searxng_source, "urlopen", side_effect=ConnectionRefusedError("offline"))
         ), patch.object(GeneralWebGateway, "_search_bing_rss", return_value=([row], "")):
             result = GeneralWebGateway(search_strategy="fallback").search_exact("SQLite backup")
@@ -88,7 +90,8 @@ class SearxngObservabilityTests(unittest.TestCase):
         self.assertEqual(result["provider_outcomes"][0]["reason"], "invalid_json")
 
     def test_detailed_search_keeps_provider_failure_diagnostics(self):
-        with patch.dict(os.environ, {"WEB_ENABLE_BING_RSS": "1"}), (
+        self.env.setenv("WEB_ENABLE_BING_RSS", "1")
+        with (
             patch.object(searxng_source, "urlopen", side_effect=ConnectionRefusedError("offline"))
         ), patch.object(GeneralWebGateway, "_search_bing_rss", return_value=([], "")):
             result = GeneralWebGateway(search_strategy="fallback").search_detailed("SQLite backup")

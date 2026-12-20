@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from src.application import chat_service
 from src.application.chat_research_publication import (
@@ -33,17 +32,17 @@ def test_blocked_generation_has_zero_hidden_reasoning_and_no_extra_attempt():
     assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
 
 
-def test_pass_generation_preserves_default_policy_and_wide_turn_ceiling():
+def test_pass_generation_preserves_default_policy_and_wide_turn_ceiling(monkeypatch):
     prepared = SimpleNamespace(
         answer_validation={"allowed_attempts": 2, "evidence_rows": [{"id": "e"}]},
         rag={"web_tools": {"semantics": {"model_calls": 4}}},
         route={"answer_generation_calls": 1},
     )
     assert _answer_attempt_budget(prepared) == 2
-    with patch.dict("os.environ", {"RESEARCH_ANSWER_BOUNDED_POLICY": "off"}):
-        assert _answer_generation_extra_body(prepared) is None
-    with patch.dict("os.environ", {"RESEARCH_ANSWER_BOUNDED_POLICY": "on"}):
-        assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "off")
+    assert _answer_generation_extra_body(prepared) is None
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "on")
+    assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
 
 
 def test_page_excerpts_find_relevant_body_without_claiming_it_is_verified():

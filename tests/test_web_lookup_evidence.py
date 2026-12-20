@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from src.application import web_lookup_service
 from src.tools.web_agent import WebToolTrace
@@ -65,7 +64,7 @@ def test_candidate_without_readable_content_never_enters_synthesis():
     assert "candidate summary" not in body and "UNREAD CLAIM" not in body
 
 
-def test_bounded_read_and_environment_budget_are_still_strict():
+def test_bounded_read_and_environment_budget_are_still_strict(monkeypatch):
     result, used = _bounded_read_result(
         {"content": "abcdef", "readme": "1234", "entries": [{"path": "p"}] * 201},
         max_chars=3,
@@ -73,12 +72,10 @@ def test_bounded_read_and_environment_budget_are_still_strict():
     assert (result["content"], result["readme"], used) == ("abc", "123", 6)
     assert result["content_truncated"] and result["readme_truncated"]
     assert len(result["entries"]) == 200
-    with patch.dict("os.environ", {
-        "WEB_RESEARCH_MAX_READS": "999",
-        "WEB_RESEARCH_MAX_CHARS_PER_SOURCE": "1",
-        "WEB_RESEARCH_MAX_TOTAL_CHARS": "invalid",
-    }):
-        budget = ResearchReadBudget.from_env()
+    monkeypatch.setenv("WEB_RESEARCH_MAX_READS", "999")
+    monkeypatch.setenv("WEB_RESEARCH_MAX_CHARS_PER_SOURCE", "1")
+    monkeypatch.setenv("WEB_RESEARCH_MAX_TOTAL_CHARS", "invalid")
+    budget = ResearchReadBudget.from_env()
     assert (budget.max_reads, budget.max_chars_per_source, budget.max_total_chars) == (
         8, 500, 16000,
     )
