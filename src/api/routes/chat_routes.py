@@ -943,6 +943,7 @@ def _chat_command(
         answer_only=answer_only,
         web_policy=request.web_policy,
         web_consent=request.web_consent,
+        memory_consent=request.memory_consent,
         cloud_context_policy=request.cloud_context_policy,
         task_intent=request.task_intent,
         research_sources=research_sources,

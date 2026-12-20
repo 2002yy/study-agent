@@ -304,6 +304,7 @@ class ChatDependencies:
     allow_standard_handoff: bool = True
     # Optional durable learner-model reader for G1 objective adjudication.
     read_learner_model: Callable[[str], Any] | None = None
+    recall_personal: Callable[[str], list[tuple[str, str]]] | None = None
 
 
 @dataclass(frozen=True)

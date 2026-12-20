@@ -63,6 +63,7 @@ class ChatRequest(BaseModel):
     answer_only: bool = False
     web_policy: str | None = None
     web_consent: bool = False
+    memory_consent: bool = Field(default=False, strict=True)
     cloud_context_policy: str | None = None
     task_intent: TaskIntent | None = None
     continuation_of_turn_id: str | None = None

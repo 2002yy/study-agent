@@ -47,3 +47,21 @@ class MemoryRunResponse(BaseModel):
 
 class MemoryRunListResponse(BaseModel):
     runs: list[MemoryRunResponse]
+
+
+class PersonalNote(BaseModel):
+    topic: str = Field(min_length=2, max_length=32)
+    text: str = Field(min_length=1, max_length=240)
+
+
+class PersonalNotes(BaseModel):
+    preview_only: bool
+    revision: str
+    writable: bool
+    notes: list[PersonalNote]
+
+
+class PersonalNoteChange(BaseModel):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    original: str | None = Field(default=None, max_length=32)
+    replacement: PersonalNote | None

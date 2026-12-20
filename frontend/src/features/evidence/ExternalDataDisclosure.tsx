@@ -52,6 +52,7 @@ function asPolicy(value: unknown): ExternalDataPolicySnapshot | null {
       typeof policy.learning_state_sent_to_model === "boolean"
         ? policy.learning_state_sent_to_model
         : undefined,
+    personal_note_count: Number(policy.personal_note_count ?? 0),
     memory_context_sent_to_model:
       typeof policy.memory_context_sent_to_model === "boolean"
         ? policy.memory_context_sent_to_model
@@ -239,7 +240,7 @@ export function ExternalDataDisclosure({ evidence }: { evidence: TurnEvidence })
             {!hasCurrentAudit
               ? "历史记录粒度不足，实际发送状态未知"
               : policy.memory_context_sent_to_model === true
-                ? "已发送给模型"
+                ? policy.personal_note_count ? `已发送给模型，含 ${policy.personal_note_count} 条共同记忆` : "已发送给模型"
                 : policy.memory_context_sent_to_model === false
                   ? "未发送给模型"
                   : "缺少本轮执行记录"}

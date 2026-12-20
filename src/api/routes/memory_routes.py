@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from src.api.models.memory import (
+    PersonalNote, PersonalNoteChange, PersonalNotes,
     MemoryRunCreateRequest,
     MemoryStatusResponse,
     MemoryRunListResponse,
@@ -101,3 +102,60 @@ def commit_memory_run(
         return _run_response(service.commit(run_id))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/memory/availability")
+def memory_availability(response: Response, context_mode: str | None = None) -> dict[str, bool]:
+    """Only check file metadata before consent. Never fetch note text for this prompt."""
+    from src import memory
+    from src.application.helpers import resolve_context_mode
+    from src.personal_memory import note_path
+
+    response.headers["Cache-Control"] = "no-store"
+    scope = resolve_context_mode(context_mode, load_runtime_modes().context_mode)
+    files = [memory.MEMORY_DIR / name for name in memory.CONTEXT_FILE_GROUPS.get(scope, [])]
+    if scope in {"light", "deep", "archive"}:
+        files.append(note_path())
+    return {"available": any(not path.is_symlink() and path.is_file() and path.stat().st_size > 0 for path in files)}
+
+
+@router.get("/memory/personal", response_model=PersonalNotes)
+def personal_notes(response: Response) -> PersonalNotes:
+    from src.personal_memory import read_notes
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        revision, notes = read_notes()
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="无法读取共同记忆，原文件已保留。") from exc
+    modes = load_runtime_modes()
+    return PersonalNotes(
+        preview_only=modes.memory_mode == "preview" and not modes.safe_mode,
+        revision=revision, writable=is_memory_write_allowed(modes),
+        notes=[PersonalNote(topic=k, text=v) for k, v in notes.items()],
+    )
+
+
+@router.post("/memory/personal", response_model=PersonalNotes)
+def update_personal_note(
+    change: PersonalNoteChange, response: Response, service: MemoryServiceDependency,
+) -> PersonalNotes:
+    from src.memory_writer import change_personal_note
+
+    note = change.replacement
+    try:
+        # Reuse the workspace's existing writer lock. No new tables or session fields.
+        with service.repository.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            change_personal_note(
+                change.revision, change.original, (note.topic, note.text) if note else None,
+            )
+            return personal_notes(response)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="当前记忆只读。") from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail="记忆已变化，请重新打开。") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="请检查话题、内容及重复项。") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="未能写入共同记忆。") from exc

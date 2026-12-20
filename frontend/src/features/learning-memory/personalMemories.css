@@ -1,0 +1,21 @@
+.personal-memories ul {
+  margin:0; padding:0; list-style:none; max-height:45dvh; overflow:auto;
+}
+.personal-memories li {
+  display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:8px;
+  border-bottom:1px solid var(--border); padding:14px 0; overflow-wrap:anywhere;
+}
+.personal-memories li strong { color:#29644e; font-size:14px; }
+.personal-memories li p { font-size:15px; line-height:1.65; }
+.personal-memories .personal-actions { display:flex; gap:2px; }
+.personal-memories :is(.personal-actions,.forget-note) button, .personal-memories .new-note {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  min-width:38px; height:40px; border:0; border-radius:12px; background:transparent; color:var(--muted);
+}
+.personal-memories .new-note { color:#246049; background:#eef6f1; }
+.personal-memories button:not(:disabled):hover { background:#e1eee9; color:#21493a; }
+.personal-memories .forget-note { grid-column:1/-1; }
+.personal-memories .forget-note footer button:last-child { background:#fff2f0; color:#9b3427; }
+@media (pointer:coarse) {
+  .personal-memories .personal-actions button { min-width:44px; height:44px; }
+}

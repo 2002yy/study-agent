@@ -121,3 +121,29 @@ def append_memory(
         started_at=started_at,
     )
     return str(file)
+
+
+def change_personal_note(
+    revision: str, original: str | None, replacement: tuple[str, str] | None,
+) -> None:
+    """Caller serializes the revision check and replacement across workers."""
+    from src.personal_memory import MAX_NOTES, clean_note, note_path, read_notes
+
+    error = _check_write_permission()
+    if error:
+        raise PermissionError(error)
+    current, notes = read_notes()
+    if current != revision or (original is not None and original not in notes):
+        raise FileExistsError("记忆已变化，请刷新后再操作。")
+    if original is not None:
+        del notes[original]
+    if replacement is not None:
+        topic, text = clean_note(*replacement)
+        if any(key.casefold() == topic.casefold() for key in notes):
+            raise ValueError("已有相同话题，请编辑原记忆。")
+        if len(notes) >= MAX_NOTES:
+            raise ValueError("已保存 40 条，请先整理已有记忆。")
+        notes = {topic: text, **notes}
+    elif original is None:
+        raise ValueError("请指定要删除的记忆。")
+    safe_write_text(note_path(), "".join(f"- {key}：{value}\n" for key, value in notes.items()))

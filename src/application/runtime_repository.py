@@ -186,6 +186,7 @@ def get_web_tool_agent():
 def get_chat_service():
     from src.application.chat_service import ChatDependencies
     from src.application.policy_chat_service import ExternalDataPolicyChatService
+    from src.personal_memory import recall_notes
     from src.pedagogy.evaluation import LLMSemanticEvaluator
     from src.task_contract import (
         TaskAwarePedagogyEngine,
@@ -208,6 +209,7 @@ def get_chat_service():
                 LLMSemanticEvaluator()
             ),
             resolve_web_tools=web_agent.resolve,
+            recall_personal=recall_notes,
         ),
     )
 

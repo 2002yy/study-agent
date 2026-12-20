@@ -552,6 +552,126 @@ test("quoted replies and edited branches preserve the original conversation", as
   expect((await durableState(page, child)).turns).toEqual(after.turns);
 });
 
+test("personal memories stay in preview until writing is explicitly enabled", async ({page, request}) => {
+  const preview = await request.patch(API_BASE + "/runtime/settings", {data:{memory_mode:"preview"}});
+  expect((await preview.json()).settings.memory_mode).toBe("preview");
+  await page.goto("/");
+  await page.getByRole("button", {name:"更多对话操作"}).click();
+  await page.getByRole("button", {name:"共同记忆", exact:true}).click();
+  const dialog = page.getByRole("dialog", {name:"共同记忆"});
+  await expect(dialog.getByText(/当前只预览/)).toBeVisible();
+  await expect(dialog.getByRole("button", {name:"添加记忆"})).toHaveCount(0);
+  await dialog.getByLabel("关闭共同记忆").click();
+  await page.getByLabel("查看隐私设置").click();
+  await page.getByRole("combobox", {name:"记忆写入"}).selectOption("confirm_write");
+  await page.getByRole("combobox", {name:"跨会话记忆"}).selectOption("ask");
+  await page.getByRole("button", {name:"保存记忆与外发策略"}).click();
+  await expect(page.getByText("外发数据策略已保存", {exact:true})).toBeVisible();
+  const saved = await (await request.get(API_BASE + "/runtime/settings")).json();
+  expect(saved.settings.memory_mode).toBe("confirm_write");
+  expect(saved.settings.memory_policy).toBe("ask");
+  await page.reload();
+  await page.getByRole("button", {name:"更多对话操作"}).click();
+  await page.getByRole("button", {name:"共同记忆", exact:true}).click();
+  await expect(dialog.getByRole("button", {name:"添加记忆"})).toBeVisible();
+});
+
+test("personal memories respect off, ask and revoke even with the memory panel unopened", async ({page, request}, info) => {
+  const question = "自动化脚本还值得吗？";
+  const policy = async (value: "ask" | "off") => {
+    const result = await request.patch(API_BASE + "/runtime/settings", {data:{memory_policy:value}});
+    expect(result.ok()).toBe(true);
+    expect((await result.json()).settings.memory_policy).toBe(value);
+  };
+  const snapshot = await (await request.get(API_BASE + "/memory/personal")).json();
+  const create = await request.post(API_BASE + "/memory/personal", {data:{
+    revision:snapshot.revision, replacement:{topic:"自动化脚本", text:"脚本每天省两秒"},
+  }});
+  expect(create.ok()).toBe(true);
+  await policy("off");
+  await page.goto("/");
+  await send(page, question);
+  const noMemory = page.locator("article.message.assistant").getByText("本轮没有脚本记忆。", {exact:true});
+  await expect(noMemory).toHaveCount(1);
+  await policy("ask");
+  await page.reload();
+  await expect(noMemory).toHaveCount(1);
+  const decisions = [false, true, false];
+  const prompts: string[] = [];
+  page.on("dialog", async dialog => {
+    prompts.push(dialog.message());
+    if (decisions.shift()) await dialog.accept(); else await dialog.dismiss();
+  });
+  await send(page, question);
+  await expect(noMemory).toHaveCount(2);
+  expect(prompts[0]).toContain("允许本会话使用跨会话记忆");
+  await send(page, question);
+  const withMemory = page.locator("article.message.assistant").getByText("已读到最初的两秒。", {exact:true});
+  await expect(withMemory).toHaveCount(1);
+  const revoke = page.getByRole("button", {name:"撤销本会话记忆授权"});
+  await expect(revoke).toBeInViewport();
+  await page.screenshot({path:info.outputPath("consent.png")});
+  await send(page, question);
+  await expect(withMemory).toHaveCount(2);
+  expect(prompts).toHaveLength(2);
+  await revoke.click();
+  await expect(revoke).toHaveCount(0);
+  await send(page, question);
+  await expect(noMemory).toHaveCount(3);
+  expect(prompts).toHaveLength(3);
+});
+
+test("personal memories follow the current topic across sessions, corrections and removal", async ({page}, info) => {
+  await page.goto("/");
+  const dialog = page.getByRole("dialog", {name:"共同记忆"});
+  const open = async () => {
+    await page.getByRole("button", {name:"更多对话操作"}).click();
+    await page.getByRole("button", {name:"共同记忆", exact:true}).click();
+    await expect(dialog).toBeVisible();
+  };
+  const close = () => dialog.getByLabel("关闭共同记忆").click();
+  const nextSession = async () => {
+    const fresh = page.getByRole("button", {name:"新会话", exact:true});
+    if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
+    await fresh.click();
+    await page.getByRole("button", {name:"仍然开始新会话"}).click();
+    await expect(page.locator("article.message.user")).toHaveCount(0);
+  };
+  const question = "自动化脚本还值得吗？";
+  await send(page, "我花了两小时，脚本每天省两秒。");
+  await expect(page.getByLabel("记住这句话")).toBeVisible();
+  await page.getByLabel("记住这句话").click();
+  await expect(dialog.getByLabel("希望记住的事")).toHaveValue("我花了两小时，脚本每天省两秒。");
+  await dialog.getByLabel("提到什么话题时想起").fill("自动化脚本");
+  await page.screenshot({path:info.outputPath("remember.png")});
+  await dialog.getByRole("button", {name:"确认记住"}).click();
+  await expect(dialog.getByLabel("编辑 自动化脚本")).toBeVisible();
+  await close();
+  await nextSession();
+  await send(page, question);
+  await expect(assistantMessage(page, "已读到最初的两秒。")).toBeVisible();
+  await page.reload();
+  await open();
+  await dialog.getByLabel("编辑 自动化脚本").click();
+  await dialog.getByLabel("希望记住的事").fill("我花了两小时，脚本每天省五秒。");
+  await dialog.getByRole("button", {name:"保存修改"}).click();
+  await expect(dialog.getByText("我花了两小时，脚本每天省五秒。")).toBeVisible();
+  await page.screenshot({path:info.outputPath("notes.png")});
+  await close();
+  await nextSession();
+  await send(page, question);
+  await expect(assistantMessage(page, "已读到修正后的五秒。")).toBeVisible();
+  await open();
+  await dialog.getByLabel("移除 自动化脚本").click();
+  await expect(dialog.getByText(/已有聊天/)).toBeVisible();
+  await dialog.getByRole("button", {name:"确认移除"}).click();
+  await expect(dialog.getByText(/这里暂时没有记忆/)).toBeVisible();
+  await close();
+  await nextSession();
+  await send(page, question);
+  await expect(assistantMessage(page, "本轮没有脚本记忆。")).toBeVisible();
+});
+
 test("saved discussion survives a fresh workspace and returns only as a draft", async ({ page }, testInfo) => {
   await page.goto("/");
   await send(page, FIRST_QUESTION);

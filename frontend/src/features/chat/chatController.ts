@@ -8,6 +8,7 @@ import {
   createNewSession,
   getChatTurnStatus,
   loadSessionDetail,
+  hasMemoryInScope,
   sendChatStream,
   steerResearchRun,
   queueResearchFollowup,
@@ -447,7 +448,7 @@ export function useChatController(options: ControllerOptions) {
     // against the backend session detail (authoritative), so restored
     // sessions never re-prompt after a prior consent.
     let memoryConsent = false;
-    if (options.memoryPolicy === "ask" && options.memoryAvailable) {
+    if (options.memoryPolicy === "ask" && options.memoryAvailable !== false && options.chatSettings.contextMode !== "none") {
       let granted = false;
       const sessionIdForConsent = state.activeChatThreadId;
       if (sessionIdForConsent) {
@@ -459,9 +460,12 @@ export function useChatController(options: ControllerOptions) {
         }
       }
       if (!granted && !extraOpts.continuationOfTurnId && !extraOpts.retryOfTurnId) {
-        memoryConsent = window.confirm(
-          "允许本会话使用你的跨会话记忆吗（如学习者画像、历史摘要）？同意后本会话内不再询问。"
-        );
+        const available = options.memoryAvailable ?? await hasMemoryInScope(options.chatSettings.contextMode || "").catch(() => false);
+        if (isCurrent() && available) {
+          memoryConsent = window.confirm(
+            "允许本会话使用跨会话记忆吗？包括与你的问题相关的共同记忆、学习者画像和历史摘要。同意后可随时撤销。"
+          );
+        }
       }
     }
 

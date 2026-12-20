@@ -1050,3 +1050,21 @@ export async function commitTurn(sessionId: string, payload: {
     })
   });
 }
+
+export type PersonalNote = { topic: string; text: string };
+export type PersonalNotes = { preview_only: boolean; writable: boolean; revision: string; notes: PersonalNote[] };
+
+export function personalNotes(change?: {
+  revision: string; original: string | null; replacement: PersonalNote | null;
+}) {
+  return requestJson<PersonalNotes>("/memory/personal", {
+    cache: "no-store",
+    ...(change && {method: "POST", body: JSON.stringify(change)}),
+  });
+}
+
+export async function hasMemoryInScope(scope: string) {
+  const result = await requestJson<{available: boolean}>(
+    "/memory/availability?context_mode=" + encodeURIComponent(scope), {cache:"no-store"});
+  return result.available === true;
+}

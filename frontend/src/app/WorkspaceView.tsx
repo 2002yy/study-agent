@@ -292,6 +292,8 @@ export function WorkspaceView({
           onDismiss={uploadController.dismissFlow}
         />
         <MemoryConsentBadge
+          key={learningView.sessionId}
+          revision={chatController.messages.length + Number(learningView.isSending)}
           memoryPolicy={memoryPolicy}
           onChanged={() => void refresh()}
           sessionId={learningView.sessionId}

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BookOpen,
   Bookmark,
+  BookmarkCheck,
   Check,
   Copy,
   Clipboard,
@@ -45,6 +46,7 @@ import {
   type RestoreTarget,
 } from "../answer-ui/restoreTarget";
 import { completedAnswer, discussionFrom, type Discussion } from "../rag/discussion";
+import { PersonalMemories } from "../learning-memory/PersonalMemories";
 import { SaveDiscussion } from "../rag/SaveDiscussion";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { useReadingWorkspace } from "../reading/ReadingContext";
@@ -332,6 +334,8 @@ export function ChatPanel(props: ChatPanelProps) {
   } = props;
   const [busyInputMode, setBusyInputMode] = useState<"steer" | "queue">("steer");
   const [answerSize, setAnswerSize] = useState(savedAnswerSize);
+  const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
+  useEffect(() => setMemoryDraft(null), [sessionId]);
   const [discussion, setDiscussion] = useState<Discussion | null>(null);
   useEffect(() => setDiscussion(null), [sessionId]);
   const [source, setSource] = useState<{url: string; excerpt?: string} | null>(null);
@@ -699,6 +703,7 @@ export function ChatPanel(props: ChatPanelProps) {
       <span className="visually-hidden" aria-live="polite" role="status">
         {copyAnnouncement}
       </span>
+      {memoryDraft !== null && <PersonalMemories initial={memoryDraft} close={() => setMemoryDraft(null)}/>}
       {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
       {examplesOpen && <ExampleGallery onClose={() => setExamplesOpen(false)} onDraft={text => {
@@ -730,6 +735,7 @@ export function ChatPanel(props: ChatPanelProps) {
           <div className="topbar-actions">
             {props.learningState && <LearningMenu>{props.learningState}</LearningMenu>}
             <MoreActions label="更多对话操作">
+              <button type="button" aria-haspopup="dialog" onClick={() => setMemoryDraft("")}><BookmarkCheck size={17} aria-hidden/>共同记忆</button>
               <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
                 onChange={event => {
                   const size = event.target.value;
@@ -933,6 +939,9 @@ export function ChatPanel(props: ChatPanelProps) {
                       <GitBranch size={15} aria-hidden/>分支 {i + 1}</button>)}
                     <button type="button" className="message-copy-button" title="引用问题" aria-label="引用问题"
                       onClick={() => quoteMessage("我的提问", plain)}><Reply size={16} aria-hidden/></button>
+                    {props.memoryStatus?.writable !== false && <button type="button" className="message-copy-button"
+                      aria-label="记住这句话" title="记住这句话" onClick={() => setMemoryDraft(plain.replace(/\s+/g, " ").trim())}>
+                      <BookmarkCheck size={16} aria-hidden/></button>}
                     {props.onBranch && sessionId && <button type="button" className="message-copy-button"
                       aria-label="编辑为新分支" disabled={hasDraft || !!streamRecovery}
                       title={hasDraft ? "请先处理当前草稿" : "在新会话中编辑问题，只复制正文，保留原回答"}

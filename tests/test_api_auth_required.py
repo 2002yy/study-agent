@@ -48,7 +48,8 @@ def test_a_configured_token_is_required_on_private_resources(monkeypatch, client
     missing = client.get("/sessions")
     wrong = client.get("/sessions", headers={"X-Study-Agent-Token": "not-the-token"})
 
-    for response in (missing, wrong):
+    for response in (missing, wrong, client.get("/memory/personal"), client.get("/memory/availability"),
+                     client.post("/memory/personal", json={})):
         assert response.status_code == 401
         assert _detail(response)["code"] == "api_token_required"
 

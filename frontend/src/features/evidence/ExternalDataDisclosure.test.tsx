@@ -144,3 +144,11 @@ describe("ExternalDataDisclosure", () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+it("shows the number of personal notes only for confirmed memory transmissions", () => {
+  const policy = {...rag.external_data_policy!, personal_note_count:2};
+  const {rerender} = render(<ExternalDataDisclosure evidence={{rag:{...rag, external_data_policy:policy}}}/>);
+  expect(screen.getByText(/含 2 条共同记忆/)).toBeInTheDocument();
+  rerender(<ExternalDataDisclosure evidence={{rag:{...rag, external_data_policy:{...policy, memory_context_sent_to_model:false}}}}/>);
+  expect(screen.queryByText(/含 2 条共同记忆/)).not.toBeInTheDocument();
+});

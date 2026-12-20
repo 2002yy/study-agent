@@ -146,6 +146,7 @@ export type ExternalDataPolicySnapshot = {
   history_message_count?: number;
   learning_state_sent_to_model?: boolean;
   memory_context_sent_to_model?: boolean;
+  personal_note_count?: number;
   local_evidence_sent_to_model?: boolean;
   local_evidence_chunk_count?: number;
 };

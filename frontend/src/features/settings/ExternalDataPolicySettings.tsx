@@ -74,6 +74,11 @@ export function ExternalDataPolicySettings({
   const [webPolicy, setWebPolicy] = useState<WebPolicy>("auto");
   const [cloudContextPolicy, setCloudContextPolicy] =
     useState<CloudContextPolicy>("allow_local_evidence");
+  const [writeMode, setWriteMode] = useState("");
+  const canChangeMode = settings.safe_mode === false &&
+    (settings.memory_mode === "preview" || settings.memory_mode === "confirm_write");
+  const writeChanged = canChangeMode && !!writeMode && writeMode !== settings.memory_mode;
+  useEffect(() => setWriteMode(String(settings.memory_mode ?? "")), [settings.memory_mode, settings.safe_mode]);
   const [memoryPolicy, setMemoryPolicy] = useState<MemoryPolicy>("auto");
   const [deepSensitivity, setDeepSensitivity] =
     useState("balanced" as (typeof DEEP_SENSITIVITY_OPTIONS)[number][0]);
@@ -88,7 +93,7 @@ export function ExternalDataPolicySettings({
     setMemoryPolicy(normalizeMemoryPolicy(settings.memory_policy));
     setDeepSensitivity(normalizeDeepSensitivity(settings.deep_research_sensitivity));
     setVisionEnabled(Boolean(settings.attachment_vision_enabled));
-  }, [settings.web_policy, settings.cloud_context_policy]);
+  }, [settings.web_policy, settings.cloud_context_policy, settings.memory_policy]);
 
   const save = async () => {
     setIsSaving(true);
@@ -98,6 +103,7 @@ export function ExternalDataPolicySettings({
         web_policy: webPolicy,
         cloud_context_policy: cloudContextPolicy,
         memory_policy: memoryPolicy,
+        ...(writeChanged ? {memory_mode:writeMode} : {}),
         deep_research_sensitivity: deepSensitivity,
         attachment_vision_enabled: visionEnabled,
       });
@@ -148,6 +154,16 @@ export function ExternalDataPolicySettings({
       <small className="field-hint">
         “仅当前问题”不发送历史、长期记忆或本地检索片段；“最近对话”仍不发送本地资料。
       </small>
+      {canChangeMode && <>
+        <label className="field-row">
+          <span>记忆写入</span>
+          <select value={writeMode} disabled={disabled || isSaving} onChange={e => setWriteMode(e.target.value)}>
+            <option value="preview">只预览</option>
+            <option value="confirm_write">确认后写入</option>
+          </select>
+        </label>
+        <small className="field-hint">同时影响共同记忆和学习成果。每次保存仍需你确认。</small>
+      </>}
       <label className="field-row">
         <span>跨会话记忆</span>
         <select
@@ -163,7 +179,7 @@ export function ExternalDataPolicySettings({
         </select>
       </label>
       <small className="field-hint">
-        控制长期记忆（如学习者画像）进入回答上下文。“每次会话询问”会在新会话首次使用前确认，且需同时允许本地资料片段。
+        控制长期记忆（如共同记忆和学习者画像）进入回答上下文。“每次会话询问”会在新会话首次使用前确认，且需同时允许本地资料片段。
       </small>
       <label className="field-row">
         <span>深度调研灵敏度</span>
@@ -204,7 +220,7 @@ export function ExternalDataPolicySettings({
         type="button"
       >
         {isSaving ? <Loader2 className="spin" size={16} /> : <CheckCircle2 size={16} />}
-        保存外发策略
+        {writeChanged ? "保存记忆与外发策略" : "保存外发策略"}
       </button>
       {message ? <small className="field-hint">{message}</small> : null}
     </section>
