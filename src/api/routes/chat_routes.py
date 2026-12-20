@@ -43,6 +43,8 @@ from src.application.runtime_repository import (
 )
 from src.application.session_service import SessionService
 from src.application.web_lookup_service import WebLookupService
+from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX
+from src.turn_context import unpack_scene_turn_context
 
 router = APIRouter(tags=["chat"])
 ChatServiceDependency = Annotated[ChatService, Depends(get_chat_service)]
@@ -126,6 +128,39 @@ def chat_endpoint(
     )
 
 
+_research_writers: set[asyncio.Task[None]] = set()
+
+
+async def _observe_research_writer(source: AsyncIterator[str]) -> AsyncIterator[str]:
+    """One writer owns preparation, validation and commit. SSE only observes it."""
+    frames: asyncio.Queue[str | None] = asyncio.Queue(maxsize=16)
+    detached = False
+
+    async def write() -> None:
+        try:
+            async for frame in source:
+                if not detached:
+                    await frames.put(frame)
+        finally:
+            if not detached:
+                await frames.put(None)
+
+    # Keep a strong reference after ASGI cancels or closes its body iterator.
+    # No replay of start_turn or the provider stream occurs on disconnect.
+    task = asyncio.create_task(write(), name="deep-research-answer")
+    _research_writers.add(task)
+    task.add_done_callback(_research_writers.discard)
+    try:
+        while (frame := await frames.get()) is not None:
+            yield frame
+        await asyncio.shield(task)
+    finally:
+        detached = True
+        # Unblock a writer suspended in put() when the reader went away.
+        while not frames.empty():
+            frames.get_nowait()
+
+
 @router.post("/chat/stream")
 async def chat_stream_endpoint(
     chat_request: ChatRequest,
@@ -151,6 +186,13 @@ async def chat_stream_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    finish_on_disconnect = (
+        chat_request.finish_on_disconnect
+        and unpack_scene_turn_context(chat_request.scene)[0] == "single"
+        and not chat_request.answer_only
+        and chat_request.user_input.lstrip().startswith(DEEP_RESEARCH_PREFIX)
+    )
+
     async def events() -> AsyncIterator[str]:
         prepared = None
         prepare_task = asyncio.create_task(
@@ -164,7 +206,7 @@ async def chat_stream_endpoint(
 
         try:
             while not prepare_task.done():
-                if chat_request.turn_id and await http_request.is_disconnected():
+                if not finish_on_disconnect and chat_request.turn_id and await http_request.is_disconnected():
                     raise _ClientDisconnected
                 run = await asyncio.to_thread(
                     research_service.latest_owned_by_turn,
@@ -271,7 +313,7 @@ async def chat_stream_endpoint(
                     yield sse_event("token", {"text": preview})
             async for token in _tokens_until_disconnected(
                 stream,
-                http_request,
+                None if finish_on_disconnect else http_request,
                 cancel_poll=cancel_poll,
             ):
                 reply_parts.append(token)
@@ -288,7 +330,7 @@ async def chat_stream_endpoint(
                     cancel_poll.turn_id,
                     cancel_poll.operation_id,
                 )
-            if await http_request.is_disconnected():
+            if not finish_on_disconnect and await http_request.is_disconnected():
                 raise _ClientDisconnected
 
             suffix = "".join(reply_parts)
@@ -396,7 +438,7 @@ async def chat_stream_endpoint(
             _drain_queued_archive(session_service, prepared.thread.id)
 
     return StreamingResponse(
-        events(),
+        _observe_research_writer(events()) if finish_on_disconnect else events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -668,7 +710,7 @@ def _settle_disconnected_preparation(
 
 async def _tokens_until_disconnected(
     stream: AsyncIterator[str],
-    request: Request,
+    request: Request | None,
     *,
     poll_interval: float = 0.05,
     cancel_poll: Any = None,
@@ -689,7 +731,7 @@ async def _tokens_until_disconnected(
                     with suppress(asyncio.CancelledError):
                         await next_token
                     raise _TurnCancelled(cancel_poll.turn_id, cancel_poll.operation_id)
-                if await request.is_disconnected():
+                if request is not None and await request.is_disconnected():
                     next_token.cancel()
                     with suppress(asyncio.CancelledError):
                         await next_token

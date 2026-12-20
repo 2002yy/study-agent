@@ -171,6 +171,15 @@ test("reload during preparation follows the owner without restarting and offers 
   await page.reload();
   await expect(page.getByText(QUERY, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "继续研究" })).toHaveCount(0);
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(1, { timeout: 20_000 });
+  const detail = await (await page.request.get(`${API}/sessions/${live.owner_thread_id}`)).json();
+  expect(detail.turns).toHaveLength(1);
+  expect(detail.turns[0]).toMatchObject({
+    turn_id: live.research_context.owner.turn_id,
+    status: "completed",
+    assistant_message: expect.stringContaining("DEEP-ANSWER-OK"),
+    rag_snapshot: { web_tools: { run_id: id } },
+  });
   const recovered = page.getByRole("status").filter({ hasText: "已找回研究资料" });
   await expect(recovered).toBeVisible({ timeout: 20_000 });
   expect(writes).toHaveLength(1);
@@ -186,12 +195,46 @@ test("reload during preparation follows the owner without restarting and offers 
   const next = page.waitForRequest(request => request.url().endsWith("/chat/stream"));
   await send(page, "基于上面的资料，OMEGA 协议的延迟结论是什么？");
   expect((await next).postDataJSON()).toMatchObject({ session_id: live.owner_thread_id, web_context_run_id: id });
-  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "取消使用" })).toHaveCount(0);
   await page.reload();
-  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByText("已找回研究资料")).toHaveCount(0);
   await sendUnrelatedQuestion(page);
+});
+
+test("a truncated stream follows the original turn and keeps a draft without resubmitting", async ({ page }) => {
+  let writes = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/chat/stream")) writes++;
+  });
+  // Drop the transport only after the first complete research event. The
+  // response, turn ownership, status reads and committed answer are real.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (!response.url.endsWith("/chat/stream") || !response.body) return response;
+      let text = "";
+      const decoder = new TextDecoder();
+      return new Response(response.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          controller.enqueue(chunk);
+          text += decoder.decode(chunk, { stream: true });
+          if (text.includes("event: research") && text.includes("\n\n")) controller.terminate();
+        },
+      })), { headers: response.headers });
+    };
+  });
+  await page.goto("/");
+  await send(page, QUERY);
+  await expect(page.getByLabel("追加方式")).toBeVisible();
+  const composer = page.getByLabel("输入学习问题");
+  await composer.fill("尚未发送的下一题");
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(1, { timeout: 20000 });
+  await expect(composer).toHaveValue("尚未发送的下一题");
+  await expect(page.getByText(/生成中断：/)).toHaveCount(0);
+  expect(writes).toBe(1);
 });
 
 test("two reconnected tabs share one supplement and the next round receives it", async ({ page, context }) => {
@@ -213,6 +256,7 @@ test("two reconnected tabs share one supplement and the next round receives it",
   expect(saved.research_context.tool_trace.calls.some((row: { arguments: { query?: string } }) =>
     row.arguments.query?.includes("LATENCY-95"))).toBe(true);
   for (const tab of [page, peer]) {
+    await expect(answerMessage(tab, "DEEP-ANSWER-OK")).toHaveCount(1, { timeout: 15000 });
     await expect(tab.getByText(text, { exact: true })).toHaveCount(1);
     await expect(tab.getByText("已交给研究器", { exact: true })).toBeVisible();
     await expect(tab.getByText("已找回研究资料")).toBeVisible();
@@ -253,6 +297,11 @@ test("a reconnected tab can stop the same operation and restore the terminal sta
   await page.getByRole("button", { name: "停止", exact: true }).click({ timeout: 4000 });
   await expect.poll(async () => (await run(page, id)).status).toBe("cancelled");
   await expect(page.getByText("研究已停止").first()).toBeVisible();
+  const owner = (await run(page, id)).research_context.owner;
+  await expect.poll(async () =>
+    (await (await page.request.get(`${API}/chat/turns/${owner.turn_id}/status`)).json()).status
+  ).toBe("cancelled");
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(0);
   await page.reload();
   expect(await storedRunId(page)).toBe(id);
   await expect(page.getByRole("button", { name: "重试研究" })).toBeVisible();

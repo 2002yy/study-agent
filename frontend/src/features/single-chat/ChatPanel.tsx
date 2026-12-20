@@ -206,6 +206,8 @@ type ChatPanelProps = {
   isEndingSession?: boolean;
   researchRun: ResearchLookupResponse | null;
   researchReconnecting?: boolean;
+  waitingResearchAnswer?: boolean;
+  restoredResearchAnswer?: boolean;
   researchProgress?: ChatResearchProgress | null;
   researchReplies?: ChatResearchReply[];
   /** Reported by the block itself, once per rendered content state. */
@@ -1050,7 +1052,9 @@ export function ChatPanel(props: ChatPanelProps) {
       ) : null}
 
       {!inlineResearchShown && <ResearchReadPreview run={researchRun} />}
-      <ChatResearchRecovery
+      {props.waitingResearchAnswer ? (
+        <div className="memory-note research-recovery" role="status">正在整理回答，完成后会自动显示。</div>
+      ) : <ChatResearchRecovery
         run={researchRun}
         reconnecting={props.researchReconnecting}
         progress={researchProgress}
@@ -1059,11 +1063,12 @@ export function ChatPanel(props: ChatPanelProps) {
         canRetry={canRetryResearch}
         canResume={canResumeResearch}
         useInChat={useResearchInChat}
-        onSelect={useResearchInChat || (!isSending && !researchProgress && displayMessages[displayMessages.length - 1]?.role !== "assistant")
+        onSelect={useResearchInChat || (!isSending && !researchProgress &&
+          (props.restoredResearchAnswer || displayMessages[displayMessages.length - 1]?.role !== "assistant"))
           ? props.onSelectResearch : undefined}
         onRetry={onRetryResearch}
         onResume={onResumeResearch}
-      />
+      />}
 
       <form className="composer" onSubmit={handleSubmit} data-dragging={draggingFiles || undefined}
         onDragOver={event => {

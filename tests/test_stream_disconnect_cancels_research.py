@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from src.api.models.chat import ChatRequest
 from src.api.routes.chat_routes import chat_stream_endpoint
 from src.application.chat_service import ChatDependencies, ChatService
@@ -77,9 +79,9 @@ class CancelRecordingResearchService:
         return None
 
 
-async def _consume(service, research_service, request, session_id, turn_id):
+async def _consume(service, research_service, request, session_id, turn_id, *, question="question", opt_in=False):
     response = await chat_stream_endpoint(
-        ChatRequest(user_input="question", session_id=session_id, turn_id=turn_id),
+        ChatRequest(user_input=question, session_id=session_id, turn_id=turn_id, finish_on_disconnect=opt_in),
         request,
         service,
         research_service,
@@ -91,12 +93,18 @@ async def _consume(service, research_service, request, session_id, turn_id):
     return "".join(chunks)
 
 
-def test_disconnect_during_preparation_cancels_the_owned_research_run(runtime_test_context):
+@pytest.mark.parametrize("question,opt_in", [
+    ("question", False),
+    ("question", True),
+    ("请深度研究：OMEGA", False),
+])
+def test_disconnect_during_preparation_cancels_the_owned_research_run(runtime_test_context, question, opt_in):
     research = CancelRecordingResearchService()
     service = _service(runtime_test_context)
 
     body = asyncio.run(
-        _consume(service, research, DisconnectRequest(), "dc-session", "turn-dc-1")
+        _consume(service, research, DisconnectRequest(), "dc-session", "turn-dc-1",
+                 question=question, opt_in=opt_in)
     )
 
     # The run behind this turn is cancelled *before* waiting for preparation.

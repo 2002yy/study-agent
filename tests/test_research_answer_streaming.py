@@ -27,6 +27,7 @@ from src.application.chat_service import (
 from src.context_builder import build_messages
 from src.mode_manager import RuntimeModes
 from src.router import route_request
+from src.turn_context import TURN_CONTEXT_PREFIX
 
 EVIDENCE_ID = "evidence_stream_1"
 RESEARCH_CLAIM_ID = "research_claim_stream_1"
@@ -200,6 +201,55 @@ def test_research_stream_passes_binding_and_flushes_once(runtime_test_context) -
     assert body.count("event: token") == 1
     assert body.count(candidate) == 2
     assert body.index("event: done") > body.index(candidate)
+
+
+@pytest.mark.parametrize("outcome", ["verified", "refused", "stopped"])
+def test_closed_deep_stream_keeps_one_writer_and_the_publication_gate(runtime_test_context, outcome):
+    async def scenario():
+        started, resume = asyncio.Event(), asyncio.Event()
+        attempts = []
+        candidate = "该版本已正式发布。"
+
+        async def delayed(*args, **kwargs):
+            attempts.append("write")
+            yield candidate
+            started.set()
+            await resume.wait()
+
+        service = _service(runtime_test_context, tokens=(), binding_json=_payload(),
+                           refuse_binding=outcome == "refused", async_stream_chat=delayed)
+        response = await chat_stream_endpoint(
+            ChatRequest(
+                user_input="请深度研究：版本发布了吗？", turn_id="turn-close",
+                session_id="closed-research", finish_on_disconnect=True,
+                conversation_instruction=TURN_CONTEXT_PREFIX + json.dumps(
+                    {"conversation_instruction": "", "turn_context": "current page"}
+                ),
+            ),
+            DisconnectedRequest(), service, runtime_test_context.web_lookup_service,
+            runtime_test_context.session_service,
+        )
+        reader = response.body_iterator
+        assert "event: session" in await anext(reader)
+        await asyncio.wait_for(started.wait(), timeout=3)
+        await reader.aclose()
+        turn = service.repository.get_chat_turn("turn-close")
+        assert turn.status == "streaming" and not turn.assistant_message
+        if outcome == "stopped":
+            service.repository.request_turn_cancel(turn.id, expected_operation_id=turn.operation_id)
+        resume.set()
+        async with asyncio.timeout(4):
+            while (saved := service.repository.get_chat_turn(turn.id)).status == "streaming":
+                await asyncio.sleep(0.01)
+        assert attempts == ["write"]
+        assert service.repository.get_chat_thread("closed-research").active_operation_id is None
+        if outcome == "stopped":
+            assert saved.status == "cancelled" and not saved.assistant_message
+        else:
+            assert saved.status == "completed" and candidate in saved.assistant_message
+            assert ("【未完整核实的研究草稿】" in saved.assistant_message) == (outcome == "refused")
+
+    asyncio.run(scenario())
 
 
 def test_research_stream_binding_failure_emits_zero_candidate_tokens(

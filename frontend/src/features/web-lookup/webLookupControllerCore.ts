@@ -201,7 +201,9 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
 
     void cancellation
       .then((response) => {
-        if (reader.current === scope) setSnapshot(response);
+        if (reader.current !== scope) return;
+        setSnapshot(response);
+        if (inFlight(response)) setReconnect(n => n + 1);
       })
       .catch((error) => {
         if (reader.current !== scope) return;

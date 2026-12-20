@@ -108,6 +108,12 @@ export function WorkspaceView({
   const observed = !learningView.isSending && webLookupController.observing ? webLookupController.result : null;
   const restoredOperation = observed?.active_operation_id
     ? { runId: observed.run_id, operationId: observed.active_operation_id } : undefined;
+  const waitingAnswer = chatController.waitingAnswer;
+  const answerPending = !!waitingAnswer && !restoredOperation && !webLookupController.canResume;
+  const stopRestored = () => {
+    if (waitingAnswer) chatController.stopWaitingAnswer();
+    if (restoredOperation) webLookupController.cancel();
+  };
   const textOnly = !!chatController.researchProgress?.supplement_operation_id ||
     observed?.research_context.autonomous_supplements === true;
   const acceptsInput = !!restoredOperation && !webLookupController.isBusy && !observed?.cancel_requested_at;
@@ -330,10 +336,10 @@ export function WorkspaceView({
           setInput={ui.setInput}
           selectedRole={ui.chatSettings.selectedRole}
           onSelectRole={role=>ui.setChatSettings(current=>({...current,selectedRole:role}))}
-          isSending={learningView.isSending || !!restoredOperation}
+          isSending={learningView.isSending || !!restoredOperation || answerPending}
           allowOpenerContext={allowOpenerContext}
           onSubmit={submit}
-          onStop={restoredOperation ? webLookupController.cancel : chatController.stop}
+          onStop={restoredOperation || answerPending ? stopRestored : chatController.stop}
           streamRecovery={learningView.streamRecovery}
           onContinueInterruptedReply={() => chatController.continueInterrupted(allowOpenerContext)}
           onRetry={() => chatController.retry(allowOpenerContext)}
@@ -359,6 +365,9 @@ export function WorkspaceView({
           }}
           isEndingSession={memoryController.isPreviewing}
           researchRun={webLookupController.result}
+          waitingResearchAnswer={answerPending}
+          restoredResearchAnswer={!!chatController.restoredAnswerId &&
+            chatController.restoredAnswerId === (webLookupController.result?.research_context.owner as { turn_id?: string } | undefined)?.turn_id}
           researchReconnecting={webLookupController.reconnecting}
           researchProgress={chatController.researchProgress}
           researchReplies={chatController.researchReplies}

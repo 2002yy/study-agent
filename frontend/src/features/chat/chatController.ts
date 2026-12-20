@@ -1,6 +1,6 @@
 import { humanizeUiError } from "../../utils/uiLabels";
 import { answerCopyText } from "../answer-ui/answerUiProtocol";
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   archiveSession,
   cancelChatResearchRuns,
@@ -42,6 +42,7 @@ import { evidenceFromResponse, evidenceFromSessionTurns, pedagogySummaryFromSnap
 import { phaseTrail } from "../pedagogy/pedagogyLabels";
 import { turnStatusCopy } from "./turnStatusCopy";
 import { openers } from "../roles/fishTopics";
+import { observeResearchAnswer, type AnswerOwner } from "./observeResearchAnswer";
 
 const WEB_CONSENT_MARKER = "__STUDY_AGENT_WEB_CONSENT__";
 
@@ -119,6 +120,16 @@ export function useChatController(options: ControllerOptions) {
   const stoppingRef = useRef(false);
   const steeringInFlightRef = useRef(false);
   const sendingRef = useRef(false);
+  const answerReader = useRef<AbortController | null>(null);
+  const [waitingAnswer, setWaitingAnswer] = useState<AnswerOwner | null>(null);
+  const [restoredAnswerId, setRestoredAnswerId] = useState<string>();
+  const stopReadingAnswer = useCallback(() => {
+    answerReader.current?.abort();
+    answerReader.current = null;
+    setWaitingAnswer(null);
+    setRestoredAnswerId(undefined);
+  }, []);
+  useEffect(() => () => answerReader.current?.abort(), []);
   const researchProgressRef = useRef<ChatResearchProgress | null>(null);
   const researchRepliesRef = useRef<ChatResearchReply[]>([]);
   // Latency marks for the current turn, all from one browser monotonic clock.
@@ -245,6 +256,7 @@ export function useChatController(options: ControllerOptions) {
     ) => {
       // Switching / restoring a session must not leak another run's research
       // opening into the new one.
+      stopReadingAnswer();
       operationRegistry.invalidate("chat");
       sendingRef.current = false;
       setIsSending(false);
@@ -268,10 +280,11 @@ export function useChatController(options: ControllerOptions) {
         streamRecovery,
       });
     },
-    [dispatch]
+    [dispatch, stopReadingAnswer]
   );
 
   const cancelWorkspaceRuns = useCallback(() => {
+    stopReadingAnswer();
     steeringEpochRef.current += 1;
     deepRunIdRef.current = null;
     steeringInFlightRef.current = false;
@@ -283,7 +296,7 @@ export function useChatController(options: ControllerOptions) {
     operationRegistry.invalidate("chat");
     sendingRef.current = false;
     setIsSending(false);
-  }, [cancelActiveResearch]);
+  }, [cancelActiveResearch, stopReadingAnswer]);
 
   const send = async (
     question: string,
@@ -356,7 +369,8 @@ export function useChatController(options: ControllerOptions) {
         }
       }
     }
-    if (sendingRef.current) return false;
+    if (sendingRef.current || waitingAnswer) return false;
+    stopReadingAnswer();
 
     const operationOwner = state.activeChatThreadId;
     const { operationId, controller: abortController, generationId } = operationRegistry.start(
@@ -399,6 +413,8 @@ export function useChatController(options: ControllerOptions) {
     // empty final reply must never fall back to unverified streamed tokens.
     let fullReply: string | null = null;
     let streamedRoute: Record<string, unknown> = {};
+    let connectionLost = false;
+    let observedResearch = false;
     let streamedRag: ChatResponse["rag"] | null = null;
     let activeSessionId = state.activeChatThreadId ?? "";
     let activeTurnId =
@@ -562,6 +578,7 @@ export function useChatController(options: ControllerOptions) {
           },
           onResearch: (progress) => {
             if (!isCurrent()) return;
+            observedResearch = Boolean(progress.run_id);
             if (!activeSessionId && progress.owner_thread_id) {
               activeSessionId = progress.owner_thread_id;
               setThreadId(activeSessionId);
@@ -689,6 +706,7 @@ export function useChatController(options: ControllerOptions) {
           onError: (data) => {
             if (!isCurrent()) return;
             if (data.generation && typeof data.generation === "object") {
+              connectionLost = (data.generation as { status?: string }).status === "connection_error";
               streamedRoute = { ...streamedRoute, generation: data.generation };
               setMessages(current => current.map((message, index) => index === assistantIndex
                 ? { ...message, evidence: { ...message.evidence, route: streamedRoute } } : message));
@@ -733,6 +751,16 @@ export function useChatController(options: ControllerOptions) {
     } catch (error) {
       if (!isOwned()) return;
       const isAbort = error instanceof DOMException && error.name === "AbortError";
+      if (connectionLost && !isAbort && !stoppingRef.current && freshResearch &&
+          activeSessionId && activeTurnId && activeOperationId && observedResearch) {
+        // The original server-side writer is independent of the broken stream.
+        // Observe it rather than offering a second submission for this question.
+        setResearchProgress(null);
+        researchProgressRef.current = null;
+        setMessages(current => current.filter((_, index) => index !== assistantIndex));
+        followAnswer({ sessionId: activeSessionId, turnId: activeTurnId, operationId: activeOperationId });
+        return;
+      }
       const message = isAbort
         ? "已停止生成"
         : error instanceof Error
@@ -924,7 +952,7 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const applySessionDetail = (detail: SessionDetailResponse) => {
+  const applySessionDetail = (detail: SessionDetailResponse, finished?: AnswerOwner) => {
     const restoredMessages = detail.messages.filter(
       (message) => message.role === "user" || message.role === "assistant"
     );
@@ -1011,14 +1039,20 @@ export function useChatController(options: ControllerOptions) {
     const restoredEpoch = steeringEpochRef.current;
     void loadResearchQueue(detail.session_id).then(response => {
       if (steeringEpochRef.current !== restoredEpoch) return;
+      // Merge once outside the workspace reducer: React may replay an updater.
+      let replies = researchRepliesRef.current;
+      for (const message of restoredWithEvidence) {
+        if (message.role !== "assistant" || !message.turnId) continue;
+        const progress = response.progress?.find(item => item.turn_id === message.turnId);
+        replies = mergeResearchReplies(replies, progress?.replies);
+      }
+      if (replies !== researchRepliesRef.current) {
+        researchRepliesRef.current = replies;
+        setResearchReplies(replies);
+      }
       setMessages(current => [...current.flatMap(message => {
         const progress = response.progress?.find(item => item.turn_id === message.turnId);
         if (message.role !== "assistant" || !progress) return [message];
-        const restoredReplies = mergeResearchReplies(researchRepliesRef.current, progress.replies);
-        if (restoredReplies !== researchRepliesRef.current) {
-          researchRepliesRef.current = restoredReplies;
-          setResearchReplies(restoredReplies);
-        }
         return [{ ...message, researchProgress: progress }, ...(progress.steering ?? []).map(receipt => ({
           role: "user" as const, content: receipt.content, avatarRole: "user", transient: true,
           turnId: message.turnId, researchSteering: { runId: progress.run_id, id: receipt.id, status: receipt.status,
@@ -1047,6 +1081,20 @@ export function useChatController(options: ControllerOptions) {
         .filter(Boolean)
     );
     dispatch({ type: "SET_PEDAGOGY_PHASES", value: phases });
+    const tail = detail.turns?.[detail.turns.length - 1];
+    if (finished) {
+      // Only refresh the transcript. Keep drafts, settings and attachments
+      // edited since the page was reopened.
+      if (tail?.status === "completed" && tail.assistant_message) setRestoredAnswerId(finished.turnId);
+      if (tail?.status === "failed" || (tail?.status === "interrupted" && !tail.assistant_message)) {
+        options.setOperationError("这次回答未能完成，已保存的研究资料仍可查看。");
+      }
+      return;
+    }
+    if (tail?.operation_id && ["pending", "streaming"].includes(tail.status) &&
+        tail.user_message.trimStart().startsWith("请深度研究：")) {
+      followAnswer({ sessionId: detail.session_id, turnId: tail.turn_id, operationId: tail.operation_id });
+    }
     options.setChatSettings(nextChatSettings);
     options.setRagSettings(nextRagSettings);
     if (typeof restoredSettings.ragEnabled === "boolean") {
@@ -1058,6 +1106,20 @@ export function useChatController(options: ControllerOptions) {
     options.setConversationInstruction(detail.conversation_instruction ?? "");
     options.setInput("");
     options.clearChatArtifacts();
+  };
+
+  const followAnswer = (owner: AnswerOwner) => {
+    const controller = new AbortController();
+    answerReader.current?.abort();
+    answerReader.current = controller;
+    setWaitingAnswer(owner);
+    observeResearchAnswer(owner, controller.signal, (detail) => {
+      if (detail) applySessionDetail(detail, owner);
+      else {
+        stopReadingAnswer();
+        options.setOperationError("未能确认原回答的状态，请重新打开会话查看。");
+      }
+    });
   };
 
   const restoreSession = async (sessionId: string) => {
@@ -1199,6 +1261,15 @@ export function useChatController(options: ControllerOptions) {
   return {
     threadId: state.activeChatThreadId,
     messages: state.chatMessages,
+    waitingAnswer,
+    restoredAnswerId,
+    stopWaitingAnswer: () => {
+      if (!waitingAnswer) return;
+      const reader = answerReader.current;
+      void cancelChatTurn(waitingAnswer.turnId, waitingAnswer.operationId).catch(() => {
+        if (reader && !reader.signal.aborted) options.setOperationError("停止请求未送达，请重试。");
+      });
+    },
     usedOpener,
     lastChat: state.lastChat,
     streamRecovery: state.streamRecovery,

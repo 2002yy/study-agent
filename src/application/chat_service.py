@@ -977,6 +977,17 @@ class ChatService:
                 )
                 settled_failed = True
         if not settled_failed:
+            # Stop may win the CAS after the last preparation checkpoint.
+            # A failed write is then forbidden. Settle the accepted stop before
+            # releasing its thread, or reconnects see a permanently pending turn.
+            with suppress(ValueError):
+                current = self.repository.get_chat_turn(turn_id)
+                if (current and current.status == "pending" and current.operation_id == operation_id
+                        and current.cancel_requested_at):
+                    self._settle_cancelled_preparation(
+                        turn_id=turn_id, operation_id=operation_id, stage="web_tools",
+                        assistant_message=current.assistant_message,
+                    )
             with suppress(ValueError):
                 self.repository.release_chat_operation(thread_id, operation_id)
 

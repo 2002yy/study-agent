@@ -825,6 +825,9 @@ export async function sendChatStream(
   requestOptions: { signal?: AbortSignal } = {}
 ): Promise<ChatResponse> {
   const payload = buildChatPayload(userInput, history, options);
+  if (userInput.trimStart().startsWith("请深度研究：") && options.turnId) {
+    payload.finish_on_disconnect = true;
+  }
   const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: "POST",
     signal: requestOptions.signal,
