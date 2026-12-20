@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import json
@@ -17,6 +18,7 @@ from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
+from src.llm_flash_receipt import FlashReceipt
 from src.llm_vision import has_image_parts, request_prompt_upper
 
 
@@ -444,6 +446,7 @@ def _build_request_kwargs(
     tools: list[dict] | None = None,
     request_key: str | None = None,
     request_max_retries: int | None = None,
+    receipt: FlashReceipt | None = None,
 ) -> dict[str, Any]:
     resolved_model_profile = model_profile or None
     kwargs: dict[str, Any] = {
@@ -490,6 +493,7 @@ def _build_request_kwargs(
         purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
     )
     reserve_call(
+        receipt=receipt,
         prompt_chars=_request_prompt_upper(kwargs, provider_profile=provider_profile),
         max_tokens=resolved_max_tokens,
         attempts=_effective_attempts(provider_profile, request_max_retries),
@@ -588,6 +592,7 @@ def stream_chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -601,6 +606,7 @@ def stream_chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
@@ -613,6 +619,7 @@ def stream_chat(
     usage_obj = None
     try:
         for chunk in response:
+            receipt.observe(chunk)
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
                 usage_obj = chunk_usage
@@ -629,6 +636,7 @@ def stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        receipt.complete(request_client)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -674,6 +682,7 @@ async def async_stream_chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -687,6 +696,7 @@ async def async_stream_chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
@@ -699,6 +709,7 @@ async def async_stream_chat(
     usage_obj = None
     try:
         async for chunk in response:
+            receipt.observe(chunk)
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
                 usage_obj = chunk_usage
@@ -713,6 +724,8 @@ async def async_stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        if receipt.commit is not None:
+            await asyncio.to_thread(receipt.complete, request_client)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -762,6 +775,7 @@ def chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -775,10 +789,13 @@ def chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
         response = request_client.chat.completions.create(**request_kwargs)
+        receipt.observe(response)
+        receipt.complete(request_client)
         record_usage(
             getattr(response, "usage", None),
             task_name=task_name or "",
@@ -1186,6 +1203,7 @@ def run_tool_loop(
                 else min(float(timeout), remaining)
             )
         try:
+            receipt = FlashReceipt()
             request_kwargs = _build_request_kwargs(
                 messages=wire_messages,
                 temperature=0.0,
@@ -1207,6 +1225,7 @@ def run_tool_loop(
                     f"{request_key}#round{_round}" if request_key else None
                 ),
                 request_max_retries=request_max_retries,
+                receipt=receipt,
                 extra_body=thinking_off,
             )
         except Exception as exc:
@@ -1221,6 +1240,8 @@ def run_tool_loop(
         try:
             request_started = time.monotonic()
             response = request_client.chat.completions.create(**request_kwargs)
+            receipt.observe(response)
+            receipt.complete(request_client)
             record_usage(
                 getattr(response, "usage", None),
                 task_name=task_name or "",

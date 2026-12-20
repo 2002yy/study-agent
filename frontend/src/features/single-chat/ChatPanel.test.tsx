@@ -838,6 +838,13 @@ it("labels the budget as reservations and never substitutes a balance for missin
   fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("剩余 ¥3.97");
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("28 次调用预留");
+  view.rerender(<WorkspaceActions {...props} budget={{scope:"experiment",cap_micros:2000000,
+    gross_reserved_micros:1950554,reserved_micros:122921,remaining_micros:1877079,calls:13}}/>);
+  const budget = screen.getByLabelText("用量与预算");
+  expect(budget).toHaveTextContent("已占用 ¥0.12");
+  expect(budget).toHaveTextContent("预算剩余 ¥1.88");
+  expect(budget).toHaveTextContent("累计释放 ¥1.83");
+  expect(budget).not.toHaveTextContent("未按实际用量扣减");
   view.rerender(<WorkspaceActions {...props}/>);
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("预算数据暂不可用");
   expect(view.container.textContent).not.toContain("¥");

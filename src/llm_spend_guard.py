@@ -24,8 +24,8 @@ Fail-closed rules:
 * with an experiment budget enabled, a call that cannot name the experiment
   invocation it belongs to, or whose ledger cannot be written, is refused -
   never charged to the process counter instead;
-* reservations are never refunded, so the caps bound *reserved* cost rather than
-  a post-hoc estimate.
+* original reservations are immutable. New Flash experiments may replace the
+  active hold with a verified, rounded-up peak charge after a single send.
 
 Money is compared as integer micro-CNY (1 CNY = 1_000_000 micro-CNY).
 
@@ -59,6 +59,7 @@ from typing import Iterable, Iterator
 import weakref
 
 from src.infrastructure.sqlite.spend_ledger import (
+    FLASH_BUDGET,
     MICROS_PER_CNY,
     AdmissionGuard,
     SpendAdmissionRefused,
@@ -69,6 +70,7 @@ from src.infrastructure.sqlite.spend_ledger import (
     SpendLedgerUnavailable,
     cny_to_micros,
 )
+from src.llm_flash_receipt import FlashReceipt
 from src.application.send_budget import (
     SendBudget,
     SendBudgetConflict,
@@ -749,7 +751,9 @@ def remaining_budget_cny() -> float | None:
         try:
             totals = experiment_spend(experiment)
             if totals is not None:
-                return max(0.0, totals["remaining_micros"] / 1_000_000)
+                durable = max(0.0, totals["remaining_micros"] / 1_000_000)
+                process = remaining_cny()
+                return durable if process is None else min(durable, process)
         except Exception:  # noqa: BLE001 - advisory headroom only
             return None
     return remaining_cny()
@@ -850,7 +854,43 @@ def _pricing_fingerprint() -> str:
 
     input_price, output_price = _pricing()
     payload = f"{input_price:.10f}|{output_price:.10f}|{_output_upper_bound(None)}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+    legacy = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+    if (input_price, output_price) != (2, 8) or not experiment_id():
+        return legacy
+    # A pre-existing budget retains its original reservation-only contract.
+    # An older binary will reject a new versioned fingerprint on price check.
+    existing = _ledger().experiment_budget(experiment_id())
+    if existing is not None and existing.pricing_fingerprint == legacy:
+        return legacy
+    return FLASH_BUDGET + legacy
+
+
+def _bind_flash_receipt(
+    receipt: FlashReceipt, ledger: SpendLedger, experiment: str,
+    key: str, reservation: float,
+) -> None:
+    from src.domain.spend_settlement import EVIDENCE_PROVIDER_RESULT, evidence_ref
+    from src.infrastructure.sqlite.spend_settlement import SpendSettlementRepository
+
+    generation = _AUTHORIZATION_SECRET
+
+    def commit(response_id: str, peak: int) -> None:
+        global _reserved_cny
+        reference = evidence_ref(
+            kind=EVIDENCE_PROVIDER_RESULT, request_key=key,
+            receipt=FLASH_BUDGET + hashlib.sha256(response_id.encode()).hexdigest(),
+        )
+        # No process credit until the durable observation commits. A crash
+        # before the insert retains the hold; later processes read from SQLite.
+        SpendSettlementRepository(ledger.database_path, busy_timeout_ms=500)._settle_once(
+            experiment, key, outcome="settled", cost_micros=peak,
+            cost_basis="measured_usage", evidence_ref=reference, observed_at=_utc_now(),
+        )
+        with _lock:
+            if generation is _AUTHORIZATION_SECRET:
+                _reserved_cny = max(0.0, _reserved_cny - reservation + micros_to_cny(peak))
+
+    receipt.commit = commit
 
 
 def compose_request_key(
@@ -1001,13 +1041,13 @@ def reserve_call(
     identity: SpendIdentity | None = None,
     admission_guard: AdmissionGuard | None = None,
     settling_owner: object | None = None,
+    receipt: FlashReceipt | None = None,
 ) -> float:
     """Reserve the worst case before a request; raise when it cannot fit.
 
     Both budgets must accept the call. The durable experiment reservation is
-    written *before* the process mirror is advanced, and neither is ever
-    refunded: an unverified refund could turn the cap into a post-hoc estimate,
-    which this module exists to prevent.
+    written *before* the process mirror is advanced. Only a single-attempt
+    Flash transport may later return a metered receipt for this exact hold.
 
     The process lock is held across the durable write on purpose. Paid calls are
     rare and serialising them here is exactly what the two caps mean; without it
@@ -1060,9 +1100,8 @@ def reserve_call(
         # must not spend. This is the isolation for entries that are not wired yet.
         raise SpendAuthorizationError("send_not_admitted")
 
-    # The send budget is checked before the money reservation on purpose: money
-    # reservations are never refunded, so a later refusal would have to either
-    # leak budget or invent a refund path this module does not have.
+    # A refused send produces no verified receipt, so check the send budget
+    # first to avoid leaving a permanent hold on a call we cannot make.
     _charge_send(request_key=request_key, attempts=attempts)
 
     if cap is None and experiment_cap is None:
@@ -1121,7 +1160,7 @@ def reserve_call(
                     ledger_identity, purpose, max(1, int(attempts))
                 )
             ledger = _ledger()
-            ledger.ensure_experiment(
+            budget = ledger.ensure_experiment(
                 experiment,
                 cap_micros=cny_to_micros(experiment_cap),
                 pricing_fingerprint=_pricing_fingerprint(),
@@ -1145,7 +1184,14 @@ def reserve_call(
         if experiment and experiment_cap is not None and request_key:
             # Written by this process, in this call: the only thing that may be
             # authorized below.
-            _fresh_reservations.add((experiment, str(request_key)))
+            if (
+                receipt is not None and attempts == 1 and model == "deepseek-flash"
+                and repair is None and settling_owner is None
+                and budget.pricing_fingerprint.startswith(FLASH_BUDGET)
+            ):
+                _bind_flash_receipt(receipt, ledger, experiment, request_key, reservation)
+            else:
+                _fresh_reservations.add((experiment, str(request_key)))
     return reservation
 
 

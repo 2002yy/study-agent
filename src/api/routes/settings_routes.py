@@ -51,6 +51,8 @@ def _budget_snapshot() -> dict[str, int | str]:
                 return {"scope": "unavailable"}
             return {
                 "scope": "experiment",
+                **({"gross_reserved_micros": totals["gross_reserved_micros"]}
+                   if "gross_reserved_micros" in totals else {}),
                 "cap_micros": totals["cap_micros"],
                 "reserved_micros": totals["reserved_micros"],
                 "remaining_micros": totals["remaining_micros"],

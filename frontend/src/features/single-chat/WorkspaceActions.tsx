@@ -14,12 +14,15 @@ function BudgetSummary({ value }: { value: unknown }) {
     return <small>预算数据暂不可用</small>;
   }
   const money = (n:number) => "¥" + (n/1e6).toFixed(2);
+  const gross = data.gross_reserved_micros;
+  const metered = typeof gross === "number" && Number.isSafeInteger(gross) && gross > reserved;
   return <details className="budget-breakdown">
     <summary>{data.scope === "experiment" ? "实验限额" : "服务限额"} <b>{money(cap)}</b></summary>
-    {cap > 0 && <progress max={cap} value={reserved} aria-label="已预留预算"/>}
-    <div>已预留 {money(reserved)}</div>
+    {cap > 0 && <progress max={cap} value={reserved} aria-label={metered ? "已占用预算" : "已预留预算"}/>}
+    <div>{metered ? "已占用" : "已预留"} {money(reserved)}</div>
     <div>预算剩余 {money(remaining)}</div>
-    <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用预留<br/></> : null}预留包含最大输出和重试，未按实际用量扣减。</small>
+    {metered ? <small>累计释放 {money(gross - reserved)}。已核对的用量按峰时价计入，未确认的请求保留全额预留。</small>
+      : <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用预留<br/></> : null}预留包含最大输出和重试，未按实际用量扣减。</small>}
   </details>;
 }
 
