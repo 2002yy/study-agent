@@ -56,12 +56,15 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
   const [refresh, setRefresh] = useState<{ runId: string }>();
   const refreshRun = useCallback((runId: string) => setRefresh({ runId }), []);
   const handled = useRef<typeof refresh>(undefined);
+  const [reconnect, setReconnect] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
     const fromStream = refresh !== handled.current && refresh?.runId === activeRunId;
     // Consume the stream notification even if navigation aborts this read.
     // Revisiting the thread later must not reactivate the one-shot selection.
     handled.current = refresh;
+    setReconnecting(false);
     if (!activeRunId || (streaming && !fromStream)) return;
     const controller = new AbortController();
     reader.current = controller;
@@ -70,12 +73,20 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
     let failures = 0;
     let lastVersion: number | undefined;
     let delay = 1500;
+    let reading = false;
     // Reconnecting observes the existing owner. It never posts a new operation.
     const read = async () => {
+      if (reading || signal.aborted) return;
+      reading = true;
+      window.clearTimeout(timer);
       try {
         const response = await loadResearchRun(activeRunId, { signal });
-        if (signal.aborted || response.run_id !== activeRunId) return;
-        if (response.owner_thread_id && response.owner_thread_id !== activeThreadId) return;
+        if (signal.aborted) return;
+        if (response.run_id !== activeRunId || (response.owner_thread_id && response.owner_thread_id !== activeThreadId)) {
+          window.removeEventListener("online", read);
+          return;
+        }
+        setReconnecting(false);
         failures = 0;
         if (lastVersion !== response.version || response.can_resume || !inFlight(response)) {
           setSnapshot(previous => previous?.run_id === activeRunId && previous.version > response.version
@@ -88,23 +99,33 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
           return;
         }
         // A passive restore must never attach evidence to the next question.
+        window.removeEventListener("online", read);
         setSelectedId(fromStream && isUsable(response) ? activeRunId : undefined);
       } catch (error) {
         if (signal.aborted) return;
-        if (++failures <= 3 && !(error instanceof Error && /^(401|403|404)\b/.test(error.message))) {
-          timer = window.setTimeout(read, 1000 * 2 ** (failures - 1));
+        if (!(error instanceof Error && /^(401|403|404)\b/.test(error.message))) {
+          failures++;
+          if (failures >= 2) setReconnecting(true);
+          timer = window.setTimeout(read, Math.min(30000, 1000 * 2 ** (failures - 1)));
           return;
         }
+        window.removeEventListener("online", read);
+        setReconnecting(false);
+        setSnapshot(null);
         options.setOperationError(humanizeUiError(error, "联网结果恢复失败，请稍后刷新。"));
+      } finally {
+        reading = false;
       }
     };
+    window.addEventListener("online", read);
     void read();
     return () => {
       controller.abort();
       reader.current = null;
+      window.removeEventListener("online", read);
       window.clearTimeout(timer);
     };
-  }, [activeRunId, activeThreadId, refresh, streaming]);
+  }, [activeRunId, activeThreadId, refresh, streaming, reconnect]);
 
   useEffect(() => {
     setSelectedId(undefined);
@@ -167,14 +188,15 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
 
   const cancel = () => {
     const runId = result?.run_id;
-    if (!runId) return;
+    if (!runId || isBusy || result.cancel_requested_at || reader.current?.signal.aborted) return;
 
     options.setOperationError("");
     setUseInChat(false);
     setIsBusy(true);
     const scope = reader.current;
     scope?.abort();
-    const cancellation = cancelResearchRun(runId);
+    const cancellation = cancelResearchRun(runId, result.active_operation_id
+      ? { operationId: result.active_operation_id } : undefined);
     operationRegistry.abort("web_lookup");
 
     void cancellation
@@ -182,7 +204,9 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
         if (reader.current === scope) setSnapshot(response);
       })
       .catch((error) => {
-        if (reader.current === scope) options.setOperationError(
+        if (reader.current !== scope) return;
+        setReconnect(n => n + 1);
+        options.setOperationError(
           humanizeUiError(error, "停止联网研究失败，请稍后重试。"),
         );
       })
@@ -193,6 +217,9 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
 
   return {
     result,
+    reconnecting,
+    observing: Boolean(result?.owner_thread_id && result.active_operation_id && !streaming &&
+      result.status === "running" && !result.can_resume),
     useInChat: Boolean(result && isUsable(result) && selectedId === activeRunId),
     canUse: Boolean(result && isUsable(result)),
     setUseInChat,

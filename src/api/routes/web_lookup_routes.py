@@ -300,9 +300,10 @@ def resume_research_run(
 def cancel_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
+    operation_id: str | None = None,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.cancel(run_id))
+        return _response(service.cancel(run_id, operation_id=operation_id) if operation_id else service.cancel(run_id))
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
@@ -334,6 +335,7 @@ def steer_research_run(
                 raise ValueError("附件正文已失效，请重新选择")
         return _response(service.steer(
             run_id,
+            operation_id=request.operation_id,
             content=request.content,
             request_id=request.request_id,
             attachment_refs=attachment_refs,
@@ -364,6 +366,7 @@ def queue_research_followup(run_id: str, request: ResearchQueueRequest, service:
                 raise ValueError("附件状态已变化，请重新选择")
         return _response(service.repository.queue_followup(
             run_id, content=request.content, request_id=request.request_id,
+            operation_id=request.operation_id,
             attachment_refs=attachment_refs,
         ))
     except ValueError as exc:

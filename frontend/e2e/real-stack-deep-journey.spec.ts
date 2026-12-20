@@ -103,6 +103,9 @@ test("deep research shows live progress, the answer, and its read sources", asyn
   await expect(
     page.getByText("恢复结果已设为下一轮聊天资料。"),
   ).toBeVisible({ timeout: 30_000 });
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
+  await expect(findings.locator("details")).toHaveJSProperty("open", true);
+  await expect(page.getByText(/本地学习工作台已就绪/)).toHaveCount(0);
   await send(page, "基于上面的资料，OMEGA 协议的延迟结论是什么？");
   // The follow-up answer may repeat the marker; the research answer is the one
   // that also carries its read-source excerpt.
@@ -189,6 +192,70 @@ test("reload during preparation follows the owner without restarting and offers 
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
   await expect(page.getByText("已找回研究资料")).toHaveCount(0);
   await sendUnrelatedQuestion(page);
+});
+
+test("two reconnected tabs share one supplement and the next round receives it", async ({ page, context }) => {
+  await page.goto("/");
+  await send(page, QUERY);
+  const id = await storedRunId(page);
+  const peer = await context.newPage();
+  await Promise.all([page.reload(), peer.goto("/")]);
+  const text = "只比较高负载 LATENCY-95";
+  await Promise.all([page, peer].map(async tab => {
+    await expect(tab.getByLabel("追加方式")).toHaveValue("steer", { timeout: 4000 });
+    await tab.getByLabel("输入学习问题").fill(text);
+  }));
+  await Promise.all([page, peer].map(tab => tab.getByRole("button", { name: "追加要求" }).click()));
+  await expect.poll(async () => (await run(page, id)).status, { timeout: 20000 }).toBe("completed");
+  const saved = await run(page, id);
+  expect(saved.research_context.deep.steering).toHaveLength(1);
+  expect(saved.research_context.deep.steering[0].delivered_in_round).toBeGreaterThan(0);
+  expect(saved.research_context.tool_trace.calls.some((row: { arguments: { query?: string } }) =>
+    row.arguments.query?.includes("LATENCY-95"))).toBe(true);
+  for (const tab of [page, peer]) {
+    await expect(tab.getByText(text, { exact: true })).toHaveCount(1);
+    await expect(tab.getByText("已交给研究器", { exact: true })).toBeVisible();
+    await expect(tab.getByText("已找回研究资料")).toBeVisible();
+  }
+  expect((await latestRun(page)).id).toBe(id);
+});
+
+test("offline reads recover automatically without replaying a queued question", async ({ page, context }) => {
+  await page.goto("/");
+  await send(page, QUERY);
+  const id = await storedRunId(page);
+  await page.reload();
+  await page.getByLabel("追加方式").selectOption("queue");
+  const text = "下一轮再检查兼容性";
+  await page.getByLabel("输入学习问题").fill(text);
+  await page.getByRole("button", { name: "加入下一轮" }).click();
+  await expect(page.getByText("已保存，待发送")).toBeVisible();
+  await context.setOffline(true);
+  try {
+    await expect(page.getByText(/正在重新连接研究任务/)).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(page.getByText("已找回研究资料")).toBeVisible({ timeout: 20000 });
+  await page.reload();
+  await expect(page.getByText(text, { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "发送排队问题" })).toBeVisible();
+  const saved = await run(page, id);
+  expect(saved.research_context.conversation_queue).toMatchObject([{ content: text, status: "pending" }]);
+  expect(saved.research_context.deep.steering).toHaveLength(0);
+});
+
+test("a reconnected tab can stop the same operation and restore the terminal state", async ({ page }) => {
+  await page.goto("/");
+  await send(page, QUERY);
+  const id = await storedRunId(page);
+  await page.reload();
+  await page.getByRole("button", { name: "停止", exact: true }).click({ timeout: 4000 });
+  await expect.poll(async () => (await run(page, id)).status).toBe("cancelled");
+  await expect(page.getByText("研究已停止").first()).toBeVisible();
+  await page.reload();
+  expect(await storedRunId(page)).toBe(id);
+  await expect(page.getByRole("button", { name: "重试研究" })).toBeVisible();
 });
 
 test("a second research question survives reload without the first run's evidence", async ({ page }) => {

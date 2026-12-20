@@ -105,10 +105,17 @@ export function WorkspaceView({
   const allowOpenerContext = !!snapshot.runtimeSettings?.settings &&
     ["recent_chat", "allow_local_evidence"].includes(cloudContext ?? "allow_local_evidence") &&
     ["auto", "普通"].includes(ui.chatSettings.selectedMode);
+  const observed = !learningView.isSending && webLookupController.observing ? webLookupController.result : null;
+  const restoredOperation = observed?.active_operation_id
+    ? { runId: observed.run_id, operationId: observed.active_operation_id } : undefined;
+  const textOnly = !!chatController.researchProgress?.supplement_operation_id ||
+    observed?.research_context.autonomous_supplements === true;
+  const acceptsInput = !!restoredOperation && !webLookupController.isBusy && !observed?.cancel_requested_at;
   const submit = async (event: React.FormEvent, question?: string, openerIndex?: number) => {
     event.preventDefault();
     const attachmentIds = attachmentSelection;
     const accepted = await chatController.send(question ?? ui.input.trim(), undefined, {
+      restoredOperation,
       attachmentIds, openerIndex: allowOpenerContext ? openerIndex : undefined,
     });
     // Failed supplements retain their selection for retry; preserve files
@@ -323,10 +330,10 @@ export function WorkspaceView({
           setInput={ui.setInput}
           selectedRole={ui.chatSettings.selectedRole}
           onSelectRole={role=>ui.setChatSettings(current=>({...current,selectedRole:role}))}
-          isSending={learningView.isSending}
+          isSending={learningView.isSending || !!restoredOperation}
           allowOpenerContext={allowOpenerContext}
           onSubmit={submit}
-          onStop={chatController.stop}
+          onStop={restoredOperation ? webLookupController.cancel : chatController.stop}
           streamRecovery={learningView.streamRecovery}
           onContinueInterruptedReply={() => chatController.continueInterrupted(allowOpenerContext)}
           onRetry={() => chatController.retry(allowOpenerContext)}
@@ -352,16 +359,17 @@ export function WorkspaceView({
           }}
           isEndingSession={memoryController.isPreviewing}
           researchRun={webLookupController.result}
+          researchReconnecting={webLookupController.reconnecting}
           researchProgress={chatController.researchProgress}
           researchReplies={chatController.researchReplies}
           onReplyVisible={chatController.onReplyVisible}
           onAnswerVisible={chatController.onAnswerVisible}
           answerTurnId={chatController.answerTurnId}
-          canSteer={chatController.canSteer}
-          canQueue={chatController.canQueue}
+          canSteer={(chatController.canSteer || (acceptsInput && textOnly)) && !(textOnly && attachmentSelection.length)}
+          canQueue={chatController.canQueue || acceptsInput}
           onQueue={async question => {
             const attachmentIds = attachmentSelection;
-            if (await chatController.queue(question, attachmentIds)) {
+            if (await chatController.queue(question, attachmentIds, restoredOperation)) {
               setAttachmentSelection(current => current.filter(id => !attachmentIds.includes(id)));
             }
           }}

@@ -83,6 +83,27 @@ describe("useWebLookupController", () => {
     unmount();
   });
 
+  it("reconnects after an extended outage without replaying any write or polling a terminal run", async () => {
+    vi.useFakeTimers();
+    apiMocks.loadResearchRun.mockRejectedValue(new Error("offline"));
+    const { result, unmount } = renderHook(() => useWebLookupController(options));
+    await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+    expect(result.current.reconnecting).toBe(true);
+    apiMocks.loadResearchRun.mockResolvedValue(runPayload());
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(result.current.reconnecting).toBe(false);
+    expect(result.current.result?.status).toBe("completed");
+    const reads = apiMocks.loadResearchRun.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(apiMocks.loadResearchRun).toHaveBeenCalledTimes(reads);
+    expect(apiMocks.resumeResearchRun).not.toHaveBeenCalled();
+    expect(result.current.useInChat).toBe(false);
+    unmount();
+  });
+
   it("does not poll alongside the chat stream or apply an old read after switching tasks", async () => {
     let resolveOld!: (value: unknown) => void;
     apiMocks.loadResearchRun
@@ -130,7 +151,7 @@ describe("useWebLookupController", () => {
       await Promise.resolve();
     });
 
-    expect(apiMocks.cancelResearchRun).toHaveBeenCalledWith("web_lookup_1");
+    expect(apiMocks.cancelResearchRun).toHaveBeenCalledWith("web_lookup_1", { operationId: "op_1" });
     expect(result.current.result?.status).toBe("cancelled");
     expect(result.current.useInChat).toBe(false);
   });

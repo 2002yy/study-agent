@@ -75,6 +75,7 @@ type ControllerOptions = {
 };
 
 type SendOptions = {
+  restoredOperation?: { runId: string; operationId: string };
   openerIndex?: number;
   continuationOfTurnId?: string;
   retryOfTurnId?: string;
@@ -82,6 +83,15 @@ type SendOptions = {
   turnId?: string;
   attachmentIds?: string[];
 };
+
+// Two tabs observing the same execution must agree on the identity of a
+// repeated submit, including a retry after the acknowledgement was lost.
+async function sharedRequestId(operation: NonNullable<SendOptions["restoredOperation"]>,
+  kind: "steer" | "queue", content: string, attachments: string[]) {
+  const payload = JSON.stringify([operation.runId, operation.operationId, kind, content.trim(), attachments]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  return kind + "_" + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
 
 export function createEmptyRag(): ChatResponse["rag"] {
   return {
@@ -285,14 +295,16 @@ export function useChatController(options: ControllerOptions) {
 
     // G18 decision 12: while a deep-research run is streaming, a message from
     // the main input becomes mid-run steering instead of a new chat turn.
-    if (sendingRef.current && deepRunIdRef.current) {
+    const restored = extraOpts.restoredOperation;
+    const steeringRun = restored?.runId ?? (sendingRef.current ? deepRunIdRef.current : null);
+    if (steeringRun) {
       if (steeringInFlightRef.current) return false;
-      const runId = deepRunIdRef.current;
+      const runId = steeringRun;
       const epoch = steeringEpochRef.current;
       const previousAttempt = supplementAttemptRef.current;
       const attachmentIds = [...new Set(extraOpts.attachmentIds ?? [])].sort();
       const attachmentKey = JSON.stringify(attachmentIds);
-      const requestId = previousAttempt?.kind === "steer" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
+      let requestId = previousAttempt?.kind === "steer" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
         ? previousAttempt.id : `steer_${globalThis.crypto.randomUUID()}`;
       supplementAttemptRef.current = { runId, content: question, id: requestId, kind: "steer", attachmentKey };
       steeringInFlightRef.current = true;
@@ -301,7 +313,10 @@ export function useChatController(options: ControllerOptions) {
       // time: measuring from the server's acknowledgement would understate it.
       const submittedAt = performance.now();
       try {
-        const response = await steerResearchRun(runId, question, { requestId, ...(attachmentIds.length ? { attachmentIds } : {}) });
+        const operationId = restored?.operationId ?? researchProgressRef.current?.supplement_operation_id ?? undefined;
+        if (operationId) requestId = await sharedRequestId({ runId, operationId }, "steer", question, attachmentIds);
+        if (steeringEpochRef.current !== epoch) return false;
+        const response = await steerResearchRun(runId, question, { requestId, operationId, ...(attachmentIds.length ? { attachmentIds } : {}) });
         if (steeringEpochRef.current !== epoch) return false;
         const context = response.research_context ?? {};
         const entries = (context.claim_engine_steering ?? (context.deep as { steering?: unknown[] } | undefined)?.steering ?? []) as
@@ -310,7 +325,7 @@ export function useChatController(options: ControllerOptions) {
         if (!receipt) throw new Error("服务端未返回追加要求的接收记录");
         const id = receipt.id ?? `${receipt.received_at ?? ""}:${receipt.content}`;
         const streamedReceipt = researchProgressRef.current?.steering?.find(entry => entry.id === id);
-        setMessages((current) => [
+        setMessages((current) => current.some(m => m.researchSteering?.id === id) ? current : [
           ...current,
           {
             role: "user" as const,
@@ -783,23 +798,27 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const queue = async (question: string, selectedIds: string[] = []) => {
-    const runId = researchProgressRef.current?.run_id;
+  const queue = async (question: string, selectedIds: string[] = [], restored?: SendOptions["restoredOperation"]) => {
+    const runId = restored?.runId ?? researchProgressRef.current?.run_id;
     const parentTurnId = activeTurnIdRef.current ?? undefined;
-    if (!sendingRef.current || stoppingRef.current || !runId || steeringInFlightRef.current || !question.trim()) return false;
+    if ((!sendingRef.current && !restored) || stoppingRef.current || !runId || steeringInFlightRef.current || !question.trim()) return false;
     const epoch = steeringEpochRef.current;
     const previousAttempt = supplementAttemptRef.current;
     const attachmentIds = [...new Set(selectedIds)].sort();
     const attachmentKey = JSON.stringify(attachmentIds);
-    const id = previousAttempt?.kind === "queue" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
+    let id = previousAttempt?.kind === "queue" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
       ? previousAttempt.id : `queue_${globalThis.crypto.randomUUID()}`;
     supplementAttemptRef.current = { runId, content: question, id, kind: "queue", attachmentKey };
     steeringInFlightRef.current = true;
     setIsSteering(true);
     try {
-      await queueResearchFollowup(runId, question, id, attachmentIds);
+      const operationId = restored?.operationId ?? researchProgressRef.current?.supplement_operation_id;
+      if (operationId) id = await sharedRequestId({ runId, operationId }, "queue", question, attachmentIds);
       if (steeringEpochRef.current !== epoch) return false;
-      setMessages(current => [...current, {
+      if (operationId) await queueResearchFollowup(runId, question, id, attachmentIds, operationId);
+      else await queueResearchFollowup(runId, question, id, attachmentIds);
+      if (steeringEpochRef.current !== epoch) return false;
+      setMessages(current => current.some(m => m.researchQueued?.id === id) ? current : [...current, {
         role: "user", content: question, avatarRole: "user", transient: true,
         researchQueued: { runId, parentTurnId, id, status: "pending", attachmentIds },
       }]);

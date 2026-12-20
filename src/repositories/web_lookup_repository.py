@@ -662,6 +662,7 @@ class WebLookupRepository:
         run_id: str,
         *,
         content: str,
+        operation_id: str | None = None,
         request_id: str | None = None,
         attachment_refs: builtins.list[dict[str, Any]] | None = None,
         attachment_material: builtins.list[dict[str, Any]] | None = None,
@@ -686,12 +687,15 @@ class WebLookupRepository:
                 if row is None or row["status"] not in {"running", "pending"}:
                     return None
                 current = _from_row(row)
+                if operation_id and current.active_operation_id != operation_id:
+                    raise ValueError("研究已重新启动，请刷新后再追加要求。")
                 context = dict(current.research_context)
                 if request_id:
                     entries = context.get("claim_engine_steering", []) if is_active_claim_engine_context(context) else (context.get("deep") or {}).get("steering", [])
                     prior = next((entry for entry in entries if entry.get("request_id") == request_id), None)
                     if prior:
-                        if prior.get("content") != normalized[:2000]:
+                        if (prior.get("content") != normalized[:2000]
+                                or prior.get("attachment_refs", []) != (attachment_refs or [])):
                             raise ValueError("Steering request identity already belongs to another message")
                         return current
                 # Do not acknowledge a queue that the owning executor cannot consume.
@@ -699,6 +703,16 @@ class WebLookupRepository:
 
                 if not steering_supported(context):
                     raise ValueError("This research executor does not support mid-run steering")
+                if context.get("autonomous_supplements"):
+                    if current.status != "running" or _operation_is_stale(context, 120):
+                        raise ValueError("研究已暂停，请先继续研究。")
+                    if attachment_refs or attachment_material:
+                        raise ValueError("含附件的补充请暂存到下一轮。")
+                    # These instructions accompany every subsequent request.
+                    # Bound the repeated text, not the number of short corrections.
+                    instructions = [item["content"] for item in context["deep"]["steering"]]
+                    if len(_dump([*instructions, normalized])) > 16_000:
+                        raise ValueError("本轮补充内容过长，请暂存到下一轮。")
                 from src.web.research.steering_plan import steering_intent
 
                 intent = steering_intent(normalized)
@@ -813,11 +827,14 @@ class WebLookupRepository:
     def queue_followup(
         self, run_id: str, *, content: str, request_id: str,
         attachment_refs: builtins.list[dict[str, Any]] | None = None,
+        operation_id: str | None = None,
     ) -> WebLookupRun:
         if not content.strip():
             raise ValueError("Follow-up content is required")
         for _attempt in range(4):
             run = self._required(run_id)
+            if operation_id and run.active_operation_id != operation_id:
+                raise ValueError("研究执行状态已改变，请刷新后再排队。")
             if run.cancel_requested_at or run.status in {"failed", "cancelled"}:
                 raise ValueError("Research is stopping; follow-up was not queued")
             context = dict(run.research_context)
@@ -1077,9 +1094,11 @@ class WebLookupRepository:
             checkpoint_context = context
         raise ValueError(f"WebLookupRun checkpoint conflicted: {run_id}")
 
-    def request_cancel(self, run_id: str) -> WebLookupRun:
+    def request_cancel(self, run_id: str, *, operation_id: str | None = None) -> WebLookupRun:
         run = self._required(run_id)
-        if run.status == "cancelled":
+        if operation_id and run.active_operation_id != operation_id and run.status != "cancelled":
+            raise ValueError("研究执行状态已改变，请刷新后再停止。")
+        if run.status == "cancelled" or (run.status == "running" and run.cancel_requested_at):
             return run
         if run.status not in {"pending", "running", "failed", "partial"}:
             raise ValueError(f"WebLookupRun is not cancellable: {run_id}")
@@ -1113,6 +1132,9 @@ class WebLookupRepository:
                 ),
             )
         if cursor.rowcount != 1:
+            latest = self._required(run_id)
+            if latest.status == "cancelled" or (latest.status == "running" and latest.cancel_requested_at):
+                return latest
             raise ValueError(f"WebLookupRun cancellation conflicted: {run_id}")
         return self._required(run_id)
 

@@ -738,23 +738,23 @@ export async function cancelChatResearchRuns(turnId: string): Promise<WebLookupR
 export async function steerResearchRun(
   runId: string,
   content: string,
-  requestOptions: { signal?: AbortSignal; requestId?: string; attachmentIds?: string[] } = {}
+  requestOptions: { signal?: AbortSignal; requestId?: string; attachmentIds?: string[]; operationId?: string } = {}
 ): Promise<WebLookupRunResponse> {
   return requestJson<WebLookupRunResponse>(
     `/research-runs/${encodeURIComponent(runId)}/steer`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, request_id: requestOptions.requestId, attachment_ids: requestOptions.attachmentIds ?? [] }),
+      body: JSON.stringify({ content, operation_id: requestOptions.operationId, request_id: requestOptions.requestId, attachment_ids: requestOptions.attachmentIds ?? [] }),
       signal: requestOptions.signal
     }
   );
 }
 
-export async function queueResearchFollowup(runId: string, content: string, requestId: string, attachmentIds: string[] = []): Promise<WebLookupRunResponse> {
+export async function queueResearchFollowup(runId: string, content: string, requestId: string, attachmentIds: string[] = [], operationId?: string): Promise<WebLookupRunResponse> {
   return requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content, request_id: requestId, attachment_ids: attachmentIds }),
+    body: JSON.stringify({ content, request_id: requestId, attachment_ids: attachmentIds, operation_id: operationId }),
   });
 }
 

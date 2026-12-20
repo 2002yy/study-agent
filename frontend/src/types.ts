@@ -184,7 +184,7 @@ export type ChatMessage = {
   researchSteering?: {
     runId: string;
     id: string;
-    status: "pending" | "applied" | "executing" | "late";
+    status: "pending" | "applied" | "executing" | "late" | "delivered";
     // What this supplement actually changed, projected from durable plan facts
     // by the server. `created` is true only for the check this supplement
     // created; a check it merely took part in is never shown as new. Absent
@@ -671,7 +671,8 @@ export type ChatResearchProgress = {
   version: number;
   // Research opening ("研究开场"): display-only, optional; legacy servers omit it.
   steering_supported?: boolean;
-  steering?: Array<{ id: string; content: string; status: "pending" | "applied" | "executing" | "late";
+  supplement_operation_id?: string | null;
+  steering?: Array<{ id: string; content: string; status: "pending" | "applied" | "executing" | "late" | "delivered";
     effects?: { questions?: Array<{ text: string; created: boolean }>; sources?: Array<{ title: string; url: string }> } }>;
   // Provisional assistant replies. Display-only: never the turn's answer and
   // never part of the persisted chat history.

@@ -137,6 +137,8 @@ def _deterministic_deep_run_loop(
     *,
     execute_tool: Any = None,
     should_cancel: Any = None,
+    request_context_provider: Any = None,
+    on_round: Any = None,
     **_kwargs: Any,
 ) -> list[dict[str, Any]]:
     """A real autonomous loop shape with no model: search, read, follow up, read."""
@@ -146,9 +148,14 @@ def _deterministic_deep_run_loop(
     def step(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
         if should_cancel is not None and should_cancel():
             return None
+        context = request_context_provider(list(calls)) if request_context_provider else ""
+        if name == "web_search" and "LATENCY-95" in context:
+            arguments = {**arguments, "query": arguments["query"] + " LATENCY-95"}
         time.sleep(1.5)
         result = execute_tool(name, arguments) if execute_tool is not None else {}
         calls.append({"name": name, "arguments": dict(arguments), "result": result})
+        if on_round and context:
+            on_round(list(calls))
         return result
 
     if any(VIDEO_FIXTURE in str(row.get("content")) for row in messages):

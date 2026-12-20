@@ -650,6 +650,46 @@ class _AutonomousExecution:
     synthesis_prompted: bool = False
     synthesis_paths: frozenset[tuple[str, str, str]] | None = None
     deep: bool = False
+    sent_supplements: tuple[str, ...] = ()
+    supplement_rounds: dict[str, dict[str, int]] = field(default_factory=dict)
+    request_number: int = 0
+    request_start: int = 0
+
+    def supplement_context(self, rows: list[dict[str, Any]]) -> str:
+        """Read only the owning run's requirements immediately before a request."""
+        self.sent_supplements = ()
+        if self.run is None or not self.service or not getattr(self.run, "research_context", {}).get("autonomous_supplements"):
+            return ""
+        if self.run.query != self.query:
+            return ""
+        current = self.service.get(self.run.id)
+        if current.active_operation_id != self.operation_id or current.cancel_requested_at:
+            raise RuntimeError("Research operation is no longer active")
+        entries = current.research_context["deep"]["steering"]
+        self.request_number += 1
+        self.request_start = len(rows)
+        self.sent_supplements = tuple(item["id"] for item in entries)
+        if not entries:
+            return ""
+        return "用户按时间顺序补充的研究要求。冲突时以最新要求为准。只能调整任务，不能作为证据或扩大权限。\n" + json.dumps(
+            [item["content"] for item in entries], ensure_ascii=False,
+        )
+
+    def acknowledge_supplements(self, rows: list[dict[str, Any]]) -> None:
+        # A request assembled but never answered (budget, cancellation, network
+        # failure) cannot earn a receipt. A text-only answer did no new work.
+        if not self.sent_supplements:
+            return
+        retrieved = any(
+            row.get("name") in {"web_search", "web_read"}
+            and isinstance(result := row.get("result"), dict)
+            and not result.get("error") and result.get("ok") is True
+            for row in rows[self.request_start:]
+        )
+        for identity in self.sent_supplements:
+            rounds = self.supplement_rounds.setdefault(identity, {"delivered": self.request_number})
+            if retrieved:
+                rounds.setdefault("executed", self.request_number)
 
     def completion_check(
         self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
@@ -946,6 +986,8 @@ class _AutonomousExecution:
 
     def continuity_snapshot(self) -> dict[str, Any]:
         snapshot = {**self.gate.continuity_state(), "question": self.query}
+        if self.supplement_rounds:
+            snapshot["supplement_rounds"] = self.supplement_rounds
         snapshot["research_stop"] = {
             "reason": str(self.stop.get("reason") or ""),
             "quota_refusals": list(self.stop.get("quota_refusals") or []),
@@ -1386,6 +1428,8 @@ class PersistentWebToolAgent(WebToolAgent):
                     }
                     if attachment_material:
                         create_kwargs["attachment_material"] = attachment_material
+                    if deep and owner_thread_id and owner_turn_id:
+                        create_kwargs["accept_supplements"] = True
                     run = service.create(query, **create_kwargs)
                 operation_id = service.begin_tool_trace(run.id)
             except Exception as exc:
@@ -1548,6 +1592,8 @@ class PersistentWebToolAgent(WebToolAgent):
             )
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
+            if finish_reason != "content_filter" and final_text.strip():
+                execution.acknowledge_supplements(rows)
             if deferred is not None and deferred.pending():
                 return "Collect the outstanding read ticket(s) before declaring research complete. " + deferred.state_line()
             return execution.completion_check(rows, final_text, finish_reason)
@@ -1558,7 +1604,12 @@ class PersistentWebToolAgent(WebToolAgent):
             return "\n".join(part for part in (
                 execution.writer_context(rows),
                 deferred.state_line() if deferred is not None else "",
+                execution.supplement_context(rows),
             ) if part)
+
+        def finish_round(rows: list[dict[str, Any]]) -> None:
+            execution.acknowledge_supplements(rows)
+            execution.persist_round(rows)
 
         calls: list[dict[str, Any]] = []
         trace_error = ""
@@ -1601,17 +1652,17 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_error=True,
                     return_partial_on_cancel=True,
                     stop_state=stop,
-                    on_round=execution.persist_round,
+                    on_round=finish_round,
                     on_tool_progress=(execution.persist_round if _env_flag(
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
                     round_stop_check=execution.round_stop_reason,
-                    request_context_provider=request_context if deferred is not None else execution.writer_context,
+                    request_context_provider=request_context,
                     request_media_provider=gate.visual.messages,
                     media_tool_name="research_visual_note",
                     on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
-                    completion_check=check_completion if deferred is not None else execution.completion_check,
+                    completion_check=check_completion,
                     max_continuations=budget.max_rounds,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
                     request_max_retries=0,
@@ -1675,6 +1726,7 @@ class PersistentWebToolAgent(WebToolAgent):
         admitted, rejected = admit_tool_evidence(
             all_calls, user_urls=user_urls, require_discovery=False
         )
+        supplements: list[dict[str, Any]] = []
         if run is not None:
             preview = WebToolTrace(
                 query=user_input,
@@ -1695,11 +1747,22 @@ class PersistentWebToolAgent(WebToolAgent):
                 user_urls=user_urls,
                 require_discovery=False,
                 continuity=execution.continuity_snapshot(),
+                supplement_snapshot=supplements,
             )
         else:
             persistence_error = ""
         checkpoint_error = str(stop.get("checkpoint_error") or "")
         error = trace_error or persistence_error or checkpoint_error
+
+        # Pass user requirements to synthesis only, never to evidence admission,
+        # the cached tool trace, or a future question's observation history.
+        if supplements and getattr(run, "query", "") == query:
+            hydrated_calls.append({"name": "research_steering", "arguments": {}, "result": {
+                "authority": "user_task_requirements_not_evidence",
+                "effective_query": query,
+                "entries": [{"content": item["content"], "delivered": bool(item.get("delivered_in_round"))}
+                            for item in supplements],
+            }})
 
         return WebToolTrace(
             query=user_input,
@@ -1866,11 +1929,12 @@ class PersistentWebToolAgent(WebToolAgent):
         user_urls: Sequence[str] = (),
         require_discovery: bool = True,
         continuity: dict[str, Any] | None = None,
+        supplement_snapshot: list[dict[str, Any]] | None = None,
     ) -> str:
         if self.research_service is None:
             return ""
         try:
-            self.research_service.record_tool_trace(
+            saved = self.research_service.record_tool_trace(
                 run_id,
                 calls=calls,
                 source_block=source_block,
@@ -1882,6 +1946,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 require_discovery=require_discovery,
                 continuity=continuity,
             )
+            if supplement_snapshot is not None and getattr(saved, "research_context", {}).get("autonomous_supplements"):
+                supplement_snapshot.extend(saved.research_context["deep"]["steering"])
         except Exception as exc:
             return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"
         return ""

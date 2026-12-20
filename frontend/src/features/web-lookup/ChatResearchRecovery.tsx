@@ -128,6 +128,7 @@ function RestoredReads({ run }: { run: ResearchLookupResponse }) {
 
 export function ChatResearchRecovery({
   run,
+  reconnecting = false,
   progress = null,
   isBusy,
   canRetry,
@@ -139,6 +140,7 @@ export function ChatResearchRecovery({
   inlineStatusShown = false,
 }: {
   run: ResearchLookupResponse | null;
+  reconnecting?: boolean;
   progress?: ChatResearchProgress | null;
   isBusy: boolean;
   canRetry: boolean;
@@ -205,6 +207,9 @@ export function ChatResearchRecovery({
         </div>
       </div>
     );
+  }
+  if (reconnecting && !inlineStatusShown) {
+    return <div className="memory-note research-recovery" role="status">正在重新连接研究任务，已保留当前进度。</div>;
   }
   const runWarnings = (run?.warnings ?? []).filter(Boolean);
   const following = run && ["pending", "running"].includes(run.status) && !canResume && !inlineStatusShown && !progress;

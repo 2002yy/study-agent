@@ -70,6 +70,7 @@ import type { TaskIntent } from "../task/taskContract";
 import { ChatResearchRecovery, ResearchReadPreview } from "../web-lookup/ChatResearchRecovery";
 import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup/researchReplies";
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
+import { seedMessages } from "./chatHistory";
 import { RestoreCard } from "./RestoreCard";
 import { ChatRoleSettings } from "./ChatRoleSettings";
 import { MoreActions } from "../../components/MoreActions";
@@ -121,11 +122,31 @@ export function latestMemorySection(
 // Every steering receipt reflects a server fact; "pending" is the only
 // not-yet-applied state and must not read as if the search already changed.
 const steeringReceiptCopy: Record<string, string> = {
+  delivered: "已交给研究器",
   pending: "已纳入研究计划 · 等待相关搜索",
   executing: "正在按补充要求执行研究",
   applied: "已应用到后续研究",
   late: "本轮未应用这条补充，请在下一轮继续",
 };
+
+function withRestoredSupplements(messages: ChatMessage[], run: ResearchLookupResponse | null): ChatMessage[] {
+  if (!run?.research_context.autonomous_supplements) return messages;
+  const deep = run.research_context.deep as { steering?: Array<{ id: string; content: string; delivered_in_round?: number }> };
+  if (!Array.isArray(deep?.steering) || !deep.steering.length) return messages;
+  const result = [...messages];
+  for (const entry of deep.steering) {
+    const index = result.findIndex(m => m.researchSteering?.id === entry.id);
+    const receipt: ChatMessage["researchSteering"] = {
+      runId: run.run_id, id: entry.id, status: entry.delivered_in_round ? "delivered"
+        : run.status === "running" ? "pending" : "late",
+    };
+    if (index >= 0) result[index] = { ...result[index], researchSteering: receipt };
+    else if (messages[messages.length - 1]?.role !== "assistant") {
+      result.push({ role: "user", transient: true, content: entry.content, researchSteering: receipt });
+    }
+  }
+  return result;
+}
 
 function restoreFailure(message: ChatMessage): string | null {
   const route = message.evidence?.route;
@@ -184,6 +205,7 @@ type ChatPanelProps = {
   onEndSession: () => void;
   isEndingSession?: boolean;
   researchRun: ResearchLookupResponse | null;
+  researchReconnecting?: boolean;
   researchProgress?: ChatResearchProgress | null;
   researchReplies?: ChatResearchReply[];
   /** Reported by the block itself, once per rendered content state. */
@@ -341,10 +363,10 @@ export function ChatPanel(props: ChatPanelProps) {
   useEffect(() => setDiscussion(null), [sessionId]);
   const [source, setSource] = useState<{url: string; excerpt?: string} | null>(null);
   useEffect(() => setSource(null), [sessionId]);
-  // Autonomous runs do not consume mid-run steering; when only the queue is
-  // available, default to it instead of showing a disabled submit.
+  // Older executors only accept queued follow-ups.
   useEffect(() => {
-    if (!props.canSteer && props.canQueue) setBusyInputMode("queue");
+    if (props.canSteer) setBusyInputMode("steer");
+    else if (props.canQueue) setBusyInputMode("queue");
   }, [props.canSteer, props.canQueue]);
   const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null);
   const canSubmit = !isSending || Boolean(!restoreTarget && !props.isSteering && (busyInputMode === "steer" ? props.canSteer : props.canQueue));
@@ -399,16 +421,12 @@ export function ChatPanel(props: ChatPanelProps) {
     setComposerMode("chat");
     composerRef.current?.focus();
   }, [passage]);
-  const displayMessages = sessionNavigation?.has_completed_turns
-    ? messages
-    : messages.filter(
-        (message) =>
-          !(
-            message.role === "assistant" &&
-            message.transient &&
-            !message.turnId
-          ),
-      );
+  // Revealing a transient welcome at first commit shifts every article's key
+  // and closes any source excerpts the reader opened during streaming.
+  const visibleMessages = messages.filter(message =>
+    !(message.role === "assistant" && message.transient && !message.turnId &&
+      (!sessionNavigation?.has_completed_turns || message.content === seedMessages[0].content)));
+  const displayMessages = researchProgress ? visibleMessages : withRestoredSupplements(visibleMessages, researchRun);
   const [reply, setReply] = useState<MessageReply | null>(null);
   const parent = props.branches?.find(link => link.child === sessionId);
   useEffect(() => {
@@ -905,7 +923,9 @@ export function ChatPanel(props: ChatPanelProps) {
                       {message.computation ? <InteractiveComputation payload={message.computation} /> : null}
                       {message.researchSteering ? (
                         <span className="research-steering-receipt" role="status">
-                          {steeringReceiptCopy[message.researchSteering.status] ?? steeringReceiptCopy.pending}
+                          {message.researchSteering.status === "pending" && (researchProgress?.supplement_operation_id || researchRun?.research_context.autonomous_supplements)
+                            ? "已收到，等待下一轮研究"
+                            : steeringReceiptCopy[message.researchSteering.status] ?? steeringReceiptCopy.pending}
                         </span>
                       ) : null}
                       {message.researchSteering?.effects?.questions?.map(question => (
@@ -1032,6 +1052,7 @@ export function ChatPanel(props: ChatPanelProps) {
       {!inlineResearchShown && <ResearchReadPreview run={researchRun} />}
       <ChatResearchRecovery
         run={researchRun}
+        reconnecting={props.researchReconnecting}
         progress={researchProgress}
         inlineStatusShown={inlineResearchShown}
         isBusy={isResearchBusy}

@@ -112,6 +112,7 @@ export type ResearchFollowUpCandidate = {
 };
 
 type ResearchCancelOptions = ResearchRequestOptions & {
+  operationId?: string;
   pollIntervalMs?: number;
   timeoutMs?: number;
 };
@@ -229,9 +230,10 @@ export async function cancelResearchRun(
   runId: string,
   requestOptions: ResearchCancelOptions = {},
 ): Promise<ResearchLookupResponse> {
+  const owner = requestOptions.operationId ? "?operation_id=" + encodeURIComponent(requestOptions.operationId) : "";
   let current = toResponse(
     await requestJson<ResearchRunPayload>(
-      `/research-runs/${encodeURIComponent(runId)}/cancel`,
+      `/research-runs/${encodeURIComponent(runId)}/cancel${owner}`,
       { method: "POST", signal: requestOptions.signal },
     ),
   );
