@@ -202,6 +202,27 @@ test("first learning turn crosses React, FastAPI and SQLite then restores", asyn
   expect(restored.thread.learning_state).toEqual(stored.thread.learning_state);
 });
 
+test("a local image thumbnail fits next to the draft and clears on removal", async ({page}, info) => {
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("这张图里有哪些细节？");
+  await page.locator('.composer-attachments input[type="file"]').setInputFiles("../assets/avatars/dafeiyu_chibi.png");
+  const preview = page.locator(".composer-attachment-pick img");
+  await expect(preview).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => preview.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(preview).toBeInViewport();
+  await expect(input).toHaveValue("这张图里有哪些细节？");
+  await expect(page.getByRole("button",{name:"发送",exact:true})).toBeInViewport();
+  await page.screenshot({path:info.outputPath("image.png"), animations:"disabled"});
+  await page.getByRole("button",{name:"移除附件 dafeiyu_chibi.png"}).click();
+  await expect(preview).toHaveCount(0);
+  await expect(page.locator(".composer-attachment-chips")).toHaveCount(0);
+  const session = await activeSessionId(page);
+  const remaining = await jsonFrom<{attachments:unknown[]}>(page, "/sessions/" + encodeURIComponent(session) + "/attachments");
+  expect(remaining.attachments).toEqual([]);
+  await expect(input).toHaveValue("这张图里有哪些细节？");
+});
+
 test("selected attachment bodies reach the model and its final answer survives reload", async ({
   page,
 }) => {
@@ -503,6 +524,7 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
   await welcome.getByRole("button",{name:"二分查找的直觉"}).click();
   await expect(welcome).toContainText("十亿个数");
   await expect(welcome).toContainText("多猜几次");
+  await expect(welcome.locator(".fish-face")).toHaveAttribute("data-mood","proud");
   await expect(welcome).not.toContainText(FIRST_REPLY);
   await expect(composer).toHaveValue("");
   const paper = page.locator(".discussion-paper");

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReadingLayout, ReadingWorkspaceProvider } from "./ReadingWorkspace";
 import { useReadingWorkspace, citationTarget } from "./ReadingContext";
 import { readDocument, type DocumentReading, type ReadingTarget } from "./readingApi";
+import { ReadingLibraryNavigation } from "./ReadingLibraryNavigation";
 import { SourcesPanel } from "../rag/SourcesPanel";
 import { EvidenceTrail } from "../evidence/EvidenceTrail";
 import type { ChatResponse } from "../../types";
@@ -40,6 +41,17 @@ beforeEach(()=>{
 afterEach(cleanup);
 
 describe("reading workspace",()=>{
+  it("keeps the library folded until requested and pins the open document",async()=>{
+    render(<Harness><ReadingLibraryNavigation/></Harness>);
+    expect(screen.queryByTitle(known.title)).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"展开资料列表"}));
+    expect(screen.getByTitle(known.title)).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"收起资料列表"}));
+    expect(screen.queryByTitle(known.title)).toBeNull();
+    fireEvent.click(screen.getByText("打开正文"));
+    await screen.findByText("这是资料的第一段。");
+    expect(document.querySelector(".reading-library-document")).toHaveAttribute("aria-current","page");
+  });
   it("opens only owner-bound saved web reads and labels a truncated snapshot",async()=>{
     vi.mocked(readDocument).mockResolvedValue({...response,scope:"web",representation:"saved_web_text",file_type:"web",source_path:"https://example.org/read",content_truncated:true});
     const rag={results:[],web_tools:{run_id:"saved-run",calls:[]},evidence_snapshot:{schema_version:"evidence-snapshot-v1",refs:[{id:"web",type:"web_read",url:"https://example.org/read",source:"https://example.org/read",title:"已读网页",lifecycle_status:"selected"}]}} as unknown as ChatResponse["rag"];

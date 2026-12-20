@@ -353,8 +353,12 @@ test("following a saved page samples on demand and stops when dismissed", async 
   if (!(await body.isVisible())) await page.getByRole("button", { name: "资料", exact: true }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.click();
+  const progress = page.getByRole("progressbar",{name:"本段阅读进度"});
+  await expect(progress).toBeVisible();
   for (const fraction of [0.1, 0.7, 0.5]) {
     await body.evaluate((element, y) => { element.scrollTop = element.scrollHeight * y; }, fraction);
+    const expected = await body.evaluate(el => el.scrollTop / (el.scrollHeight - el.clientHeight));
+    await expect.poll(() => progress.evaluate(el => (el as HTMLProgressElement).value)).toBeCloseTo(expected,2);
   }
   if (!(await composer.isVisible())) await page.getByRole("button", {name:"对话",exact:true}).click();
   expect(requests).toHaveLength(0);

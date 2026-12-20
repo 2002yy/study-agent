@@ -1,19 +1,34 @@
-import { BookOpen, ChevronRight, FileText, FolderOpen } from "lucide-react";
+import { useState } from "react";
+import { BookOpen, ChevronDown, ChevronRight, FileText, FolderOpen } from "lucide-react";
 import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "./ReadingContext";
 
 export function ReadingLibraryNavigation() {
   const reader=useReadingWorkspace();
+  const [expanded, setExpanded] = useState(false);
   if(!reader)return null;
+  const currentId = reader.target?.scope === "knowledge" ? reader.target.documentId : undefined;
+  const shown = expanded ? reader.documents : reader.documents.filter(item => item.document_id === currentId);
+  const canExpand = reader.documents.some(item => item.document_id !== currentId);
   return <section className="reading-library-navigation" aria-label="资料导航">
     <div className="reading-library-heading"><span>资料</span></div>
-    <button className="reading-library-open" type="button" onClick={reader.browse} aria-label="管理阅读资料" title="资料库"><FolderOpen size={18}/><span>资料库<small>打开正文，边读边聊</small></span><ChevronRight size={14}/></button>
+    <div className="reading-library-row">
+      <button className="reading-library-open" type="button" onClick={reader.browse} aria-label="管理阅读资料" title="资料库">
+        <FolderOpen size={18}/><span>资料库<small>打开正文，边读边聊</small></span>
+        {!canExpand && <ChevronRight size={14}/>}
+      </button>
+      {canExpand && <button className="reading-library-toggle" type="button"
+        aria-expanded={expanded} aria-label={expanded ? "收起资料列表" : "展开资料列表"}
+        title={expanded ? "收起资料列表" : "展开资料列表"} onClick={() => setExpanded(value => !value)}>
+        {expanded ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
+      </button>}
+    </div>
     {reader.target && reader.target.scope !== "knowledge" ? <button type="button" className="reading-library-document is-current" onClick={reader.showReader}><BookOpen size={17}/><span><strong>{reader.document?.title || "当前资料"}</strong><small>{reader.target.scope === "session" ? "本会话附件" : "正在阅读"}</small></span></button>:null}
     <div className="reading-library-documents">
-      {reader.documents.map(doc => {
+      {shown.map(doc => {
         const discussion = discussionTitle(doc.title);
         const title = discussion?.replace(/^讨论摘记 · /, "") ?? doc.title;
-        const active = reader.target?.scope === "knowledge" && reader.target.documentId === doc.document_id;
+        const active = currentId === doc.document_id;
         return <button key={doc.document_id} type="button" title={title}
           className={`reading-library-document${active ? " is-current" : ""}`}
           aria-current={active ? "page" : undefined}

@@ -70,8 +70,8 @@ describe("returning to a discussion", () => {
     expect(discussionChoices(notes, 0).map(item => item.title)).toEqual(["速通", "攻略", "配乐", "电影", "恐怖片"]);
   });
   it.each([
-    ["下次试试从十亿个数里猜数字。", "十亿个数翻倍"],
-    ["从128个数里用二分查找猜数字。", "128个数翻倍"],
+    ["下次试试从十亿个数里猜数字。", "十亿个数翻了一倍"],
+    ["从128个数里用二分查找猜数字。", "128个数翻了一倍"],
     ["二分查找为什么是对数复杂度？", "从一百放大到一百万"],
     ["恐怖片里突然没有音乐就很吓人。", "门轴"],
     ["药水一直舍不得用。", "过了这关"],
@@ -79,7 +79,8 @@ describe("returning to a discussion", () => {
     ["脚本每天省了两秒。", "修一次脚本"],
   ])("grounds the new question in the selected excerpt %s", (text, detail) => {
     const [pick] = fishPassages(documentWindow("## 我的批注\n> " + text));
-    expect(discussionHook(pick)).toContain(detail);
+    const hook = discussionHook(pick);
+    expect((hook?.aside ?? "") + hook?.question).toContain(detail);
     expect(discussionHook({...pick, label:"正文摘录"})).toBeUndefined();
   });
   it("does not fill in missing context from the old answer", () => {

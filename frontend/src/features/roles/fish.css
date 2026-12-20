@@ -1,6 +1,4 @@
 .reading-layout .message[data-speaker="dafeiyu"] { --speaker: #236590; }
-.chat-role-options button[data-role="dafeiyu"] { grid-column: 1 / -1; }
-.chat-role-options button[data-role="dafeiyu"][aria-pressed="true"] { background: #eff7fc; border-color: #c9dfed; }
 .reading-layout .composer:has(> .fish-reply) { flex-wrap: wrap; }
 .composer .fish-reply { background: transparent; color: #325f7d; }
 .fish-reply.reading-passage details {
@@ -65,6 +63,7 @@
 .fish-welcome .fish-choice { max-width: 100%; color: #245575; background: #f1f7fb; margin: 3px; }
 .fish-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fish-welcome .fish-quote {
+  max-width: 28em;
   margin: 14px auto;
   color: #4d6476;
   font-size: 16px;
@@ -89,6 +88,16 @@
 .fish-welcome .fish-mark:hover { background: transparent; }
 .fish-mark img { width: clamp(78px, 14vh, 122px); height: auto; aspect-ratio: 1; }
 .has-document .fish-mark img { width: 78px; }
+.fish-mark > .fish-face { width:88px; aspect-ratio:1; border-radius:50%; }
+.fish-welcome .fish-aside { margin:16px 0 0; font-size:16px; line-height:1.6; color:#32465a; }
+.fish-welcome .fish-aside + h2 { margin-top:5px; }
+@media (max-width: 600px) {
+  .fish-mark > .fish-face { width:72px; }
+  .fish-welcome .fish-aside { font-size:15px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .fish-welcome button { transition:background-color .15s, color .15s; }
+}
 .fish-portrait {
   width: min(410px, 92vw);
   max-height: 90dvh;

@@ -2,7 +2,7 @@ import {
   BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FolderOpen,
   Globe, Link2, List, ListOrdered, Maximize2, MessageCircle, MessageSquare, Minimize2, PenLine, TextSelect, Type, X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoreActions } from "../../components/MoreActions";
 import { visiblePassage } from "./visiblePassage";
 import { discussionTitle } from "../rag/discussion";
@@ -44,6 +44,27 @@ export function DocumentReader() {
       element.scrollIntoView({block:"center"});element.focus({preventScroll:true});
     } else if(bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [document,target,pdfMode]);
+  // Reflect only the loaded window. Scrolling never reads or sends document text.
+  const progress = useRef<HTMLProgressElement>(null);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const bar = progress.current;
+    if (!body || !bar || !document) return;
+    const update = () => {
+      const travel = body.scrollHeight - body.clientHeight;
+      bar.hidden = travel <= 1 || !body.clientHeight;
+      bar.value = travel > 0 ? Math.max(0, Math.min(1, body.scrollTop / travel)) : 0;
+    };
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(body);
+    if (body.firstElementChild) observer?.observe(body.firstElementChild);
+    body.addEventListener("scroll", update, {passive:true});
+    return () => {
+      observer?.disconnect();
+      body.removeEventListener("scroll", update);
+    };
+  }, [bodyRef, document, pdfMode]);
   // The outline describes only this loaded window, never an invented full TOC.
   const headings: {line:number;level:number;text:string}[] = [];
   let fence: string | null = null;
@@ -137,6 +158,8 @@ export function DocumentReader() {
         </MoreActions>
         <button type="button" aria-label="关闭资料阅读" title="关闭" onClick={reader.close}><X size={18}/></button>
       </div>
+      {!nativePdf && document && <progress hidden ref={progress} className="reading-window-progress"
+        aria-label="本段阅读进度" title="当前加载内容的阅读进度" max={1}/>}
     </header>
     {document?.file_type === "pdf" && <div className="document-reader-navigation">
       <div className="reading-view-tabs"><button type="button" aria-pressed={pdfMode} onClick={()=>{setPdfMode(true);setSelection(null)}}>PDF 原页</button><button type="button" aria-pressed={!pdfMode} onClick={()=>setPdfMode(false)}>解析文字</button></div>

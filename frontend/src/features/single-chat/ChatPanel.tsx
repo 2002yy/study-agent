@@ -12,10 +12,9 @@ import {
   Globe,
   GraduationCap,
   PanelsTopLeft,
-  Ellipsis,
+  UsersRound,
   PanelRight,
   Reply,
-  Settings2,
   Square,
   X,
 } from "lucide-react";
@@ -980,9 +979,10 @@ export function ChatPanel(props: ChatPanelProps) {
             <button type="button" onClick={cancelRestoreBase}>取消</button>
           </div>
         ) : null}
-        <div className={isSending ? "composer-main" : "composer-main composer-ready"}>
+        <div className={isSending ? "composer-main" : "composer-main composer-ready"} data-multiline={input.includes("\n") || undefined}>
           <textarea
             ref={composerRef}
+            onFocus={() => setRoleSettingsOpen(false)}
             rows={1}
             aria-label="输入学习问题"
             autoFocus
@@ -1023,9 +1023,11 @@ export function ChatPanel(props: ChatPanelProps) {
             <option value="queue" disabled={!props.canQueue}>暂存到下一轮</option>
           </select> : null}
           {!isSending && composerMode === "chat" && props.onSelectRole ? <button className="chat-role-settings-toggle" type="button"
-            aria-label="对话设置" title="对话设置 · 选择角色" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
-            ref={roleSettingsButtonRef} onClick={()=>setRoleSettingsOpen(open=>!open)}>{!props.selectedRole || props.selectedRole === "auto"
-              ? <Ellipsis size={20}/> : <><Settings2 size={16}/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
+            aria-label="对话设置" aria-description={props.selectedRole && props.selectedRole !== "auto" ? roleLabel(props.selectedRole) : "自动选择角色"} title="对话设置 · 选择角色" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
+            ref={roleSettingsButtonRef}
+            onKeyDown={event => { if (event.key === "Escape" && roleSettingsOpen) {event.preventDefault(); setRoleSettingsOpen(false);} }}
+            onClick={()=>setRoleSettingsOpen(open=>!open)}>{!props.selectedRole || props.selectedRole === "auto"
+              ? <UsersRound size={19} aria-hidden/> : <><RoleAvatar roleId={props.selectedRole} fallback="assistant"/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}

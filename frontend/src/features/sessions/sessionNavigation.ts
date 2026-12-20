@@ -137,12 +137,12 @@ function groupDescriptor(
   if (!updated || Number.isNaN(updated.getTime())) {
     return { key: "older", label: "更早" };
   }
-  const dayMs = 24 * 60 * 60 * 1000;
-  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (updated.getTime() >= startToday) {
+  const midnight = (daysAgo: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+  if (updated >= midnight(0)) {
     return { key: "today", label: "今天" };
   }
-  if (updated.getTime() >= startToday - 6 * dayMs) {
+  if (updated >= midnight(1)) return { key: "yesterday", label: "昨天" };
+  if (updated >= midnight(6)) {
     return { key: "week", label: "最近 7 天" };
   }
   return { key: "older", label: "更早" };

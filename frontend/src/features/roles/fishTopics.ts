@@ -86,26 +86,28 @@ export function discussionChoices(documents: EvidenceKnowledgeDocument[], opener
 
 // Each prompt is a new question, never a claim about what the user did or likes.
 // Only the explicitly selected line supplies the premise, not the old answer.
-export function discussionHook(pick: ReturnType<typeof fishPassages>[number]) {
+export function discussionHook(pick: ReturnType<typeof fishPassages>[number]): {
+  aside?: string; question: string; mood: "proud" | "discovery" | "studying";
+} | undefined {
   const {text, label} = pick;
   if (label !== "我的批注" && label !== "我的提问") return;
   const count = text.match(/(?:^|[^零一二两三四五六七八九十百千万亿\d.,，．-])([零一二两三四五六七八九十百千万亿\d]{1,12}个数)/)?.[1];
   if (count && /猜数|二分查找/.test(text)) {
-    return `我偷偷加点难度。把${count}翻倍，用二分查找，最坏情况下要多猜几次？`;
+    return { aside: `我偷偷把这${count}翻了一倍。`, question: "用二分查找，最坏情况下要多猜几次？", mood: "proud" };
   }
   if (/药水|血瓶|回复药/.test(text) && /舍不得|囤|通关|背包|留到|攒/.test(text)) {
-    return "给那瓶药水加一行小字，过了这关就失效。你会立刻喝掉，还是留到最后一滴血？";
+    return { aside: "我给药水加了行小字，过了这关就失效。", question: "你会立刻喝掉，还是留到最后一滴血？", mood: "proud" };
   }
   if (/恐怖片|惊悚片|悬疑片/.test(text) && /音乐|声音|静音|音效|配乐/.test(text)) {
-    return "门慢慢开了。你觉得哪版更吓人，门轴吱呀一声，还是连门轴都没响？";
+    return { aside: "门慢慢开了。", question: "你觉得哪版更吓人，门轴吱呀一声，还是连门轴都没响？", mood: "discovery" };
   }
   if (/速通|跑酷/.test(text) && /跳/.test(text)) {
-    return "假如计时器坏了，那一下跳得比昨天漂亮，你还会再跑一遍吗？";
+    return { question: "假如计时器坏了，那一下跳得比昨天漂亮，你还会再跑一遍吗？", mood: "discovery" };
   }
   if (/脚本|自动化/.test(text) && /省时|省下|省了|秒|分钟|回本/.test(text)) {
-    return "要是省下的时间还不够修一次脚本，光凭以后不用惦记这件事，值不值？";
+    return { question: "要是省下的时间还不够修一次脚本，光凭以后不用惦记这件事，值不值？", mood: "studying" };
   }
   if (/二分查找/.test(text) && /复杂度|减半|对数/.test(text)) {
-    return "我把猜数范围从一百放大到一百万。先别套公式，你觉得猜的次数会涨多少？";
+    return { aside: "我把猜数范围从一百放大到一百万。", question: "先别套公式，你觉得猜的次数会涨多少？", mood: "discovery" };
   }
 }

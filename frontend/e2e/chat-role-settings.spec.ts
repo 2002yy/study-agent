@@ -21,6 +21,9 @@ for (const [role, label] of [["march7", "三月七"], ["keqing", "刻晴"], ["na
     const panelBox = await settings.boundingBox();
     const inputBox = await input.boundingBox();
     expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(inputBox!.y);
+    const options = settings.getByRole("group", {name:"选择对话角色"});
+    expect(await options.locator("button").evaluateAll(items => new Set(items.map(el => el.getBoundingClientRect().top)).size)).toBe(1);
+    expect(panelBox!.height).toBeLessThan(200);
     for (const image of await settings.locator("img").all()) {
       await expect.poll(() => image.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     }
@@ -32,10 +35,14 @@ for (const [role, label] of [["march7", "三月七"], ["keqing", "刻晴"], ["na
     await expect(settings).toHaveCount(0);
     await expect(input).toBeFocused();
     await expect(toggle).toHaveText(label);
+    await expect(toggle.locator("img")).toHaveAttribute("src", "/assets/avatars/" + role + ".png");
+    const composer = page.locator(".composer-main");
+    const initialWidth = (await composer.boundingBox())!.width;
     const request = page.waitForRequest(request => request.method() === "POST" && /\/chat(?:\/stream)?$/.test(new URL(request.url()).pathname));
     await input.press("Enter");
     expect((await request).postDataJSON()).toMatchObject({ selected_role: role, user_input: "保留的学习问题" });
     await expect(page.getByText(FIRST_REPLY, { exact: true })).toBeVisible();
+    await expect.poll(async () => (await composer.boundingBox())!.width).toBe(initialWidth);
   });
 }
 

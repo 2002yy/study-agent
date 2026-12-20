@@ -59,7 +59,7 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
   const opener = openers[openerIndex];
   const note = doc?.scope === "knowledge" && discussionTitle(doc.title)?.replace(/^讨论摘记 · /, "");
   const hook = note && pick ? discussionHook(pick) : undefined;
-  const followUp = hook ? `你刚才问「${hook}」换你来答，你会怎么想？`
+  const followUp = hook ? `你刚才问「${hook.aside ?? ""}${hook.question}」换你来答，你会怎么想？`
     : note && pick ? "从这句话里挑一个值得细想的地方，直接说说你的看法。别复述原话。" : "";
   const inReader = !!reader?.target;
   const title = inReader ? pick ? pick.label + " · L" + pick.line : "一起读" : opener.topic;
@@ -76,7 +76,8 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
   return <section className="fish-welcome" aria-label="大肥鱼的开场">
     <button type="button" className="fish-mark" title="查看大肥鱼立绘" aria-label="查看大肥鱼立绘"
       aria-haspopup="dialog" onClick={() => {setShowPortrait(true); portrait.current?.showModal();}}>
-      <img alt="" width="112" height="112" src="/assets/avatars/dafeiyu_chibi.png"/>
+      {hook ? <FishFace mood={hook.mood}/> :
+        <img alt="" width="112" height="112" src="/assets/avatars/dafeiyu_chibi.png"/>}
     </button>
     <dialog ref={portrait} className="fish-portrait" aria-label="大肥鱼立绘"
       onClose={() => { setShowPortrait(false); setExpression(undefined); }}>
@@ -102,10 +103,11 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
       </>}
     </dialog>
     <div aria-live="polite" aria-atomic="true">
-      <span className="fish-topic">大肥鱼 · {note ? "接着上次聊" : title}</span>
+      <span className="fish-topic">大肥鱼 · {note ? "翻到一页摘记" : title}</span>
       {note && <div className="fish-source">《{note}》{pick && ` · ${pick.label} · 第 ${pick.line} 行`}</div>}
       {hook && <p className="fish-quote">{line}</p>}
-      <h2>{hook ?? line}</h2>
+      {hook?.aside && <p className="fish-aside">{hook.aside}</p>}
+      <h2>{hook?.question ?? line}</h2>
     </div>
     <div className="fish-actions">
       {followUp && !blocked && <button type="button" className="fish-draft" title="把这句摘记和追问放进输入框"
