@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 import json
 import logging
 import os
-from typing import Any, AsyncIterator, Iterator, cast
+from typing import Any, cast
 
 from src.personal_memory import direct_question, memory_reply_cue, pause_recall
 from src.turn_context import unpack_scene_turn_context
@@ -22,15 +22,13 @@ from src.application.chat_service import (
     TurnCancelled,
     _continuation_instruction,
     _poll_cancel,
-    _research_resume_requested,
-    inline_research_validation_plan,
     _session_settings,
     _web_context_provenance,
 )
 from src.application.helpers import load_frontend_settings, resolve_context_mode
 from src.context_builder import chat_history_limit, trim_duplicate_current_user_input
 from src.domain.runtime_entities import ChatTurn, new_id, utc_now
-from src.external_data_policy import decide_external_data, decide_web_use
+from src.external_data_policy import decide_external_data
 from src.pedagogy.types import LearningState
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import build_retrieval_query_plan
@@ -85,6 +83,10 @@ def _restore_persisted_research_truth(
     if isinstance(web_context, dict):
         persisted_run_id = str(web_context.get("run_id", "") or "").strip()
     requested_run_id = str(command.web_context_run_id or "").strip()
+    if command.saved_research is not None:
+        if persisted_run_id and requested_run_id != persisted_run_id:
+            raise ValueError("不能切换原问题使用的资料")
+        return command
     if requested_run_id:
         if not persisted_run_id or requested_run_id != persisted_run_id:
             raise ValueError(
@@ -433,27 +435,10 @@ class ExternalDataPolicyChatService(ChatService):
             if attachment_provenance is not None:
                 rag["session_attachments"] = attachment_provenance
             cancel_check("web_tools")
-            web_use = decide_web_use(
-                contract=route.get("task_contract") or {},
-                user_input=command.user_input,
-                web_allowed=decision.web_allowed,
-                policy_reason=decision.reason,
-                research_resume=_research_resume_requested(command),
-                answer_only=bool(
-                    command.answer_only and command.web_context.strip()
-                ),
+            web_use, web_tools, answer_validation = self._prepare_web_evidence(
+                command, existing, thread.id, turn_id, route, rag, selected_attachment_material,
+                is_continuation=is_continuation, history_allowed=decision.history_allowed,
             )
-            web_tools = self._resolve_preparation_web(
-                command, existing, thread.id, turn_id,
-                route=route, attachment_material=selected_attachment_material,
-                run_tools=web_use.run_tools, is_continuation=is_continuation,
-                research_intent=task_contract.task_intent == "research",
-                history_allowed=decision.history_allowed,
-            )
-            rag["web_tools"] = {
-                **web_tools.to_dict(),
-                "policy_reason": web_use.reason,
-            }
             web_tool_error = str(rag["web_tools"].get("error") or "")
             continuation_instruction = _continuation_instruction(command)
             context_blocks: list[str] = []
@@ -665,9 +650,7 @@ class ExternalDataPolicyChatService(ChatService):
             pedagogy_plan=pedagogy_plan,
             learning_state=next_learning_state,
             learning_state_before=learning_state,
-            answer_validation=inline_research_validation_plan(
-                web_tools, route, command.user_input, command.answer_validation
-            ),
+            answer_validation=answer_validation,
             disclosure_policy=disclosed.policy,
             learner_evaluation=learner_evaluation,
         )
@@ -738,16 +721,6 @@ class ExternalDataPolicyChatService(ChatService):
         """Stage G16 egress in memory; the shared generation fence commits it."""
         self._record_answer_call(prepared, "attempted")
         return {"rag_snapshot": prepared.rag}
-
-    def generate(self, prepared: PreparedChatTurn) -> str:
-        return super().generate(prepared)
-
-    def stream(self, prepared: PreparedChatTurn, *, should_cancel=None) -> Iterator[str]:
-        return super().stream(prepared, should_cancel=should_cancel)
-
-    async def stream_async(self, prepared: PreparedChatTurn) -> AsyncIterator[str]:
-        async for token in super().stream_async(prepared):
-            yield token
 
     def complete_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
         self._record_answer_call(prepared, "completed")

@@ -43,7 +43,7 @@ from src.application.runtime_repository import (
 )
 from src.application.session_service import SessionService
 from src.application.web_lookup_service import WebLookupService
-from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX
+from src.web.research_contract import DEEP_RESEARCH_PREFIX
 from src.turn_context import unpack_scene_turn_context
 
 router = APIRouter(tags=["chat"])
@@ -189,7 +189,7 @@ async def chat_stream_endpoint(
     finish_on_disconnect = (
         chat_request.finish_on_disconnect
         and unpack_scene_turn_context(chat_request.scene)[0] == "single"
-        and not chat_request.answer_only
+        and (not chat_request.answer_only or command.saved_research is not None)
         and chat_request.user_input.lstrip().startswith(DEEP_RESEARCH_PREFIX)
     )
 
@@ -934,32 +934,43 @@ def _chat_command(
     web_context_run_id = request.web_context_run_id
     research_sources: dict[str, Any] | None = None
     answer_validation: dict[str, Any] | None = None
+    saved_research = None
     if web_context_run_id:
         if research_service is None:
             raise ValueError("ResearchRun validation service is required")
-        run = research_service.get(web_context_run_id)
-        if run.status not in {"completed", "partial"} or not run.source_block.strip():
-            raise ValueError(f"ResearchRun is not usable as chat evidence: {run.id}")
-        if web_context.strip() != run.source_block.strip():
-            raise ValueError(f"ResearchRun source block does not match: {run.id}")
-        web_context = run.source_block
-        web_context_run_id = run.id
-        research_sources = research_sources_snapshot(run)
-        # The validation plan is constructed only from the server-resolved
-        # ResearchRun object.  Provenance requires the claim-engine runtime
-        # traces on that object; rows may legitimately be empty (old or
-        # gated-out runs), in which case the gate fails closed instead of
-        # treating the turn as non-research.
-        if research_run_provenance(run):
-            answer_validation = {
-                "evidence_rows": research_binding_rows(run),
-                "allowed_attempts": 1,
-            }
+        if request.answer_only and request.continuation_of_turn_id and not web_context.strip():
+            from src.application.research_continuity import saved_answer_trace
+
+            run = research_service.latest_owned_by_turn(request.continuation_of_turn_id)
+            if run is None or run.id != web_context_run_id:
+                raise ValueError("未找到原问题最新的研究资料")
+            if (
+                request.partial_reply or request.attachment_ids or request.interactive_restore
+                or request.interactive_repair or request.retry_of_turn_id or request.review_prompt_turn_id
+            ):
+                raise ValueError("恢复回答时不能添加草稿、附件或修改任务")
+            saved_research = saved_answer_trace(
+                run, question=request.user_input, thread_id=request.session_id,
+                turn_id=request.continuation_of_turn_id,
+            )
+        else:
+            run = research_service.get(web_context_run_id)
+            if run.status not in {"completed", "partial"} or not run.source_block.strip():
+                raise ValueError(f"ResearchRun is not usable as chat evidence: {run.id}")
+            if web_context.strip() != run.source_block.strip():
+                raise ValueError(f"ResearchRun source block does not match: {run.id}")
+            web_context = run.source_block
+            web_context_run_id = run.id
+            research_sources = research_sources_snapshot(run)
+            # An empty server-side claim plan still gates publication.
+            if research_run_provenance(run):
+                answer_validation = {
+                    "evidence_rows": research_binding_rows(run),
+                    "allowed_attempts": 1,
+                }
     answer_only = bool(request.answer_only)
     if answer_only and not web_context_run_id:
         raise ValueError("answer_only requires web_context_run_id")
-    if answer_only and not web_context.strip():
-        raise ValueError("answer_only requires a ResearchRun with evidence")
     return PolicyChatCommand(
         user_input=request.user_input,
         review_prompt_turn_id=request.review_prompt_turn_id,
@@ -985,6 +996,7 @@ def _chat_command(
         web_context=web_context,
         web_context_run_id=web_context_run_id,
         answer_only=answer_only,
+        saved_research=saved_research,
         web_policy=request.web_policy,
         web_consent=request.web_consent,
         memory_consent=request.memory_consent,

@@ -283,6 +283,16 @@ def _platform_search_feedback(calls: Any) -> str:
             + "。只用实际读到且相关的资料回答；资料不足时明确说明。")
 
 
+def steering_answer_call(query: str, supplements: Any) -> dict[str, Any]:
+    """Keep user requirements separate from evidence, including after restart."""
+    return {"name": "research_steering", "arguments": {}, "result": {
+        "authority": "user_task_requirements_not_evidence",
+        "effective_query": query,
+        "entries": [{"content": item["content"], "delivered": bool(item.get("delivered_in_round"))}
+                    for item in supplements],
+    }}
+
+
 def steering_answer_instruction(calls: Any, original: str) -> str:
     """Carry task changes and search status into synthesis instructions."""
     calls = tuple(calls)

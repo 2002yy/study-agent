@@ -48,7 +48,8 @@ from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
-from src.web.research_contract import ResearchOperationConflict
+from src.web.research.research_interaction import steering_answer_call
+from src.web.research_contract import DEEP_RESEARCH_PREFIX, ResearchOperationConflict
 from src.web.conversation_query import conversation_search_query, research_topic
 from src.web.research_recovery import (
     recover_public_research,
@@ -239,7 +240,6 @@ def _requires_planned_tools(user_input: str) -> bool:
     )
 
 
-DEEP_RESEARCH_PREFIX = "请深度研究："
 
 AUTONOMOUS_RESEARCH_FLAG = "WEB_AUTONOMOUS_RESEARCH"
 AUTONOMOUS_DEEP_FLAG = "WEB_AUTONOMOUS_DEEP"
@@ -1775,12 +1775,7 @@ class PersistentWebToolAgent(WebToolAgent):
         # Pass user requirements to synthesis only, never to evidence admission,
         # the cached tool trace, or a future question's observation history.
         if supplements and getattr(run, "query", "") == query:
-            hydrated_calls.append({"name": "research_steering", "arguments": {}, "result": {
-                "authority": "user_task_requirements_not_evidence",
-                "effective_query": query,
-                "entries": [{"content": item["content"], "delivered": bool(item.get("delivered_in_round"))}
-                            for item in supplements],
-            }})
+            hydrated_calls.append(steering_answer_call(query, supplements))
 
         return WebToolTrace(
             query=user_input,

@@ -79,6 +79,7 @@ type SendOptions = {
   restoredOperation?: { runId: string; operationId: string };
   openerIndex?: number;
   continuationOfTurnId?: string;
+  answerRunId?: string;
   retryOfTurnId?: string;
   partialReply?: string;
   turnId?: string;
@@ -303,7 +304,11 @@ export function useChatController(options: ControllerOptions) {
     historyBase = state.chatMessages,
     extraOpts: SendOptions = {}
   ) => {
+    const answerOnly = !!extraOpts.answerRunId;
     if (!question.trim()) return false;
+    if (answerOnly && (sendingRef.current || waitingAnswer || options.webPolicy === "off")) return false;
+    const needsConsent = answerOnly && options.webPolicy === "ask";
+    if (needsConsent && !window.confirm("允许将上次已读的网页资料交给模型生成回答吗？不会重新搜索。")) return false;
     if (sendingRef.current && stoppingRef.current) return false;
 
     // G18 decision 12: while a deep-research run is streaming, a message from
@@ -395,15 +400,18 @@ export function useChatController(options: ControllerOptions) {
     const nextMessages: ChatMessage[] = isContinuation
       ? [...historyBase]
       : [...historyBase, { role: "user", content: question, avatarRole: "user" }];
-    const userIndex = isContinuation ? -1 : nextMessages.length - 1;
-    const assistantIndex = isContinuation ? nextMessages.length - 1 : nextMessages.length;
+    const userIndex = answerOnly
+      ? nextMessages.findIndex(item => item.role === "user" && item.turnId === extraOpts.turnId && !item.transient)
+      : isContinuation ? -1 : nextMessages.length - 1;
+    const reuseAssistant = isContinuation && !answerOnly;
+    const assistantIndex = reuseAssistant ? nextMessages.length - 1 : nextMessages.length;
 
     setMessages(
-      isContinuation
+      reuseAssistant
         ? nextMessages
         : [...nextMessages, { role: "assistant", content: "", avatarRole: "auto" }]
     );
-    options.setInput("");
+    if (!answerOnly) options.setInput("");
     setStreamRecovery(null);
     setResearchProgress(null);
     options.setOperationError("");
@@ -427,7 +435,7 @@ export function useChatController(options: ControllerOptions) {
     // G12 decision 20: the official client pre-allocates the operation handle
     // so cancellation can target (turn_id, expected_operation_id) even before
     // the server assigns its own operation id.
-    const clientOperationId = extraOpts.turnId ? undefined : `op_${globalThis.crypto.randomUUID()}`;
+    const clientOperationId = extraOpts.turnId && !answerOnly ? undefined : `op_${globalThis.crypto.randomUUID()}`;
     let activeOperationId = clientOperationId ?? "";
     activeOperationIdRef.current = activeOperationId;
     cancelledSettledRef.current = false;
@@ -465,14 +473,14 @@ export function useChatController(options: ControllerOptions) {
     const shouldConsumeWebLookup = !freshResearch && options.useWebLookup && Boolean(options.webLookupSource);
     // Only the request sees this visible, authored line. Do not add it to nextMessages,
     // user_input, saved instructions, or later history.
-    const history = toChatHistoryPayload(historyBase);
+    const history = toChatHistoryPayload(answerOnly ? historyBase.slice(0, userIndex) : historyBase);
     const openerIndex = options.chatSettings.selectedRole === "dafeiyu" && !shouldConsumeWebLookup &&
       !extraOpts.attachmentIds?.length && (!history.length || isContinuation) ? extraOpts.openerIndex : undefined;
     const opener = openerIndex === undefined ? undefined : openers[openerIndex];
     if (opener) history.unshift({ role: "assistant", avatarRole: "dafeiyu", content: opener.line });
     let turnWebContext = shouldConsumeWebLookup ? options.webLookupSource : "";
     if (
-      !turnWebContext &&
+      !answerOnly && !turnWebContext &&
       options.webPolicy === "ask" &&
       window.confirm("允许本轮联网搜索吗？搜索词会发送给外部搜索服务。")
     ) {
@@ -520,7 +528,9 @@ export function useChatController(options: ControllerOptions) {
               : undefined,
           conversationInstruction: options.conversationInstruction(question),
           webContext: turnWebContext,
-          webContextRunId: shouldConsumeWebLookup ? options.webLookupRunId : undefined,
+          webContextRunId: extraOpts.answerRunId ?? (shouldConsumeWebLookup ? options.webLookupRunId : undefined),
+          answerOnly,
+          webConsent: needsConsent,
           memoryConsent,
           continuationOfTurnId: extraOpts.continuationOfTurnId,
           retryOfTurnId: extraOpts.retryOfTurnId,
@@ -752,7 +762,7 @@ export function useChatController(options: ControllerOptions) {
       if (!isOwned()) return;
       const isAbort = error instanceof DOMException && error.name === "AbortError";
       if (connectionLost && !isAbort && !stoppingRef.current && freshResearch &&
-          activeSessionId && activeTurnId && activeOperationId && observedResearch) {
+          activeSessionId && activeTurnId && activeOperationId && (observedResearch || answerOnly)) {
         // The original server-side writer is independent of the broken stream.
         // Observe it rather than offering a second submission for this question.
         setResearchProgress(null);
@@ -769,6 +779,15 @@ export function useChatController(options: ControllerOptions) {
       const fullPartial = extraOpts.partialReply
         ? extraOpts.partialReply + streamedReply
         : streamedReply;
+      if (answerOnly && !fullPartial && !cancelledSettledRef.current) {
+        // Another tab may already have claimed or completed this same turn.
+        const detail = await loadSessionDetail(activeSessionId).catch(() => null);
+        if (!isOwned()) return;
+        if (detail) applySessionDetail(detail, true);
+        else setMessages(historyBase);
+        if (detail?.turns?.[detail.turns.length - 1]?.status !== "completed") options.setOperationError(message);
+        return;
+      }
       const preserved = fullPartial
         ? `${fullPartial}\n\n---\n生成中断：${message}`
         : `生成中断：${message}`;
@@ -952,7 +971,7 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const applySessionDetail = (detail: SessionDetailResponse, finished?: AnswerOwner) => {
+  const applySessionDetail = (detail: SessionDetailResponse, keepComposer = false) => {
     const restoredMessages = detail.messages.filter(
       (message) => message.role === "user" || message.role === "assistant"
     );
@@ -1020,7 +1039,8 @@ export function useChatController(options: ControllerOptions) {
           turnId: interrupted.turn_id,
         }
       : null;
-    const restoredResearchRunId = restoredRag.web_tools?.run_id;
+    const originalTools = interrupted?.rag_snapshot?.web_tools as { run_id?: string } | undefined;
+    const restoredResearchRunId = interrupted ? originalTools?.run_id : restoredRag.web_tools?.run_id;
     if (restoredResearchRunId) options.onResearchRunDiscovered(restoredResearchRunId);
 
     const evidenceByTurn = evidenceFromSessionTurns(detail.turns ?? []);
@@ -1039,6 +1059,11 @@ export function useChatController(options: ControllerOptions) {
     const restoredEpoch = steeringEpochRef.current;
     void loadResearchQueue(detail.session_id).then(response => {
       if (steeringEpochRef.current !== restoredEpoch) return;
+      if (interrupted && !restoredResearchRunId && !interrupted.assistant_message) {
+        // The research may have committed just before the turn snapshot.
+        const run = response.progress?.find(item => item.turn_id === interrupted.turn_id);
+        if (run?.run_id) options.onResearchRunDiscovered(run.run_id);
+      }
       // Merge once outside the workspace reducer: React may replay an updater.
       let replies = researchRepliesRef.current;
       for (const message of restoredWithEvidence) {
@@ -1082,18 +1107,17 @@ export function useChatController(options: ControllerOptions) {
     );
     dispatch({ type: "SET_PEDAGOGY_PHASES", value: phases });
     const tail = detail.turns?.[detail.turns.length - 1];
-    if (finished) {
-      // Only refresh the transcript. Keep drafts, settings and attachments
-      // edited since the page was reopened.
-      if (tail?.status === "completed" && tail.assistant_message) setRestoredAnswerId(finished.turnId);
-      if (tail?.status === "failed" || (tail?.status === "interrupted" && !tail.assistant_message)) {
-        options.setOperationError("这次回答未能完成，已保存的研究资料仍可查看。");
-      }
-      return;
-    }
     if (tail?.operation_id && ["pending", "streaming"].includes(tail.status) &&
         tail.user_message.trimStart().startsWith("请深度研究：")) {
       followAnswer({ sessionId: detail.session_id, turnId: tail.turn_id, operationId: tail.operation_id });
+    }
+    if (keepComposer) {
+      // A passive refresh must not discard a draft, attachments or settings.
+      if (tail?.status === "completed" && tail.assistant_message) setRestoredAnswerId(tail.turn_id);
+      if (tail?.status === "failed" || (tail?.status === "interrupted" && !tail.assistant_message && !restoredResearchRunId)) {
+        options.setOperationError("这次回答未能完成，已保存的研究资料仍可查看。");
+      }
+      return;
     }
     options.setChatSettings(nextChatSettings);
     options.setRagSettings(nextRagSettings);
@@ -1114,7 +1138,7 @@ export function useChatController(options: ControllerOptions) {
     answerReader.current = controller;
     setWaitingAnswer(owner);
     observeResearchAnswer(owner, controller.signal, (detail) => {
-      if (detail) applySessionDetail(detail, owner);
+      if (detail) applySessionDetail(detail, true);
       else {
         stopReadingAnswer();
         options.setOperationError("未能确认原回答的状态，请重新打开会话查看。");
@@ -1258,7 +1282,32 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
+  // Queued questions and steering receipts can follow the interrupted question.
+  let index = state.chatMessages.length - 1;
+  while (index >= 0 && state.chatMessages[index].transient) index--;
+  const tail = state.chatMessages[index];
+  const interruptedTurnId = tail?.role === "user" && tail.turnStatus === "interrupted" &&
+    tail.content.trimStart().startsWith("请深度研究：") && options.webPolicy !== "off" ? tail.turnId : undefined;
+  const recoverAnswer = async (runId: string) => {
+    const sessionId = state.activeChatThreadId;
+    const turnId = interruptedTurnId;
+    if (!turnId || !sessionId || sendingRef.current || waitingAnswer) return;
+    const epoch = steeringEpochRef.current;
+    const current = await getChatTurnStatus(turnId).catch(() => null);
+    if (epoch !== steeringEpochRef.current || sendingRef.current) return;
+    if (!current || current.turn_id !== turnId) {
+      options.setOperationError("未能确认原回答的状态，请稍后再试。");
+      return;
+    }
+    if (current.status !== "interrupted" || current.assistant_message || current.cancel_requested_at) {
+      if (current.operation_id) followAnswer({ sessionId, turnId, operationId: current.operation_id });
+      return;
+    }
+    await send(tail.content, state.chatMessages, { turnId, continuationOfTurnId: turnId, answerRunId: runId });
+  };
   return {
+    recoverAnswer,
+    interruptedTurnId,
     threadId: state.activeChatThreadId,
     messages: state.chatMessages,
     waitingAnswer,

@@ -91,6 +91,8 @@ type ChatRequestOptions = {
   keepCurrentRole?: boolean;
   webContext?: string;
   webContextRunId?: string;
+  answerOnly?: boolean;
+  webConsent?: boolean;
   conversationInstruction?: string;
   previousMode?: string;
   scene?: "single" | "group";
@@ -137,11 +139,11 @@ type SseMessage = {
 function buildChatPayload(userInput: string, history: ChatMessage[], options: ChatRequestOptions): Record<string, unknown> {
   // Identity only: the server resolves the source from saved turns, and the
   // choice belongs to this one message.
-  const restore = consumePendingRestoreTarget();
-  const repair = consumePendingRepairTarget(userInput, options.sessionId);
+  const restore = options.answerOnly ? undefined : consumePendingRestoreTarget();
+  const repair = options.answerOnly ? undefined : consumePendingRepairTarget(userInput, options.sessionId);
   return {
     user_input: userInput,
-    selected_skill_ids: options.scene && options.scene !== "single" ? [] : consumePendingSkillSelection(),
+    selected_skill_ids: options.answerOnly || (options.scene && options.scene !== "single") ? [] : consumePendingSkillSelection(),
     selected_role: options.chatSettings.selectedRole,
     selected_mode: options.chatSettings.selectedMode,
     selected_model: "flash",
@@ -166,6 +168,7 @@ function buildChatPayload(userInput: string, history: ChatMessage[], options: Ch
     rag_min_score: options.ragSettings.minScore,
     web_context: options.webContext ?? "",
     web_context_run_id: options.webContextRunId ?? null,
+    ...(options.answerOnly ? { answer_only: true, web_consent: !!options.webConsent } : {}),
     memory_consent: options.memoryConsent ?? false,
     continuation_of_turn_id: options.continuationOfTurnId ?? null,
     retry_of_turn_id: options.retryOfTurnId ?? null,

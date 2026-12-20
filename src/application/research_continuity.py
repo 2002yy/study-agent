@@ -11,7 +11,11 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.domain.runtime_entities import WebLookupRun
+    from src.tools.web_agent import WebToolTrace
 
 
 _KEY_FIELDS = (
@@ -212,3 +216,55 @@ def resume_trace_for_turn(
 
 
 __all__ = ["merge_calls", "prior_web_trace", "resume_kwargs", "resume_trace_for_turn"]
+
+
+def saved_answer_trace(
+    run: WebLookupRun, *, question: str, thread_id: str | None, turn_id: str,
+) -> WebToolTrace:
+    """Rehydrate only reads admitted by the original server-side research run."""
+    from src.tools.web_agent import WebToolTrace
+    from src.web.research.research_interaction import steering_answer_call
+    from src.web.research_contract import DEEP_RESEARCH_PREFIX
+    from src.web.tool_evidence import admit_tool_evidence
+
+    context = run.research_context
+    trace = context.get("tool_trace") or {}
+    owner = context.get("owner") or {}
+    if (
+        not thread_id or run.owner_thread_id != thread_id or owner.get("thread_id") != thread_id
+        or owner.get("turn_id") != turn_id
+        or run.status != "completed" or run.provider_status != "found"
+        or context.get("run_kind") != "autonomous_research"
+        or context.get("research_mode") != "deep"
+        or not question.lstrip().startswith(DEEP_RESEARCH_PREFIX)
+        or question.lstrip().removeprefix(DEEP_RESEARCH_PREFIX).strip() != run.query
+        or trace.get("evidence_status") != "read_backed"
+    ):
+        raise ValueError("该研究资料与中断的问题不匹配")
+    # Discovery was verified before persistence. Never promote search results,
+    # diagnostic previews, source summaries or an unfinished model draft.
+    rows = trace.get("evidence_calls") or []
+    reads, _ = admit_tool_evidence(
+        [row for row in rows if isinstance(row, dict) and not row.get("cross_task")],
+        require_discovery=False,
+    )
+    if not reads:
+        raise ValueError("没有可恢复的已读资料")
+    calls = list(reads)
+    steering = (context.get("deep") or {}).get("steering")
+    if steering and context.get("autonomous_supplements"):
+        calls.append(steering_answer_call(run.query, steering))
+    # Research and synthesis share a turn ceiling even across a restart.
+    # Keep the original usage attribution, never restore a draft or deadline.
+    continuity = context.get("continuity") or {}
+    stop = continuity.get("research_stop") or {}
+    usage = continuity.get("usage") or {}
+    return WebToolTrace(
+        query=question, run_id=run.id, calls=tuple(calls),
+        evidence_calls=tuple(reads), require_discovery=False,
+        stop_reason=str(stop.get("reason") or run.stop_reason or ""),
+        model_calls=int(stop.get("model_calls") or 0),
+        tool_calls=int((stop.get("usage") or {}).get("tool_calls") or 0),
+        usage={**usage, "attribution": f"research_run:{run.id}"} if usage.get("calls") else {},
+        continuity_gap=str(stop.get("gap") or "")[:1000],
+    )

@@ -109,6 +109,7 @@ export function WorkspaceView({
   const restoredOperation = observed?.active_operation_id
     ? { runId: observed.run_id, operationId: observed.active_operation_id } : undefined;
   const waitingAnswer = chatController.waitingAnswer;
+  const runOwner = (webLookupController.result?.research_context.owner as { turn_id?: string } | undefined)?.turn_id;
   const answerPending = !!waitingAnswer && !restoredOperation && !webLookupController.canResume;
   const stopRestored = () => {
     if (waitingAnswer) chatController.stopWaitingAnswer();
@@ -366,8 +367,10 @@ export function WorkspaceView({
           isEndingSession={memoryController.isPreviewing}
           researchRun={webLookupController.result}
           waitingResearchAnswer={answerPending}
-          restoredResearchAnswer={!!chatController.restoredAnswerId &&
-            chatController.restoredAnswerId === (webLookupController.result?.research_context.owner as { turn_id?: string } | undefined)?.turn_id}
+          restoredResearchAnswer={!!runOwner && chatController.restoredAnswerId === runOwner}
+          onRecoverAnswer={runOwner && chatController.interruptedTurnId === runOwner &&
+            webLookupController.result?.owner_thread_id === chatController.threadId
+            ? chatController.recoverAnswer : undefined}
           researchReconnecting={webLookupController.reconnecting}
           researchProgress={chatController.researchProgress}
           researchReplies={chatController.researchReplies}

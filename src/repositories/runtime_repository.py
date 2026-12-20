@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,30 @@ def _dump(value: Any) -> str:
 def _load_object(raw: str) -> dict[str, Any]:
     loaded = json.loads(raw or "{}")
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _writer_alive(pid: Any) -> bool | None:
+    """Only positive process-exit evidence permits immediate local recovery."""
+    if type(pid) is not int or not 0 < pid < 2**31:
+        return None
+    if sys.platform == "win32":
+        # Windows os.kill(pid, 0) is destructive. Only request a wait handle.
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as exc:
+            return False if exc.winerror == 87 else None  # ERROR_INVALID_PARAMETER
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    return True
 
 
 def _chat_turn_values(turn: ChatTurn) -> tuple[Any, ...]:
@@ -572,62 +598,52 @@ class RuntimeRepository:
             datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
         ).isoformat()
         updated_at = utc_now()
+        recovered = 0
         with self.database.connect() as connection:
+            # Do not race a commit or let an old observation release a new owner.
+            connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT id, active_operation_id FROM chat_threads
-                WHERE status = 'active'
-                  AND active_operation_id IS NOT NULL
-                  AND active_operation_started_at IS NOT NULL
-                  AND active_operation_started_at < ?
+                SELECT t.id, t.active_operation_id, t.active_operation_started_at < ? AS expired,
+                       c.assistant_message, c.cancel_requested_at,
+                       json_extract(c.route_snapshot, '$.research_writer_pid') AS writer_pid
+                FROM chat_threads t LEFT JOIN chat_turns c
+                  ON c.thread_id = t.id AND c.operation_id = t.active_operation_id
+                 AND c.status IN ('pending', 'streaming', 'interrupted')
+                WHERE t.status = 'active' AND t.active_operation_id IS NOT NULL
                 """,
                 (cutoff,),
             ).fetchall()
             for row in rows:
-                stale_turns = connection.execute(
-                    """
-                    SELECT id, assistant_message, cancel_requested_at FROM chat_turns
-                    WHERE thread_id = ? AND operation_id = ?
-                      AND status IN ('pending', 'streaming')
-                    """,
-                    (row["id"], row["active_operation_id"]),
-                ).fetchall()
-                for stale in stale_turns:
-                    if stale["cancel_requested_at"] is not None:
-                        terminal = (
-                            "interrupted"
-                            if str(stale["assistant_message"] or "").strip()
-                            else "cancelled"
-                        )
-                        connection.execute(
-                            """
-                            UPDATE chat_turns
-                            SET status = ?, cancel_stage = 'recovery',
-                                cancel_reason = 'stale_recovery', updated_at = ?
-                            WHERE id = ? AND status IN ('pending', 'streaming')
-                            """,
-                            (terminal, updated_at, stale["id"]),
-                        )
-                    else:
-                        connection.execute(
-                            """
-                            UPDATE chat_turns
-                            SET status = 'interrupted', updated_at = ?
-                            WHERE id = ? AND status IN ('pending', 'streaming')
-                            """,
-                            (updated_at, stale["id"]),
-                        )
+                alive = _writer_alive(row["writer_pid"])
+                if alive is True or (alive is None and not row["expired"]):
+                    continue
+                owner = (row["id"], row["active_operation_id"])
+                cancelled = row["cancel_requested_at"] is not None
+                terminal = "cancelled" if cancelled and not (row["assistant_message"] or "").strip() else "interrupted"
                 connection.execute(
                     """
+                    UPDATE chat_turns
+                    SET status = ?,
+                        cancel_stage = CASE WHEN cancel_requested_at IS NOT NULL THEN 'recovery'
+                                            ELSE cancel_stage END,
+                        cancel_reason = CASE WHEN cancel_requested_at IS NOT NULL THEN 'stale_recovery'
+                                             ELSE cancel_reason END,
+                        updated_at = ?
+                    WHERE thread_id = ? AND operation_id = ? AND status IN ('pending', 'streaming')
+                    """,
+                    (terminal, updated_at, *owner),
+                )
+                recovered += connection.execute(
+                    """
                     UPDATE chat_threads
-                    SET active_operation_id = NULL,
-                        active_operation_started_at = NULL,
+                    SET active_operation_id = NULL, active_operation_started_at = NULL,
                         updated_at = ?, version = version + 1
                     WHERE id = ? AND active_operation_id = ?
                     """,
-                    (updated_at, row["id"], row["active_operation_id"]),
-                )
-        return len(rows)
+                    (updated_at, *owner),
+                ).rowcount
+        return recovered
 
     def request_turn_cancel(
         self,
@@ -770,10 +786,12 @@ class RuntimeRepository:
                 """
                 UPDATE chat_turns
                 SET operation_id = ?, cancel_requested_at = NULL,
+                    route_snapshot = CASE WHEN json_extract(route_snapshot, '$.research_writer_pid') IS NULL
+                        THEN route_snapshot ELSE json_set(route_snapshot, '$.research_writer_pid', ?) END,
                     cancel_stage = NULL, cancel_reason = NULL, updated_at = ?
                 WHERE id = ? AND status = 'interrupted' AND operation_id IS ?
                 """,
-                (new_operation_id, now, turn_id, expected_operation_id),
+                (new_operation_id, os.getpid(), now, turn_id, expected_operation_id),
             )
             if cursor.rowcount != 1:
                 return None

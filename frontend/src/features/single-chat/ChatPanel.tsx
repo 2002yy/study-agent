@@ -208,6 +208,7 @@ type ChatPanelProps = {
   researchReconnecting?: boolean;
   waitingResearchAnswer?: boolean;
   restoredResearchAnswer?: boolean;
+  onRecoverAnswer?: (runId: string) => void;
   researchProgress?: ChatResearchProgress | null;
   researchReplies?: ChatResearchReply[];
   /** Reported by the block itself, once per rendered content state. */
@@ -1063,6 +1064,7 @@ export function ChatPanel(props: ChatPanelProps) {
         canRetry={canRetryResearch}
         canResume={canResumeResearch}
         useInChat={useResearchInChat}
+        onRecoverAnswer={isSending ? undefined : props.onRecoverAnswer}
         onSelect={useResearchInChat || (!isSending && !researchProgress &&
           (props.restoredResearchAnswer || displayMessages[displayMessages.length - 1]?.role !== "assistant"))
           ? props.onSelectResearch : undefined}

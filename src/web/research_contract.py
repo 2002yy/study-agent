@@ -13,6 +13,8 @@ from typing import Any
 
 from src.web.query_normalizer import normalize_web_query
 
+DEEP_RESEARCH_PREFIX = "请深度研究："
+
 
 class ResearchOperationConflict(ValueError):
     """The caller must not run tools or synthesize an answer for this operation."""

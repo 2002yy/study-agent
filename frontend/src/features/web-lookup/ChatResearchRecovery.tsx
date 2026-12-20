@@ -134,6 +134,7 @@ export function ChatResearchRecovery({
   canRetry,
   canResume,
   useInChat,
+  onRecoverAnswer,
   onSelect,
   onRetry,
   onResume,
@@ -146,6 +147,7 @@ export function ChatResearchRecovery({
   canRetry: boolean;
   canResume: boolean;
   useInChat: boolean;
+  onRecoverAnswer?: (runId: string) => void;
   onSelect?: (selected: boolean) => void;
   onRetry: () => void;
   onResume: () => void;
@@ -229,6 +231,23 @@ export function ChatResearchRecovery({
     return (
       <div className="memory-note warn" role="status">
         <div><ResearchWarnings warnings={runWarnings} /></div>
+      </div>
+    );
+  }
+  if (onRecoverAnswer && run?.status === "completed" && run.provider_status === "found" &&
+      run.research_context.run_kind === "autonomous_research" &&
+      run.research_context.research_mode === "deep" &&
+      (run.research_context.tool_trace as { evidence_status?: string } | undefined)?.evidence_status === "read_backed") {
+    return (
+      <div className="memory-note research-recovery" role="status">
+        <div>
+          <strong>回答中断，已保留研究资料</strong>
+          <span>不会重新搜索，生成回答会使用模型额度。</span>
+          <RestoredReads run={run} />
+        </div>
+        <button className="ghost-action compact" disabled={isBusy} onClick={() => onRecoverAnswer(run.run_id)} type="button">
+          用已读资料生成回答
+        </button>
       </div>
     );
   }

@@ -445,3 +445,54 @@ test("video notes reopen the chosen part and start a fresh review only on send",
     expect.objectContaining({name:"web_read", arguments:expect.objectContaining({url, mode:"video"})}),
   ]));
 });
+
+test("recover empty answer from saved reads only on explicit request", async ({ page, context }) => {
+  const question = QUERY + " [interrupt-answer]";
+  const submissions: Record<string, unknown>[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/chat/stream")) {
+      submissions.push(request.postDataJSON());
+    }
+  });
+  await page.goto("/");
+  await send(page, question);
+  const id = await storedRunId(page);
+  const live = await run(page, id);
+  const detail = async () => (await (await page.request.get(`${API}/sessions/${live.owner_thread_id}`)).json()).turns;
+  await expect.poll(async () => (await detail())[0]?.status, { timeout: 20_000 }).toBe("interrupted");
+  const before = await run(page, id);
+  const peer = await context.newPage();
+  let peerPosts = 0;
+  peer.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/chat/stream")) peerPosts++;
+  });
+  await Promise.all([page.reload(), peer.goto("/")]);
+  const stale = peer.getByRole("button", { name: "用已读资料生成回答" });
+  await expect(stale).toBeVisible();
+  const recover = page.getByRole("button", { name: "用已读资料生成回答" });
+  await expect(recover).toBeVisible();
+  expect(submissions).toHaveLength(1);
+  const composer = page.getByLabel("输入学习问题");
+  await composer.fill("留给下一个问题");
+  await recover.click();
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(1, { timeout: 15_000 });
+  await expect(composer).toHaveValue("留给下一个问题");
+  await expect(recover).toHaveCount(0);
+  expect(submissions).toHaveLength(2);
+  const turn = live.research_context.owner.turn_id;
+  expect(submissions[1]).toMatchObject({
+    answer_only: true, web_context_run_id: id, web_context: "", continuation_of_turn_id: turn,
+    turn_id: turn, user_input: question, partial_reply: "", chat_history: [],
+  });
+  expect(submissions[1].operation_id).not.toBe(submissions[0].operation_id);
+  await stale.click();
+  await expect(answerMessage(peer, "DEEP-ANSWER-OK")).toHaveCount(1);
+  expect(peerPosts).toBe(0);
+  expect((await run(page, id)).version).toBe(before.version);
+  expect((await latestRun(page)).id).toBe(id);
+  expect(await detail()).toEqual([expect.objectContaining({ turn_id: turn, status: "completed" })]);
+  await page.reload();
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(1);
+  await expect(recover).toHaveCount(0);
+  expect(submissions).toHaveLength(2);
+});
