@@ -501,13 +501,27 @@
 
 .app-shell .workspace-navigation-actions .workspace-menu-trigger { color:#293239; background:transparent; font-weight:550; }
 .workspace-menu-trigger .workspace-service { display: none; }
-.session-sidebar .workspace-menu-trigger .workspace-service { display: block; color:#69747d; font-size:11px; font-weight:400; line-height:15px; margin-top:3px; }
-.session-sidebar .workspace-menu-trigger .workspace-service[data-online="true"]::before {
-  display:inline-block; content:""; width:6px; height:6px; margin:0 5px 1px 0; border-radius:50%; background:#378364;
+.session-sidebar .workspace-navigation-actions .workspace-menu-trigger {
+  margin-top:4px; padding:8px; text-align:left; border-radius:12px;
+  font:600 14px/19px var(--font-interface); color:#27333f; letter-spacing:.02em;
 }
-.session-sidebar .workspace-navigation-actions .workspace-menu-trigger { margin-top:4px; padding:8px; line-height:18px; text-align:left; }
-.session-sidebar .workspace-menu-trigger > svg { width:32px; height:32px; padding:6px; background:#e0ece6; border-radius:50%; color:#31634d; }
-.app-shell .workspace-navigation-actions .workspace-menu-trigger:hover { background:#eaedf1; }
+.session-sidebar .workspace-menu-trigger > svg {
+  width:32px; height:32px; padding:6px; background:#306959; border-radius:50%;
+  color:#fff; fill:#ffffff21; flex-shrink:0;
+}
+.session-sidebar .workspace-menu-trigger .workspace-service {
+  display:flex; align-items:center; gap:5px; margin-top:1px;
+  font:400 12px/16px var(--font-interface); color:#596674; letter-spacing:.015em;
+}
+.session-sidebar .workspace-menu-trigger .workspace-service[data-online="true"]::before {
+  content:""; width:6px; height:6px; border-radius:50%; background:#31906a;
+}
+.app-shell .workspace-navigation-actions .workspace-menu-trigger:hover,
+.app-shell .workspace-navigation-actions .workspace-menu[open] > summary { background:#e9edf0; }
+.app-shell .workspace-navigation-actions .workspace-menu-trigger:focus-visible {
+  outline:2px solid #427868; outline-offset:1px;
+}
+.workspace-menu-trigger .workspace-chevron { color:#65717c; }
 .workspace-usage { display:grid; gap:7px; padding:10px; color:#354e42; background:#f2f7f3; border-radius:10px; font-size:12px; font-variant-numeric:tabular-nums; }
 .workspace-usage > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:5px; }
 .workspace-usage > div:first-child { padding-bottom:8px; border-bottom:1px solid #dbe7df; font-size:14px; }
@@ -515,10 +529,12 @@
 .workspace-usage progress { width:100%; height:7px; accent-color:#4e8f6a; }
 .workspace-menu[open] .workspace-menu-popover { max-height:min(510px,calc(100dvh - 110px)); overflow-y:auto; overscroll-behavior:contain; }
 .session-sidebar .workspace-menu[open] .workspace-menu-popover {
-  left:-8px; width:calc(100% + 16px); padding:8px; border-radius:16px;
+  left:-8px; bottom:calc(100% + 6px); width:calc(100% + 16px); padding:8px; border-radius:16px;
+  border-color:#dfe5e7; box-shadow:0 6px 25px #1a313d16;
 }
 .workspace-menu[open] .workspace-menu-popover button { grid-template-columns:20px minmax(0,1fr); gap:10px; }
-.workspace-menu[open] .workspace-menu-popover button strong { font-size:14px; font-weight:500; }
+.workspace-menu[open] .workspace-menu-popover button > svg { color:#526471; stroke-width:1.8; }
+.workspace-menu[open] .workspace-menu-popover button strong { font:500 14px/1.5 var(--font-interface); color:#27333f; }
 .workspace-menu[open] .workspace-menu-popover button small { display:none; }
 .workspace-usage progress { appearance:none; border:none; background:#dae6de; border-radius:8px; overflow:hidden; }
 .workspace-usage progress::-webkit-progress-bar { background:#dae6de; }
@@ -667,7 +683,8 @@
 }
 .document-reader-title strong { font-size:15px; }
 .document-reader .document-reader-toolbar { background:#fff; min-height:64px; padding:8px 13px 8px 20px; }
-.document-reader .document-paper { color:#313844; line-height:1.82; }
+.document-reader .document-paper { color:#2c3440; line-height:1.86; letter-spacing:.012em; }
+.document-reader .document-paper .document-line-number { letter-spacing:normal; }
 .document-reader .document-heading { color:#1c232d; font-weight:600; margin:18px 0 6px; }
 .document-reader .document-heading.heading-1 { font-size:1.38em; margin:0 0 10px; letter-spacing:-.008em; }
 .document-reader .document-heading.heading-2 { font-size:1.1em; line-height:1.55; }

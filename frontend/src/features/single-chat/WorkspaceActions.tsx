@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, Library, Loader2, NotebookPen, CircleUserRound, Settings, Upload } from "lucide-react";
+import { CheckCircle2, Library, Loader2, NotebookPen, UserRound, Settings, Upload } from "lucide-react";
 import type { DrawerId } from "../../types";
 import { ExtensionLauncher } from "../extensions/ExtensionLauncher";
 import { RAG_UPLOAD_HELP_TEXT } from "../rag/uploadContract";
@@ -99,7 +99,7 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
             event.currentTarget.querySelector("summary")?.focus();
           }} onToggle={event=>{if(event.target === event.currentTarget && event.currentTarget.open) void onRefresh?.();}}>
             <summary aria-label="个人工作区，打开更多学习工具" className="workspace-menu-trigger" title="个人工作区 · 设置与工具">
-              <CircleUserRound size={16} />
+              <UserRound size={16} aria-hidden="true" />
               <span>个人工作区<small className="workspace-service" data-online={serviceOnline}>{serviceOnline ? "服务在线" : "连接待确认"}</small></span><span aria-hidden="true" className="workspace-chevron"/>
             </summary>
             <div className="workspace-menu-popover" role="menu">

@@ -505,7 +505,30 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
   await expect(welcome).toContainText("多猜几次");
   await expect(welcome).not.toContainText(FIRST_REPLY);
   await expect(composer).toHaveValue("");
+  const paper = page.locator(".discussion-paper");
+  await expect(paper.locator(".heading-2 > svg[aria-hidden=true]")).toHaveCount(3);
+  await expect(paper.locator(".heading-2").first()).toHaveCSS("font-size", "14px");
+  await expect(paper.locator(".document-text-line[data-line='9']")).toHaveCSS("font-size", "17px");
   await page.screenshot({ path: testInfo.outputPath("revisit.png"), animations:"disabled" });
+  if (page.viewportSize()!.width > 1100) {
+    const profile = page.locator(".session-sidebar .workspace-menu-trigger");
+    await expect(profile.locator(".workspace-service")).toHaveCSS("font-size", "12px");
+    await profile.press("Enter");
+    await expect(page.locator(".session-sidebar .workspace-usage")).toBeInViewport();
+    await page.screenshot({path:testInfo.outputPath("profile.png"), animations:"disabled"});
+    await profile.press("Escape");
+    await expect(profile).toBeFocused();
+    const original = page.viewportSize()!;
+    for (const width of [320, 768, 1024, original.width]) {
+      await page.setViewportSize({width, height:original.height});
+      const tabs = page.getByRole("navigation",{name:"阅读工作区"});
+      if (await tabs.isVisible()) await tabs.getByRole("button",{name:"资料"}).click();
+      await expect(paper).toBeInViewport();
+      expect(await paper.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (await tabs.isVisible()) await tabs.getByRole("button",{name:"对话"}).click();
+    }
+  }
   await welcome.getByRole("button",{name:"接着聊"}).click();
   await expect(composer).toHaveValue(/十亿个数[\s\S]+我的问题：[\s\S]*多猜几次/);
   await expect(composer).not.toHaveValue(new RegExp(FIRST_REPLY));
@@ -528,6 +551,7 @@ test("saved discussion survives a fresh workspace and returns only as a draft", 
   const reader = page.getByRole("region", { name: "资料正文" });
   await expect(reader).toContainText(FIRST_REPLY);
   await expect(reader).toContainText("下次试试从十亿个数里猜数字。");
+  await expect(paper.locator("[data-line='9'] > span").last()).toHaveText("下次试试从十亿个数里猜数字。");
   if (page.viewportSize()!.width > 1100) {
     await expect(page.locator(".session-sidebar .reading-library-document.is-current strong")).toHaveText("二分查找的直觉");
     await expect(page.locator(".chat-welcome h2")).toHaveText("想聊聊哪一段？");

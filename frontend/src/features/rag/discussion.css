@@ -40,11 +40,34 @@
 
 .discussion-dialog footer button { margin: 0; align-self: center; }
 .document-paper.discussion-paper { padding-top: 22px; }
-.discussion-paper .document-reading-label { margin-bottom: 10px; }
+.discussion-paper .document-reading-label { margin-bottom: 12px; color: #67604f; }
 .discussion-paper .document-text-line.blank-line { height: 6px; }
-.discussion-paper .document-heading.heading-1 { font-size: 1.35em; margin-bottom: 4px; }
-.discussion-paper .document-heading.heading-2 { font: 600 14px/1.6 var(--font-interface); color: #525c6b; margin: 10px 0 0; }
-.discussion-paper .document-text-line[data-line="3"] { font-size: 13px; color: var(--muted); }
+.document-reader .discussion-paper .document-heading.heading-1 {
+  font: 600 1.35em/1.45 var(--font-interface);
+  letter-spacing: .01em;
+  margin: 0;
+  padding: 0;
+  text-wrap: balance;
+}
+.document-reader .discussion-paper .document-heading.heading-2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 3px;
+  padding: 0;
+  font: 600 max(14px, .82em)/1.6 var(--font-interface);
+  letter-spacing: .025em;
+  color: #405670;
+}
+.discussion-paper .heading-2 > svg { flex: none; color: #567696; }
+.discussion-paper .heading-2::after { content: ""; flex: 1; height: 1px; background: #e8edf2; }
+.discussion-paper .document-text-line[data-line="3"] {
+  font: 400 13px/1.5 var(--font-interface);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .015em;
+  padding-block: 0 4px;
+  color: #627083;
+}
 .evidence-trail:has(> .read-along) .evidence-toggle { display: inline-flex; vertical-align: middle; }
 .evidence-trail:has(> .read-along) > button { width: auto; }
 .read-along {
