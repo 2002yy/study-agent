@@ -6,7 +6,6 @@ import {
   cancelChatResearchRuns,
   cancelChatTurn,
   createNewSession,
-  getChatTurnStatus,
   loadSessionDetail,
   hasMemoryInScope,
   sendChatStream,
@@ -42,7 +41,7 @@ import { evidenceFromResponse, evidenceFromSessionTurns, pedagogySummaryFromSnap
 import { phaseTrail } from "../pedagogy/pedagogyLabels";
 import { turnStatusCopy } from "./turnStatusCopy";
 import { openers } from "../roles/fishTopics";
-import { observeResearchAnswer, type AnswerOwner } from "./observeResearchAnswer";
+import { observeResearchAnswer, observeTurnStatus, readTurnStatus, type AnswerOwner } from "./observeResearchAnswer";
 
 const WEB_CONSENT_MARKER = "__STUDY_AGENT_WEB_CONSENT__";
 
@@ -80,6 +79,7 @@ type SendOptions = {
   openerIndex?: number;
   continuationOfTurnId?: string;
   answerRunId?: string;
+  onCompleted?: (turnId: string) => Promise<void>;
   retryOfTurnId?: string;
   partialReply?: string;
   turnId?: string;
@@ -130,7 +130,16 @@ export function useChatController(options: ControllerOptions) {
     setWaitingAnswer(null);
     setRestoredAnswerId(undefined);
   }, []);
-  useEffect(() => () => answerReader.current?.abort(), []);
+  // Replaying effects in StrictMode is not navigation. Only a new request,
+  // send or transition supersedes a one-shot session load.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      answerReader.current?.abort();
+    };
+  }, []);
   const researchProgressRef = useRef<ChatResearchProgress | null>(null);
   const researchRepliesRef = useRef<ChatResearchReply[]>([]);
   // Latency marks for the current turn, all from one browser monotonic clock.
@@ -159,78 +168,28 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const steeringEpochRef = useRef(0);
-  const completedQueueTurnRef = useRef<string | null>(null);
+  const sessionEpoch = useRef(0);
   const supplementAttemptRef = useRef<{ runId: string; content: string; id: string; kind: "steer" | "queue"; attachmentKey?: string } | null>(null);
   const activeTurnIdRef = useRef<string | null>(null);
-  const activeOperationIdRef = useRef<string>("");
   // G18: the run id of an in-flight deep-research journey; while set, main
   // input messages become mid-run steering (decision 12).
   const deepRunIdRef = useRef<string | null>(null);
   // G12 decision 13: the server is the only writer of partial replies. The
   // controller only reflects durable turn states; commitTurn is gone.
-  const cancelledSettledRef = useRef(false);
-  const cancelPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const cancelMarkRef = useRef<
-    ((status: string, partial?: string) => void) | null
-  >(null);
+  const stopRef = useRef<(() => void) | null>(null);
 
   const cancelActiveResearch = useCallback((turnId: string) => {
+    const epoch = sessionEpoch.current;
     void cancelChatResearchRuns(turnId)
       .then((runs) => {
         const runId = runs[0]?.id;
-        if (runId) {
+        if (runId && sessionEpoch.current === epoch) {
           setResearchProgress(null);
           options.onResearchRunDiscovered(runId, true);
         }
       })
       .catch(() => undefined);
   }, [options.onResearchRunDiscovered]);
-
-  const stopCancelPolling = useCallback(() => {
-    if (cancelPollRef.current !== null) {
-      clearInterval(cancelPollRef.current);
-      cancelPollRef.current = null;
-    }
-  }, []);
-
-  // G12 decision 20: the client learns the durable terminal state by polling
-  // the turn-status endpoint; the Cancel POST only confirms registration.
-  const startCancelPolling = useCallback(
-    (turnId: string) => {
-      stopCancelPolling();
-      let ticks = 0;
-      cancelPollRef.current = setInterval(() => {
-        ticks += 1;
-        void getChatTurnStatus(turnId)
-          .then((status) => {
-            const terminal = [
-              "cancelled",
-              "interrupted",
-              "completed",
-              "failed",
-              "abandoned",
-              "superseded",
-            ];
-            if (status.cancel_requested_at && !terminal.includes(status.status)) {
-              if (ticks === 8) {
-                cancelMarkRef.current?.("cancelling-slow");
-              }
-              return;
-            }
-            cancelledSettledRef.current = true;
-            stopCancelPolling();
-            if (status.status === "interrupted") {
-              cancelMarkRef.current?.("interrupted", status.assistant_message || undefined);
-            } else {
-              cancelMarkRef.current?.(status.status);
-            }
-          })
-          .catch(() => undefined);
-      }, 500);
-    },
-    [stopCancelPolling]
-  );
 
   const setMessages: Dispatch<SetStateAction<ChatMessage[]>> = useCallback(
     (value) => dispatch({ type: "SET_CHAT_MESSAGES", value }),
@@ -259,6 +218,8 @@ export function useChatController(options: ControllerOptions) {
       // opening into the new one.
       stopReadingAnswer();
       operationRegistry.invalidate("chat");
+      activeTurnIdRef.current = null;
+      stopRef.current = null;
       sendingRef.current = false;
       setIsSending(false);
       stoppingRef.current = false;
@@ -268,9 +229,8 @@ export function useChatController(options: ControllerOptions) {
       researchRepliesRef.current = [];
       setResearchReplies([]);
       deepRunIdRef.current = null;
-      steeringEpochRef.current += 1;
+      sessionEpoch.current += 1;
       supplementAttemptRef.current = null;
-      completedQueueTurnRef.current = null;
       steeringInFlightRef.current = false;
       setIsSteering(false);
       return dispatch({
@@ -286,18 +246,20 @@ export function useChatController(options: ControllerOptions) {
 
   const cancelWorkspaceRuns = useCallback(() => {
     stopReadingAnswer();
-    steeringEpochRef.current += 1;
+    sessionEpoch.current += 1;
     deepRunIdRef.current = null;
     steeringInFlightRef.current = false;
     setIsSteering(false);
     const activeTurnId = activeTurnIdRef.current;
-    if (activeTurnId) {
-      cancelActiveResearch(activeTurnId);
-    }
+    if (activeTurnId) void cancelChatResearchRuns(activeTurnId).catch(() => undefined);
+    activeTurnIdRef.current = null;
+    stopRef.current = null;
+    stoppingRef.current = false;
+    setIsStopping(false);
     operationRegistry.invalidate("chat");
     sendingRef.current = false;
     setIsSending(false);
-  }, [cancelActiveResearch, stopReadingAnswer]);
+  }, [stopReadingAnswer]);
 
   const send = async (
     question: string,
@@ -318,7 +280,7 @@ export function useChatController(options: ControllerOptions) {
     if (steeringRun) {
       if (steeringInFlightRef.current) return false;
       const runId = steeringRun;
-      const epoch = steeringEpochRef.current;
+      const epoch = sessionEpoch.current;
       const previousAttempt = supplementAttemptRef.current;
       const attachmentIds = [...new Set(extraOpts.attachmentIds ?? [])].sort();
       const attachmentKey = JSON.stringify(attachmentIds);
@@ -333,9 +295,9 @@ export function useChatController(options: ControllerOptions) {
       try {
         const operationId = restored?.operationId ?? researchProgressRef.current?.supplement_operation_id ?? undefined;
         if (operationId) requestId = await sharedRequestId({ runId, operationId }, "steer", question, attachmentIds);
-        if (steeringEpochRef.current !== epoch) return false;
+        if (sessionEpoch.current !== epoch) return false;
         const response = await steerResearchRun(runId, question, { requestId, operationId, ...(attachmentIds.length ? { attachmentIds } : {}) });
-        if (steeringEpochRef.current !== epoch) return false;
+        if (sessionEpoch.current !== epoch) return false;
         const context = response.research_context ?? {};
         const entries = (context.claim_engine_steering ?? (context.deep as { steering?: unknown[] } | undefined)?.steering ?? []) as
           Array<{ id?: string; request_id?: string; content: string; received_at?: string; status?: "pending" | "applied" | "late"; incorporated_in_round?: number | null }>;
@@ -362,13 +324,13 @@ export function useChatController(options: ControllerOptions) {
         noteTiming({ kind: "submit", at: submittedAt, steeringId: id });
         return true;
       } catch (error) {
-        if (steeringEpochRef.current !== epoch) return false;
+        if (sessionEpoch.current !== epoch) return false;
         options.setOperationError(
           `研究方向注入失败：${error instanceof Error ? error.message : "未知错误"}`
         );
         return false;
       } finally {
-        if (steeringEpochRef.current === epoch) {
+        if (sessionEpoch.current === epoch) {
           steeringInFlightRef.current = false;
           setIsSteering(false);
         }
@@ -386,12 +348,11 @@ export function useChatController(options: ControllerOptions) {
       operationRegistry.isCurrent(operationId, generationId, operationOwner);
     const isOwned = () =>
       operationRegistry.isOwned(operationId, generationId, operationOwner);
-    steeringEpochRef.current += 1;
+    sessionEpoch.current += 1;
     supplementAttemptRef.current = null;
     sendingRef.current = true;
     stoppingRef.current = false;
     setIsStopping(false);
-    completedQueueTurnRef.current = null;
     researchProgressRef.current = null;
     researchRepliesRef.current = [];
     setResearchReplies([]);
@@ -437,34 +398,21 @@ export function useChatController(options: ControllerOptions) {
     // the server assigns its own operation id.
     const clientOperationId = extraOpts.turnId && !answerOnly ? undefined : `op_${globalThis.crypto.randomUUID()}`;
     let activeOperationId = clientOperationId ?? "";
-    activeOperationIdRef.current = activeOperationId;
-    cancelledSettledRef.current = false;
-    cancelMarkRef.current = (status: string, partial?: string) => {
-      const notice = turnStatusCopy(status) ?? status;
-      setMessages((current) =>
-        current.map((message, index) => {
-          if (index === userIndex) {
-            return {
-              ...message,
-              transient: true,
-              turnId: activeTurnId || message.turnId,
-              turnStatus: status,
-              cancelNotice: notice,
-            };
-          }
-          if (index === assistantIndex) {
-            return {
-              ...message,
-              content: partial !== undefined ? partial : message.content,
-              transient: true,
-              turnId: activeTurnId || message.turnId,
-              turnStatus: status,
-              cancelNotice: notice,
-            };
-          }
-          return message;
-        })
-      );
+    let settled = false;
+    let clearPoll: (() => void) | undefined;
+    const mark = (status: string, partial?: string) => {
+      const cancelNotice = turnStatusCopy(status) ?? status;
+      setMessages(current => current.map((message, index) => {
+        if (index !== userIndex && index !== assistantIndex) return message;
+        return {
+          ...message,
+          ...(index === assistantIndex && partial !== undefined ? { content: partial } : {}),
+          transient: status !== "completed",
+          turnId: activeTurnId,
+          turnStatus: status,
+          cancelNotice,
+        };
+      }));
     };
     // An explicit new research command must reach the researcher, even if the
     // previous answer offered a one-shot evidence block for follow-up.
@@ -478,6 +426,52 @@ export function useChatController(options: ControllerOptions) {
       !extraOpts.attachmentIds?.length && (!history.length || isContinuation) ? extraOpts.openerIndex : undefined;
     const opener = openerIndex === undefined ? undefined : openers[openerIndex];
     if (opener) history.unshift({ role: "assistant", avatarRole: "dafeiyu", content: opener.line });
+    // These callbacks belong to this send, never to whichever stream is
+    // active when a delayed cancellation response happens to arrive.
+    const settleStop = (status: string, reply: string) => {
+      if (!isCurrent() || settled) return;
+      settled = true;
+      clearPoll?.();
+      mark(status, reply);
+      setStreamRecovery(status === "completed" ? null : {
+        openerIndex, question, reply, reason: "已停止生成",
+        sessionId: activeSessionId || undefined, turnId: activeTurnId,
+      });
+    };
+    stopRef.current = () => {
+      if (!isCurrent() || stoppingRef.current || settled) return;
+      stoppingRef.current = true;
+      setIsStopping(true);
+      deepRunIdRef.current = null;
+      const turnId = activeTurnId;
+      const expected = activeOperationId;
+      cancelActiveResearch(turnId);
+      if (!expected) {
+        operationRegistry.abort("chat");
+        return;
+      }
+      mark("cancelling");
+      const ownsStop = () => isCurrent() && !settled && turnId === activeTurnId && expected === activeOperationId;
+      const fail = (message: string) => {
+        if (!ownsStop()) return;
+        options.setOperationError(message);
+        operationRegistry.abort("chat");
+      };
+      void cancelChatTurn(turnId, expected).then(result => {
+        if (!ownsStop()) return;
+        if (result.turn_id !== turnId || !["accepted", "already_terminal", "already_completed"].includes(result.outcome)) {
+          return fail("停止请求失败：无法定位进行中的回答");
+        }
+        // The POST confirms registration only. SSE carries a suffix, while
+        // the status endpoint already includes the persisted prefix.
+        clearPoll = observeTurnStatus({ turnId, operationId: expected }, abortController.signal, turn => {
+          if (!ownsStop()) return;
+          if (!turn) return fail("无法确认原回答的停止状态");
+          settleStop(turn.status, turn.assistant_message ?? "");
+          operationRegistry.abort("chat");
+        }, () => { if (ownsStop()) mark("cancelling-slow"); });
+      }).catch(() => fail("停止请求失败：取消请求未送达"));
+    };
     let turnWebContext = shouldConsumeWebLookup ? options.webLookupSource : "";
     if (
       !answerOnly && !turnWebContext &&
@@ -497,7 +491,7 @@ export function useChatController(options: ControllerOptions) {
       if (sessionIdForConsent) {
         try {
           const detail = await loadSessionDetail(sessionIdForConsent);
-          granted = Boolean(detail.settings?.memory_consent_granted);
+          granted = detail.session_id === sessionIdForConsent && Boolean(detail.settings?.memory_consent_granted);
         } catch {
           granted = false;
         }
@@ -513,6 +507,7 @@ export function useChatController(options: ControllerOptions) {
     }
 
     try {
+      if (!isCurrent()) return false;
       const response = await sendChatStream(
         question,
         history,
@@ -627,7 +622,6 @@ export function useChatController(options: ControllerOptions) {
                 ) || stoppingRef.current || !(merged.steering_supported ?? (merged.round != null))
                   ? null
                   : merged.run_id;
-              if (deepRunIdRef.current === null) stopCancelPolling();
             }
             options.onResearchRunDiscovered(
               progress.run_id,
@@ -643,28 +637,14 @@ export function useChatController(options: ControllerOptions) {
             ));
           },
           onCancelled: (data) => {
-            if (!isCurrent()) return;
-            const partial = typeof data.partial === "string" ? data.partial : "";
-            cancelledSettledRef.current = true;
-            stopCancelPolling();
-            // The SSE partial is the server's publishable suffix. A resumed
-            // turn retains its already-persisted prefix; browser tokens are
-            // only provisional and must not leak into recovery/continuation.
-            const fullPartial = `${extraOpts.partialReply ?? ""}${partial}`;
-            // The recovery card stays available after a cooperative stop:
-            // retry creates a fresh operation with full retrieval (decision 8).
-            setStreamRecovery({
-              openerIndex,
-              question,
-              reply: fullPartial,
-              reason: "已停止生成",
-              sessionId: activeSessionId || undefined,
-              turnId: activeTurnId || null,
-            });
-            cancelMarkRef.current?.(fullPartial ? "interrupted" : "cancelled", fullPartial);
+            if ((data.turn_id && data.turn_id !== activeTurnId) ||
+                (data.operation_id && activeOperationId && data.operation_id !== activeOperationId)) return;
+            const suffix = typeof data.partial === "string" ? data.partial : "";
+            const reply = (extraOpts.partialReply ?? "") + suffix;
+            settleStop(reply ? "interrupted" : "cancelled", reply);
           },
           onToken: (token) => {
-            if (!isCurrent()) return;
+            if (!isCurrent() || settled) return;
             streamedReply += token;
             setMessages((current) =>
               current.map((message, index) =>
@@ -676,7 +656,7 @@ export function useChatController(options: ControllerOptions) {
             setLastChat((current) => (current ? { ...current, reply: streamedReply } : current));
           },
           onDone: (done) => {
-            if (!isCurrent()) return;
+            if (!isCurrent() || settled) return;
             if (done.generation && typeof done.generation === "object") {
               streamedRoute = { ...streamedRoute, generation: done.generation };
             }
@@ -729,7 +709,7 @@ export function useChatController(options: ControllerOptions) {
       activeSessionId = response.session_id;
       activeTurnId = response.turn_id ?? activeTurnId;
       setThreadId(response.session_id);
-      if (cancelledSettledRef.current) {
+      if (settled) {
         // onCancelled already applied the persisted terminal state and
         // recoverable partial. The success path below would overwrite that
         // visible text with whatever tokens happened to reach this browser.
@@ -757,12 +737,12 @@ export function useChatController(options: ControllerOptions) {
         )
       );
       await options.refresh();
-      if (isCurrent() && !cancelledSettledRef.current) completedQueueTurnRef.current = activeTurnId;
+      if (isCurrent() && !settled) await extraOpts.onCompleted?.(activeTurnId);
     } catch (error) {
-      if (!isOwned()) return;
+      if (!isOwned() || settled) return;
       const isAbort = error instanceof DOMException && error.name === "AbortError";
-      if (connectionLost && !isAbort && !stoppingRef.current && freshResearch &&
-          activeSessionId && activeTurnId && activeOperationId && (observedResearch || answerOnly)) {
+      const detached = connectionLost && !isAbort && freshResearch && (observedResearch || answerOnly);
+      if ((detached || stoppingRef.current) && activeSessionId && activeTurnId && activeOperationId) {
         // The original server-side writer is independent of the broken stream.
         // Observe it rather than offering a second submission for this question.
         setResearchProgress(null);
@@ -779,11 +759,11 @@ export function useChatController(options: ControllerOptions) {
       const fullPartial = extraOpts.partialReply
         ? extraOpts.partialReply + streamedReply
         : streamedReply;
-      if (answerOnly && !fullPartial && !cancelledSettledRef.current) {
+      if (answerOnly && !fullPartial) {
         // Another tab may already have claimed or completed this same turn.
         const detail = await loadSessionDetail(activeSessionId).catch(() => null);
         if (!isOwned()) return;
-        if (detail) applySessionDetail(detail, true);
+        if (detail?.session_id === activeSessionId) applySessionDetail(detail, true);
         else setMessages(historyBase);
         if (detail?.turns?.[detail.turns.length - 1]?.status !== "completed") options.setOperationError(message);
         return;
@@ -800,11 +780,6 @@ export function useChatController(options: ControllerOptions) {
         turnId: activeTurnId || null,
       });
       if (!isAbort) options.setOperationError(`聊天请求失败：${message}`);
-      if (cancelledSettledRef.current) {
-        // G12: a settled cancellation already wrote the durable terminal
-        // state and the UI reflects it; do not overwrite with interrupted.
-        return;
-      }
       setMessages((current) =>
         current.map((item, index) =>
           index === userIndex
@@ -827,14 +802,13 @@ export function useChatController(options: ControllerOptions) {
         )
       );
     } finally {
-      if (isOwned()) stopCancelPolling();
-      if (activeTurnIdRef.current === activeTurnId) {
-        activeTurnIdRef.current = null;
-        activeOperationIdRef.current = "";
-      }
+      clearPoll?.();
       const ownsSettlement = isOwned();
       if (ownsSettlement) {
-        cancelMarkRef.current = null;
+        activeTurnIdRef.current = null;
+        stopRef.current = null;
+        stoppingRef.current = false;
+        setIsStopping(false);
         deepRunIdRef.current = null;
         sendingRef.current = false;
         steeringInFlightRef.current = false;
@@ -849,7 +823,7 @@ export function useChatController(options: ControllerOptions) {
     const runId = restored?.runId ?? researchProgressRef.current?.run_id;
     const parentTurnId = activeTurnIdRef.current ?? undefined;
     if ((!sendingRef.current && !restored) || stoppingRef.current || !runId || steeringInFlightRef.current || !question.trim()) return false;
-    const epoch = steeringEpochRef.current;
+    const epoch = sessionEpoch.current;
     const previousAttempt = supplementAttemptRef.current;
     const attachmentIds = [...new Set(selectedIds)].sort();
     const attachmentKey = JSON.stringify(attachmentIds);
@@ -861,10 +835,10 @@ export function useChatController(options: ControllerOptions) {
     try {
       const operationId = restored?.operationId ?? researchProgressRef.current?.supplement_operation_id;
       if (operationId) id = await sharedRequestId({ runId, operationId }, "queue", question, attachmentIds);
-      if (steeringEpochRef.current !== epoch) return false;
+      if (sessionEpoch.current !== epoch) return false;
       if (operationId) await queueResearchFollowup(runId, question, id, attachmentIds, operationId);
       else await queueResearchFollowup(runId, question, id, attachmentIds);
-      if (steeringEpochRef.current !== epoch) return false;
+      if (sessionEpoch.current !== epoch) return false;
       setMessages(current => current.some(m => m.researchQueued?.id === id) ? current : [...current, {
         role: "user", content: question, avatarRole: "user", transient: true,
         researchQueued: { runId, parentTurnId, id, status: "pending", attachmentIds },
@@ -874,10 +848,10 @@ export function useChatController(options: ControllerOptions) {
       supplementAttemptRef.current = null;
       return true;
     } catch (error) {
-      if (steeringEpochRef.current === epoch) options.setOperationError(`排队失败：${error instanceof Error ? error.message : "未知错误"}`);
+      if (sessionEpoch.current === epoch) options.setOperationError(`排队失败：${error instanceof Error ? error.message : "未知错误"}`);
       return false;
     } finally {
-      if (steeringEpochRef.current === epoch) { steeringInFlightRef.current = false; setIsSteering(false); }
+      if (sessionEpoch.current === epoch) { steeringInFlightRef.current = false; setIsSteering(false); }
     }
   };
 
@@ -887,24 +861,24 @@ export function useChatController(options: ControllerOptions) {
     if (!message?.researchQueued) return;
     const { runId, parentTurnId } = message.researchQueued;
     const turnId = `turn_${id}`;
-    const epoch = steeringEpochRef.current;
+    const epoch = sessionEpoch.current;
     function retain(deliveryNotice: string) {
-      if (steeringEpochRef.current !== epoch || sendingRef.current) return;
+      if (sessionEpoch.current !== epoch || sendingRef.current) return;
       setMessages(current => current.map(item => item.researchQueued?.id === id
         ? { ...item, researchQueued: { ...item.researchQueued, deliveryNotice } } : item));
     }
-    let existing: Awaited<ReturnType<typeof getChatTurnStatus>> | undefined;
-    try { existing = await getChatTurnStatus(turnId); } catch (error) {
+    let existing: Awaited<ReturnType<typeof readTurnStatus>> | undefined;
+    try { existing = await readTurnStatus(turnId); } catch (error) {
       if (!(error instanceof Error && /^404\b/.test(error.message))) {
-        if (steeringEpochRef.current === epoch) retain("无法核对排队问题的执行状态，请稍后重试。");
+        if (sessionEpoch.current === epoch) retain("无法核对排队问题的执行状态，请稍后重试。");
         return;
       }
     }
-    if (steeringEpochRef.current !== epoch || sendingRef.current) return;
+    if (sessionEpoch.current !== epoch || sendingRef.current) return;
     if (existing?.status === "completed") {
       try { await completeResearchFollowup(runId, id, turnId); }
       catch { retain("回答已保存，尚未确认排队记录。再次点击只会核对状态。"); return; }
-      if (steeringEpochRef.current !== epoch) return;
+      if (sessionEpoch.current !== epoch) return;
       setMessages(current => current.filter(item => item.researchQueued?.id !== id));
       return;
     }
@@ -916,26 +890,30 @@ export function useChatController(options: ControllerOptions) {
     // Check only before new delivery. Already completed children can still be acknowledged.
     if (parentTurnId) {
       try {
-        const parent = await getChatTurnStatus(parentTurnId);
-        if (steeringEpochRef.current !== epoch || sendingRef.current) return;
-        if (parent.turn_id !== parentTurnId || !["completed", "cancelled", "interrupted", "failed"].includes(parent.status)) {
+        const parent = await readTurnStatus(parentTurnId);
+        if (sessionEpoch.current !== epoch || sendingRef.current) return;
+        if (!["completed", "cancelled", "interrupted", "failed"].includes(parent.status)) {
           retain("上一轮回答还未保存完成。排队问题已保留，请稍后再发送。");
           return;
         }
       } catch {
-        if (steeringEpochRef.current === epoch) retain("无法确认上一轮回答的状态，排队问题已保留。请稍后再发送。");
+        if (sessionEpoch.current === epoch) retain("无法确认上一轮回答的状态，排队问题已保留。请稍后再发送。");
         return;
       }
     }
     await send(message.content, state.chatMessages.filter(item => item !== message), {
       ...(existing ? { retryOfTurnId: turnId } : { turnId }),
       attachmentIds: message.researchQueued.attachmentIds ?? [],
+      onCompleted: async deliveredTurn => {
+        const deliveryEpoch = sessionEpoch.current;
+        try { await completeResearchFollowup(runId, id, deliveredTurn); }
+        catch (error) {
+          if (sessionEpoch.current === deliveryEpoch) options.setOperationError(
+            `回答已完成，但排队记录尚未确认：${error instanceof Error ? error.message : "未知错误"}`
+          );
+        }
+      },
     });
-    if (completedQueueTurnRef.current) {
-      const deliveryEpoch = steeringEpochRef.current;
-      try { await completeResearchFollowup(runId, id, completedQueueTurnRef.current); }
-      catch (error) { if (steeringEpochRef.current === deliveryEpoch) options.setOperationError(`回答已完成，但排队记录尚未确认：${error instanceof Error ? error.message : "未知错误"}`); }
-    }
   };
 
   const retry = async (allowOpener = false) => {
@@ -1056,9 +1034,9 @@ export function useChatController(options: ControllerOptions) {
       restoredLastChat,
       restoredRecovery
     );
-    const restoredEpoch = steeringEpochRef.current;
+    const restoredEpoch = sessionEpoch.current;
     void loadResearchQueue(detail.session_id).then(response => {
-      if (steeringEpochRef.current !== restoredEpoch) return;
+      if (sessionEpoch.current !== restoredEpoch) return;
       if (interrupted && !restoredResearchRunId && !interrupted.assistant_message) {
         // The research may have committed just before the turn snapshot.
         const run = response.progress?.find(item => item.turn_id === interrupted.turn_id);
@@ -1146,63 +1124,49 @@ export function useChatController(options: ControllerOptions) {
     });
   };
 
-  const restoreSession = async (sessionId: string) => {
-    options.setOperationError("");
-    cancelWorkspaceRuns();
+  const openSession = async (sessionId: string, hydrate: boolean, cachedMessages?: ChatMessage[]) => {
+    if (hydrate) setThreadId(sessionId);
+    else {
+      options.setOperationError("");
+      cancelWorkspaceRuns();
+    }
+    const epoch = ++sessionEpoch.current;
     try {
-      applySessionDetail(await loadSessionDetail(sessionId));
+      const detail = await loadSessionDetail(sessionId);
+      if (!mounted.current || epoch !== sessionEpoch.current) return;
+      if (detail.session_id !== sessionId) throw new Error("返回的会话与当前选择不符");
+      applySessionDetail(detail);
     } catch (error) {
-      options.setOperationError(
+      if (!mounted.current || epoch !== sessionEpoch.current) return;
+      if (!hydrate) options.setOperationError(
         `会话恢复失败：${error instanceof Error ? error.message : "会话恢复失败"}`
       );
+      else if (cachedMessages?.length) transitionSession(sessionId, sanitizeSingleChatMessages(cachedMessages), null);
+      else setMessages(seedMessages);
     }
   };
-
-  const hydrateSession = async (sessionId: string, cachedMessages?: ChatMessage[]) => {
-    setThreadId(sessionId);
-    try {
-      applySessionDetail(await loadSessionDetail(sessionId));
-    } catch {
-      if (cachedMessages?.length) {
-        transitionSession(sessionId, sanitizeSingleChatMessages(cachedMessages), null);
-      } else {
-        setMessages(seedMessages);
-      }
-    }
-  };
+  const restoreSession = async (id: string) => openSession(id, false);
+  const hydrateSession = async (id: string, cached?: ChatMessage[]) => openSession(id, true, cached);
 
   const archiveCurrentSession = async (sessionId: string) => {
     options.setOperationError("");
     cancelWorkspaceRuns();
-    const isActive = sessionId === state.activeChatThreadId;
+    let epoch = sessionEpoch.current;
     try {
-      const archived = await archiveSession(sessionId);
-      if (archived.queued) {
-        // G12 decision 15: the intent is persisted server-side; it executes
-        // when the cancelled operation settles (or on restart). The user can
-        // still switch or start a new session right away.
-        if (isActive) {
-          const created = await createNewSession();
-          transitionSession(created.session_id, seedMessages, null);
-          options.setInput("");
-          options.clearChatArtifacts();
-          options.setConversationInstruction("");
-        }
-        await options.refresh();
-        return;
-      }
-      if (isActive) {
+      // Both queued and immediate archives leave the active conversation.
+      await archiveSession(sessionId);
+      if (mounted.current && sessionId === state.activeChatThreadId && epoch === sessionEpoch.current) {
         const created = await createNewSession();
+        if (!mounted.current || epoch !== sessionEpoch.current) return;
         transitionSession(created.session_id, seedMessages, null);
+        epoch = sessionEpoch.current;
         options.setInput("");
         options.clearChatArtifacts();
         options.setConversationInstruction("");
       }
       await options.refresh();
     } catch (error) {
-      // Decision 15: a failed archive keeps the session active and shows a
-      // distinct error instead of silently dropping the session.
-      options.setOperationError(
+      if (mounted.current && epoch === sessionEpoch.current) options.setOperationError(
         `会话归档失败：${error instanceof Error ? error.message : "会话归档失败"}`
       );
     }
@@ -1213,12 +1177,14 @@ export function useChatController(options: ControllerOptions) {
   const ensureSession = async (): Promise<string | undefined> => {
     const existing = state.activeChatThreadId;
     if (existing) return existing;
+    const epoch = ++sessionEpoch.current;
     try {
       const created = await createNewSession();
+      if (!mounted.current || epoch !== sessionEpoch.current) return;
       transitionSession(created.session_id, seedMessages, null);
       return created.session_id;
     } catch (error) {
-      options.setOperationError(
+      if (mounted.current && epoch === sessionEpoch.current) options.setOperationError(
         `无法创建会话：${error instanceof Error ? error.message : "未知错误"}`
       );
       return undefined;
@@ -1228,9 +1194,12 @@ export function useChatController(options: ControllerOptions) {
   const startNewSession = async (branch?: { question: string; created: (id: string) => void }) => {
     options.setOperationError("");
     cancelWorkspaceRuns();
+    let epoch = sessionEpoch.current;
     try {
       const created = await createNewSession();
+      if (!mounted.current || epoch !== sessionEpoch.current) return;
       transitionSession(created.session_id, seedMessages, null);
+      epoch = sessionEpoch.current;
       options.setInput(branch?.question ?? "");
       branch?.created(created.session_id);
       options.clearChatArtifacts();
@@ -1276,7 +1245,7 @@ export function useChatController(options: ControllerOptions) {
       options.setKeepCurrentRole(false);
       await options.refresh();
     } catch (error) {
-      options.setOperationError(
+      if (mounted.current && epoch === sessionEpoch.current) options.setOperationError(
         `新建会话失败：${error instanceof Error ? error.message : "新建会话失败"}`
       );
     }
@@ -1292,10 +1261,10 @@ export function useChatController(options: ControllerOptions) {
     const sessionId = state.activeChatThreadId;
     const turnId = interruptedTurnId;
     if (!turnId || !sessionId || sendingRef.current || waitingAnswer) return;
-    const epoch = steeringEpochRef.current;
-    const current = await getChatTurnStatus(turnId).catch(() => null);
-    if (epoch !== steeringEpochRef.current || sendingRef.current) return;
-    if (!current || current.turn_id !== turnId) {
+    const epoch = sessionEpoch.current;
+    const current = await readTurnStatus(turnId).catch(() => null);
+    if (epoch !== sessionEpoch.current || sendingRef.current) return;
+    if (!current) {
       options.setOperationError("未能确认原回答的状态，请稍后再试。");
       return;
     }
@@ -1340,53 +1309,7 @@ export function useChatController(options: ControllerOptions) {
     send,
     queue,
     sendQueued,
-    stop: () => {
-      if (stoppingRef.current) return;
-      stoppingRef.current = true;
-      setIsStopping(true);
-      deepRunIdRef.current = null;
-      const activeTurnId = activeTurnIdRef.current;
-      const operationId = activeOperationIdRef.current;
-      if (activeTurnId) {
-        cancelActiveResearch(activeTurnId);
-      }
-      if (!activeTurnId || !operationId) {
-        // Legacy request without a pre-allocated handle: cooperative turn
-        // cancellation cannot target it. Abort the stream only; the server's
-        // disconnect settlement owns the durable state.
-        operationRegistry.abort("chat");
-        return;
-      }
-      // Decision 4: synchronous UI acknowledgement within 200 ms.
-      cancelMarkRef.current?.("cancelling");
-      void cancelChatTurn(activeTurnId, operationId)
-        .then((result) => {
-          if (result.outcome === "already_completed") {
-            cancelledSettledRef.current = true;
-            cancelMarkRef.current?.("completed");
-            operationRegistry.abort("chat");
-            return;
-          }
-          if (result.outcome === "accepted" || result.outcome === "already_terminal") {
-            // The cancelled SSE event may already have delivered the durable
-            // terminal state; never overwrite a settled turn (decision 13).
-            if (!cancelledSettledRef.current) {
-              // Decision 12: fixed copy distinguishes 停止中 from 慢收尾.
-              cancelMarkRef.current?.("cancelling");
-              startCancelPolling(activeTurnId);
-            }
-            return;
-          }
-          // not_found / operation_mismatch: fall back to aborting the stream;
-          // server-side disconnect settlement still closes the turn out.
-          options.setOperationError("停止请求失败：无法定位进行中的回答");
-          operationRegistry.abort("chat");
-        })
-        .catch(() => {
-          options.setOperationError("停止请求失败：取消请求未送达");
-          operationRegistry.abort("chat");
-        });
-    },
+    stop: () => stopRef.current?.(),
     retry,
     continueInterrupted,
     copyInterrupted,

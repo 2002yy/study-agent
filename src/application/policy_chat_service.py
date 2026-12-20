@@ -19,7 +19,6 @@ from src.application.chat_service import (
     ChatCommand,
     ChatService,
     PreparedChatTurn,
-    TurnCancelled,
     _continuation_instruction,
     _poll_cancel,
     _session_settings,
@@ -623,16 +622,8 @@ class ExternalDataPolicyChatService(ChatService):
                 reserved_existing, turn_id, operation_id, base_reply,
                 route, streaming_truth.rag_snapshot, pedagogy_snapshot,
             )
-        except (TurnCancelled, RetrievalCancelled) as exc:
-            self._settle_cancelled_preparation(
-                turn_id=turn_id,
-                operation_id=operation_id,
-                stage=getattr(exc, "stage", "retrieval"),
-                assistant_message=base_reply,
-            )
-            raise
-        except Exception:
-            self._fail_pending_preparation(thread.id, turn_id, operation_id)
+        except Exception as exc:
+            self._settle_preparation_error(exc, thread.id, turn_id, operation_id, base_reply)
             raise
         return PreparedChatTurn(
             research_deadline=web_tools.answer_deadline,

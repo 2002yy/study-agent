@@ -45,7 +45,9 @@ test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
   await page.goto("/");
   await expect(page.getByLabel("\u8f93\u5165\u5b66\u4e60\u95ee\u9898")).toBeEnabled();
-  await send(page, "\u9884\u70ed\u95ee\u9898");
+  // The ordinary reply can finish between two locator checks. Use the same
+  // interruptible fixture as the measured journey so we see both states.
+  await send(page, INTERRUPT_QUESTION);
   await expect(page.getByRole("button", { name: "\u505c\u6b62" })).toBeVisible({
     timeout: 15_000,
   });
@@ -114,6 +116,7 @@ test("A: stop acknowledgement renders within 200ms on every viewport", async ({
     /正在提交停止请求|已登记|服务端仍在收尾|已停止|已在停止前正常完成/,
   );
   expect(ackMs).toBeLessThan(200);
+  await expect(stop).toBeHidden();
 });
 
 /** Journey B: cancel registration → durable terminal latency with slow retrieval. */
@@ -178,13 +181,18 @@ test("B: cancel-to-terminal latency recorded under slow retrieval", async ({
     `G12-SETTLE[${testInfo.project.name}] ${elapsedMs}ms stage=${settledTurn.cancel_stage}`,
   );
 
-  expect(["route", "pedagogy_evaluate", "retrieval", "web_tools"]).toContain(
+  // The attachment index checks cancellation immediately after local retrieval.
+  expect(["route", "pedagogy_evaluate", "retrieval", "attachment_retrieval", "web_tools"]).toContain(
     settledTurn.cancel_stage,
   );
   // The injected delay is 3000 ms; settlement must not exceed it by much.
   expect(elapsedMs).toBeLessThan(3_000 + 5_000);
   // No visible output existed → cancelled with empty assistant message.
   expect(settledTurn.status).toBe("cancelled");
+  expect(settledTurn.assistant_message).toBe("");
+  await expect(stop).toBeHidden();
+  await expect(page.locator(".turn-status-line").first()).toContainText("已停止");
+  await expect(page.getByText(/聊天请求失败|Retrieval cancelled/)).toHaveCount(0);
 
   // Reset the injection so later journeys are unaffected.
   await page.request.post(`${API_BASE}/__e2e__/retrieval-delay`, {
@@ -206,6 +214,7 @@ test("C: status line exposes role=status and polite live region", async ({
   await expect(line).toBeVisible();
   await expect(line).toHaveAttribute("role", "status");
   await expect(line).toHaveAttribute("aria-live", "polite");
+  await expect(stop).toBeHidden();
 });
 
 /** Journey D: switching sessions while cancellation is pending works. */

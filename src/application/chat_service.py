@@ -995,6 +995,19 @@ class ChatService:
             raise RuntimeError(f"Chat turn was not created: {turn_id}")
         return streaming
 
+    def _settle_preparation_error(
+        self, exc: Exception, thread_id: str, turn_id: str, operation_id: str, base_reply: str,
+    ) -> None:
+        """Both chat paths expose the same cancellation to HTTP and SSE callers."""
+        if not isinstance(exc, (TurnCancelled, RetrievalCancelled)):
+            self._fail_pending_preparation(thread_id, turn_id, operation_id)
+            return
+        self._settle_cancelled_preparation(
+            turn_id=turn_id, operation_id=operation_id, stage=exc.stage, assistant_message=base_reply,
+        )
+        if isinstance(exc, RetrievalCancelled):
+            raise TurnCancelled(stage=exc.stage, turn_id=turn_id, operation_id=operation_id) from exc
+
     def _fail_pending_preparation(
         self, thread_id: str, turn_id: str, operation_id: str,
     ) -> None:
@@ -1206,16 +1219,8 @@ class ChatService:
                 reserved_existing, turn_id, operation_id, base_reply,
                 route, streaming_truth.rag_snapshot, pedagogy_snapshot,
             )
-        except (TurnCancelled, RetrievalCancelled) as exc:
-            self._settle_cancelled_preparation(
-                turn_id=turn_id,
-                operation_id=operation_id,
-                stage=getattr(exc, "stage", "retrieval"),
-                assistant_message=base_reply,
-            )
-            raise
-        except Exception:
-            self._fail_pending_preparation(thread.id, turn_id, operation_id)
+        except Exception as exc:
+            self._settle_preparation_error(exc, thread.id, turn_id, operation_id, base_reply)
             raise
         return PreparedChatTurn(
             research_deadline=web_tools.answer_deadline,

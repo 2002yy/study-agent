@@ -21,7 +21,6 @@ describe("chat controller ownership boundary", () => {
     for (const command of [
       "sendChatStream",
       "cancelChatTurn",
-      "getChatTurnStatus",
       "loadSessionDetail",
       "archiveSession",
       "createNewSession",
@@ -30,6 +29,14 @@ describe("chat controller ownership boundary", () => {
       expect(appSource).not.toMatch(invocation);
       expect(controllerSource).toMatch(invocation);
     }
+  });
+
+  it("routes turn reads through the chat observer, including one-shot checks", () => {
+    const observer = readFileSync(fileURLToPath(new URL("./observeResearchAnswer.ts", import.meta.url)), "utf8");
+    expect(observer.match(/\bgetChatTurnStatus\s*\(/g)).toHaveLength(1);
+    expect(controllerSource).toContain("readTurnStatus(");
+    expect(controllerSource).not.toContain("getChatTurnStatus(");
+    expect(appSource).not.toContain("getChatTurnStatus(");
   });
 
   it("never commits partial turns from the frontend (G12 decision 13)", () => {

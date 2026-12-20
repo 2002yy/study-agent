@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getChatTurnStatus, loadSessionDetail } from "../../api";
 import type { SessionDetailResponse } from "../../types";
-import { observeResearchAnswer } from "./observeResearchAnswer";
+import { observeResearchAnswer, observeTurnStatus } from "./observeResearchAnswer";
 
 vi.mock("../../api", () => ({ getChatTurnStatus: vi.fn(), loadSessionDetail: vi.fn() }));
 const owner = { sessionId: "chat", turnId: "turn", operationId: "op" };
@@ -71,4 +71,47 @@ it("rejects an answer from a different thread or a newer turn", async () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(settle).toHaveBeenCalledExactlyOnceWith(undefined);
   }
+});
+
+it("retries a lost transcript read and refuses a replacement on the second read", async () => {
+  load.mockRejectedValueOnce(new Error("connection lost")).mockResolvedValueOnce({
+    ...detail, turns: [{ ...done, operation_id: "replacement" }],
+  } as SessionDetailResponse);
+  const settle = vi.fn();
+  observeResearchAnswer(owner, new AbortController().signal, settle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(settle).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(settle).toHaveBeenCalledExactlyOnceWith(undefined);
+});
+
+it("keeps one stop read in flight and discards a late reply after cancellation", async () => {
+  let finish!: (value: typeof done) => void;
+  status.mockImplementationOnce(() => new Promise<typeof done>(resolve => { finish = resolve; }));
+  const controller = new AbortController();
+  const settle = vi.fn();
+  observeTurnStatus(owner, controller.signal, settle, vi.fn());
+  await vi.advanceTimersByTimeAsync(6000);
+  window.dispatchEvent(new Event("online"));
+  expect(status).toHaveBeenCalledOnce();
+  controller.abort();
+  finish(done);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(settle).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("shows slow cancellation once and waits for the saved text", async () => {
+  const slow = vi.fn();
+  const settle = vi.fn();
+  status.mockResolvedValue({ ...done, status: "streaming", cancel_requested_at: "now" });
+  observeTurnStatus(owner, new AbortController().signal, settle, slow);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(slow).toHaveBeenCalledOnce();
+  expect(settle).not.toHaveBeenCalled();
+  status.mockResolvedValue({ ...done, status: "interrupted", assistant_message: "saved" });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistant_message: "saved" }));
+  expect(vi.getTimerCount()).toBe(0);
 });

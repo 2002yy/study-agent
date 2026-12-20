@@ -620,11 +620,8 @@ def test_slow_retrieval_cancel_settles_with_derivable_latency(tmp_path):
     def run_prepare():
         try:
             service.start_turn(command)
-        except (TurnCancelled, Exception) as exc:
-            from src.rag.cancellation import RetrievalCancelled
-
-            if not isinstance(exc, (TurnCancelled, RetrievalCancelled)):
-                errors.append(exc)
+        except Exception as exc:
+            errors.append(exc)
 
     worker = threading.Thread(target=run_prepare)
     worker.start()
@@ -639,8 +636,12 @@ def test_slow_retrieval_cancel_settles_with_derivable_latency(tmp_path):
     requested_at = turn.cancel_requested_at
     release.set()
     worker.join(timeout=10)
-    assert errors == []
+    assert len(errors) == 1
+    cancelled = errors[0]
+    assert isinstance(cancelled, TurnCancelled)
+    assert (cancelled.turn_id, cancelled.operation_id) == ("turn_lat", "op_lat")
     settled = repository.get_chat_turn("turn_lat")
+    assert cancelled.stage == settled.cancel_stage
     assert settled.status == "cancelled"
     assert settled.updated_at >= requested_at
 
