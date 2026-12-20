@@ -5,6 +5,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from src.application.web_lookup_service import WebLookupService
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
@@ -137,12 +139,28 @@ def test_a_killed_first_attempt_is_recovered_from_its_run_checkpoint(tmp_path, m
         run_loop=run_loop,
         research_service=service,
     )
-    trace = agent.resolve(
-        "Research crash task",
-        research_intent=True,
-        owner_turn_id="turn-crash",
-        resume_requested=True,
-    )
+    def resume():
+        return agent.resolve(
+            "Research crash task",
+            research_intent=True,
+            owner_turn_id="turn-crash",
+            resume_requested=True,
+        )
+
+    # Even after an abrupt exit, a different process must respect the grace
+    # period. A turn-only retry must not evade it by creating a new run.
+    with pytest.raises(ValueError, match="无法接手"):
+        resume()
+    assert not captured
+    with database.connect() as connection:
+        connection.execute(
+            """UPDATE web_lookup_runs SET research_context = json_set(
+                   research_context, '$.operation.active_operation_started_at', '2000-01-01T00:00:00Z')
+               WHERE id = ?""", (crashed.id,),
+        )
+    trace = resume()
+    assert trace.run_id == crashed.id
+    assert len(service.repository.list_by_owner_turn("turn-crash")) == 1
 
     assert captured["recall"]["ok"] is True
     assert captured["recall"]["read_id"] == "R01"

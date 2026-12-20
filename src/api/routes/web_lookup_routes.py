@@ -149,7 +149,7 @@ def get_research_run(
         # Only an explicit resume can acquire the lease. A reconnect just reads it.
         can_resume = run.research_context.get("run_kind") == "autonomous_research" and (
             run.status == "pending"
-            or (run.status == "running" and service.repository.operation_is_stale(run.id))
+            or (run.status == "running" and service.repository.operation_is_stale(run))
         )
         return _response(run, can_resume=can_resume)
     except ValueError as exc:

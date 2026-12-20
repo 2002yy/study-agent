@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -47,6 +48,7 @@ from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
+from src.web.research_contract import ResearchOperationConflict
 from src.web.conversation_query import conversation_search_query, research_topic
 from src.web.research_recovery import (
     recover_public_research,
@@ -881,7 +883,8 @@ class _AutonomousExecution:
                 )
             )
         except Exception:
-            return False
+            # Ownership must be confirmed before admitting another paid call.
+            return True
 
     def state_provider(
         self, evidence: list[dict[str, Any]], next_round: int
@@ -1382,12 +1385,20 @@ class PersistentWebToolAgent(WebToolAgent):
         deadline = started + budget.max_seconds
 
         prior_state: dict[str, Any] = {}
+        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
         if owner_turn_id and (resume_trace is not None or resume_requested):
             # A crashed attempt has no committed turn snapshot, but its run
             # checkpoints do. The newest run for this turn is the freshest
             # source of inherited bodies; merge it after the turn snapshot.
-            prior_state = self._latest_run_state(owner_turn_id)
-        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
+            prior_state = self._latest_run_state(owner_turn_id, required=resume_requested and not resumed_run_id)
+            # Before a turn snapshot exists, a retry has only the turn ID.
+            # Do not fork a second paid run around the first one's lease.
+            if (
+                resume_requested and not resumed_run_id
+                and prior_state.get("run_kind") == "autonomous_research"
+                and prior_state.get("status") in {"pending", "running"}
+            ):
+                resumed_run_id = prior_state["run_id"]
         if not attachment_material and resumed_run_id and service is not None:
             try:
                 stored_run = service.get(resumed_run_id)
@@ -1432,6 +1443,8 @@ class PersistentWebToolAgent(WebToolAgent):
                         create_kwargs["accept_supplements"] = True
                     run = service.create(query, **create_kwargs)
                 operation_id = service.begin_tool_trace(run.id)
+            except ResearchOperationConflict as exc:
+                raise ResearchOperationConflict("当前研究无法接手，请刷新查看最新进度。") from exc
             except Exception as exc:
                 return WebToolTrace(
                     error=f"ResearchRun resume failed: {type(exc).__name__}: {exc}",
@@ -1617,7 +1630,12 @@ class PersistentWebToolAgent(WebToolAgent):
             # One paid unit of work: every planner call in this run is charged
             # to the run/operation, so an experiment cap covers the whole
             # sample instead of only the final answer generation.
-            with spend_scope(
+            keep_alive = getattr(service, "keep_tool_trace_alive", None)
+            lease = (
+                keep_alive(run.id, operation_id, deadline=deadline)
+                if run is not None and keep_alive is not None else nullcontext()
+            )
+            with lease, spend_scope(
                 run_id=(run.id if run is not None else ""),
                 operation_id=operation_id,
                 purpose="autonomous_research",
@@ -1867,7 +1885,7 @@ class PersistentWebToolAgent(WebToolAgent):
             return ""
         return str(context.get("run_kind") or "")
 
-    def _latest_run_state(self, turn_id: str) -> dict[str, Any]:
+    def _latest_run_state(self, turn_id: str, *, required: bool = False) -> dict[str, Any]:
         """Bodies and ledger from the newest research run owned by this turn.
 
         Used when a resumed attempt crashed before it could commit a new turn
@@ -1882,7 +1900,9 @@ class PersistentWebToolAgent(WebToolAgent):
             return {}
         try:
             latest = loader(turn_id)
-        except Exception:
+        except Exception as exc:
+            if required:
+                raise ResearchOperationConflict("无法核实原研究进度，请稍后重试。") from exc
             return {}
         return self._run_state(latest)
 
@@ -1900,6 +1920,7 @@ class PersistentWebToolAgent(WebToolAgent):
         research_stop = research_stop if isinstance(research_stop, dict) else {}
         return {
             "run_id": str(getattr(latest, "id", "") or ""),
+            "status": getattr(latest, "status", ""),
             "run_kind": str(context.get("run_kind") or ""),
             "deferred_read_completions": context.get("deferred_read_completions") or {},
             "deferred_read_requests": context.get("deferred_read_requests") or {},
@@ -1948,6 +1969,11 @@ class PersistentWebToolAgent(WebToolAgent):
             )
             if supplement_snapshot is not None and getattr(saved, "research_context", {}).get("autonomous_supplements"):
                 supplement_snapshot.extend(saved.research_context["deep"]["steering"])
+        except ResearchOperationConflict as exc:
+            if final:
+                # A soft trace error would still let chat synthesize from obsolete reads.
+                raise ResearchOperationConflict("研究执行权已变更，本次结果已丢弃。") from exc
+            return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"
         except Exception as exc:
             return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"
         return ""

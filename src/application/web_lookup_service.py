@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+import logging
+import sqlite3
+from threading import Event, Thread
 import time
 from typing import Any, Protocol, Sequence
 
@@ -18,8 +23,9 @@ from src.application.web_lookup_evidence import (
     _source_url,
     _read_excerpt as _read_excerpt,
 )
-from src.repositories.web_lookup_repository import WebLookupRepository
+from src.repositories.web_lookup_repository import OPERATION_TIMEOUT_SECONDS, WebLookupRepository
 from src.web.research_contract import (
+    ResearchOperationConflict,
     build_research_context,
 )
 from src.web.research_gateway import ResearchWebGateway
@@ -34,6 +40,9 @@ from src.web.tool_evidence import (
 )
 from src.web.research_recovery import recovery_summary
 from src.web.research.candidate_funnel import candidate_funnel
+
+
+HEARTBEAT_SECONDS = OPERATION_TIMEOUT_SECONDS / 4
 
 
 class WebLookupGateway(Protocol):
@@ -362,6 +371,8 @@ class WebLookupService:
         run = self.get(run_id)
         if run.status != "running" or run.active_operation_id != operation_id:
             if explicit_operation:
+                if run.status != "cancelled":
+                    raise ResearchOperationConflict("研究执行权已变更，本次结果已丢弃。")
                 raise ResearchCancelled("Stale tool trace operation")
             run = self.repository.begin_operation(
                 run_id,
@@ -573,6 +584,32 @@ class WebLookupService:
             stage="searching",
         )
         return operation_id
+
+    @contextmanager
+    def keep_tool_trace_alive(
+        self, run_id: str, operation_id: str, *, deadline: float,
+    ) -> Iterator[None]:
+        """Cover blocking reads and model waits, bounded by the existing run deadline."""
+        stopped = Event()
+
+        def renew() -> None:
+            while not stopped.wait(HEARTBEAT_SECONDS):
+                if time.monotonic() >= deadline:
+                    return
+                try:
+                    if not self.repository.renew_operation(run_id, operation_id=operation_id):
+                        return
+                except sqlite3.OperationalError:
+                    # Retry on the next tick. An expired lease cannot be resurrected.
+                    logging.getLogger(__name__).warning("Research heartbeat failed for %s", run_id, exc_info=True)
+
+        worker = Thread(target=renew, name="research-heartbeat", daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            worker.join()
 
     def tool_trace_cancel_requested(self, run_id: str, operation_id: str) -> bool:
         return self.repository.cancel_requested(run_id, operation_id=operation_id)

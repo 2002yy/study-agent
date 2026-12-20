@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 import builtins
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -15,6 +16,7 @@ from typing import Any
 from src.domain.runtime_entities import WebLookupRun, new_id, parse_utc_timestamp as _parse_timestamp, utc_now
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.web.research.failure_contracts import require_research_stop_reason
+from src.web.research_contract import ResearchOperationConflict
 from src.web.research.steering import (
     append_active_steering,
     is_active_claim_engine_context,
@@ -26,6 +28,7 @@ from src.web.source_assessment import assess_sources
 
 
 _LOGGER = logging.getLogger(__name__)
+OPERATION_TIMEOUT_SECONDS = 120
 
 
 def _dump(value: Any) -> str:
@@ -170,6 +173,7 @@ def _terminal_operation_context(
         context,
         active_operation_id=None,
         active_operation_started_at=None,
+        heartbeat_at=None,
         stage_started_at=None,
         cancel_requested_at=None,
         max_items=max_items,
@@ -177,11 +181,12 @@ def _terminal_operation_context(
 
 
 def _operation_is_stale(context: dict[str, Any], seconds: int) -> bool:
-    started = _parse_timestamp(_operation_state(context).get("active_operation_started_at"))
-    if started is None:
+    op = _operation_state(context)
+    last_seen = _parse_timestamp(op.get("heartbeat_at")) or _parse_timestamp(op.get("active_operation_started_at"))
+    if last_seen is None:
         return True
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(1, seconds))
-    return started < cutoff
+    return last_seen < cutoff
 
 
 class WebLookupRepository:
@@ -372,7 +377,9 @@ class WebLookupRepository:
                 connection.commit()
         return self._required(created_id)
 
-    def operation_is_stale(self, run_id: str, *, stale_after_seconds: int = 120) -> bool:
+    def operation_is_stale(
+        self, run_id: str | WebLookupRun, *, stale_after_seconds: int = OPERATION_TIMEOUT_SECONDS,
+    ) -> bool:
         """Whether a running run's operation owner has gone stale.
 
         A read-only view of the same authority ``begin_operation`` uses for stale recovery, so a
@@ -380,10 +387,41 @@ class WebLookupRepository:
         Taking the lease to probe would make the subsequent real acquisition fail.
         """
 
-        run = self._required(run_id)
+        run = self._required(run_id) if isinstance(run_id, str) else run_id
         if run.status != "running":
             return False
         return _operation_is_stale(run.research_context, stale_after_seconds)
+
+    def renew_operation(self, run_id: str, *, operation_id: str) -> bool:
+        """Renew only the live owner. Version fences stale context writes.
+
+        Leave updated_at, stage and progress alone. An observer or a queued
+        message cannot prolong a lease. Serialize with begin_operation.
+        """
+        if not operation_id:
+            return False
+        # SQLite's connection context only commits or rolls back. Close each
+        # timer connection explicitly instead of waiting for cyclic GC.
+        with closing(self.database.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT json_extract(research_context, '$.operation') AS operation
+                   FROM web_lookup_runs WHERE id = ? AND status = 'running'""",
+                (run_id,),
+            ).fetchone()
+            if not row or not row["operation"]:
+                return False
+            op = json.loads(row["operation"])
+            if (op.get("active_operation_id") != operation_id or op.get("cancel_requested_at")
+                    or _operation_is_stale({"operation": op}, OPERATION_TIMEOUT_SECONDS)):
+                return False
+            connection.execute(
+                """UPDATE web_lookup_runs SET version = version + 1,
+                          research_context = json_set(research_context, '$.operation.heartbeat_at', ?)
+                   WHERE id = ?""",
+                (utc_now(), run_id),
+            )
+            return True
 
     def attach_pending_context(
         self,
@@ -532,13 +570,12 @@ class WebLookupRepository:
         *,
         operation_id: str,
         stage: str,
-        stale_after_seconds: int = 120,
+        stale_after_seconds: int = OPERATION_TIMEOUT_SECONDS,
     ) -> WebLookupRun:
         """Acquire one run operation without allowing stale-owner writeback."""
 
         if not operation_id.strip() or not stage.strip():
             raise ValueError("Research operation and stage must be non-empty")
-        now = utc_now()
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -563,11 +600,13 @@ class WebLookupRepository:
                 or recoverable_running
             ):
                 connection.rollback()
-                raise ValueError(f"WebLookupRun is not resumable: {run_id}")
+                raise ResearchOperationConflict(f"WebLookupRun is not resumable: {run_id}")
+            now = utc_now()
             context = _with_operation(
                 run.research_context,
                 active_operation_id=operation_id,
                 active_operation_started_at=now,
+                heartbeat_at=None,
                 stage_started_at=now,
                 cancel_requested_at=None,
                 max_items=run.max_items,
@@ -704,7 +743,7 @@ class WebLookupRepository:
                 if not steering_supported(context):
                     raise ValueError("This research executor does not support mid-run steering")
                 if context.get("autonomous_supplements"):
-                    if current.status != "running" or _operation_is_stale(context, 120):
+                    if current.status != "running" or _operation_is_stale(context, OPERATION_TIMEOUT_SECONDS):
                         raise ValueError("研究已暂停，请先继续研究。")
                     if attachment_refs or attachment_material:
                         raise ValueError("含附件的补充请暂存到下一轮。")
@@ -1096,10 +1135,25 @@ class WebLookupRepository:
 
     def request_cancel(self, run_id: str, *, operation_id: str | None = None) -> WebLookupRun:
         run = self._required(run_id)
+        # A concurrent heartbeat can advance the version between read and write.
+        # Retry against the same owner only, even for callers without an ID.
+        for _ in range(3):
+            if self._try_cancel(run, operation_id):
+                return self._required(run_id)
+            latest = self._required(run_id)
+            if latest.status == "cancelled" or (latest.status == "running" and latest.cancel_requested_at):
+                return latest
+            if latest.active_operation_id != run.active_operation_id:
+                break
+            run = latest
+        raise ValueError(f"WebLookupRun cancellation conflicted: {run_id}")
+
+    def _try_cancel(self, run: WebLookupRun, operation_id: str | None) -> bool:
+        run_id = run.id
         if operation_id and run.active_operation_id != operation_id and run.status != "cancelled":
             raise ValueError("研究执行状态已改变，请刷新后再停止。")
         if run.status == "cancelled" or (run.status == "running" and run.cancel_requested_at):
-            return run
+            return True
         if run.status not in {"pending", "running", "failed", "partial"}:
             raise ValueError(f"WebLookupRun is not cancellable: {run_id}")
         now = utc_now()
@@ -1131,12 +1185,7 @@ class WebLookupRepository:
                     run.version,
                 ),
             )
-        if cursor.rowcount != 1:
-            latest = self._required(run_id)
-            if latest.status == "cancelled" or (latest.status == "running" and latest.cancel_requested_at):
-                return latest
-            raise ValueError(f"WebLookupRun cancellation conflicted: {run_id}")
-        return self._required(run_id)
+        return cursor.rowcount == 1
 
     def cancel_requested(self, run_id: str, *, operation_id: str) -> bool:
         run = self._required(run_id)
@@ -1151,6 +1200,7 @@ class WebLookupRepository:
             run.research_context,
             active_operation_id=None,
             active_operation_started_at=None,
+            heartbeat_at=None,
             stage_started_at=None,
         )
         # A cancelled run is terminal: provisional replies are frozen in the same
@@ -1398,9 +1448,15 @@ class WebLookupRepository:
     @staticmethod
     def _assert_running_owner(run: WebLookupRun, operation_id: str | None) -> None:
         if run.status != "running":
-            raise ValueError(f"WebLookupRun is not running: {run.id}")
+            raise ResearchOperationConflict(f"WebLookupRun is not running: {run.id}")
         if operation_id is not None and run.active_operation_id != operation_id:
-            raise ValueError(f"WebLookupRun operation lost ownership: {run.id}")
+            raise ResearchOperationConflict(f"WebLookupRun operation lost ownership: {run.id}")
+        if (
+            operation_id and not run.cancel_requested_at
+            and run.research_context.get("run_kind") == "autonomous_research"
+            and _operation_is_stale(run.research_context, OPERATION_TIMEOUT_SECONDS)
+        ):
+            raise ResearchOperationConflict(f"WebLookupRun operation expired: {run.id}")
 
     def _required(self, run_id: str) -> WebLookupRun:
         run = self.get(run_id)

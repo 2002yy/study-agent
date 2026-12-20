@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.api.routes.web_lookup_routes import router
+from src.application.chat_service import ChatDependencies, ChatService
 from src.application.runtime_repository import get_chat_service, get_web_lookup_service
 from src.domain.runtime_entities import WebLookupRun
 from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX, PersistentWebToolAgent
@@ -112,6 +113,27 @@ def test_reconnect_cannot_resume_retired_task():
     app.include_router(router)
     app.dependency_overrides[get_web_lookup_service] = lambda: service
     assert not TestClient(app).get(f"/research-runs/{service.run.id}").json()["can_resume"]
+
+
+def test_resume_and_retry_refuse_a_live_owner_before_any_model_call(runtime_test_context):
+    service = runtime_test_context.web_lookup_service
+    loop = FakeRunLoop()
+    agent = PersistentWebToolAgent(gateway=SimpleNamespace(), research_service=service, run_loop=loop)
+    chat = ChatService(runtime_test_context, ChatDependencies(resolve_web_tools=agent.resolve))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_web_lookup_service] = lambda: service
+    app.dependency_overrides[get_chat_service] = lambda: chat
+    client = TestClient(app)
+    run = service.create("OMEGA", run_kind="autonomous_research")
+    owner = service.begin_tool_trace(run.id)
+    assert service.repository.renew_operation(run.id, operation_id=owner)
+    for action in ("retry", "resume"):
+        response = client.post(f"/research-runs/{run.id}/{action}")
+        assert response.status_code == 409
+        assert "无法接手" in response.json()["detail"]
+    assert not loop.messages
+    assert service.get(run.id).active_operation_id == owner
 
 
 def test_route_retries_an_autonomous_run_through_agent_resume():

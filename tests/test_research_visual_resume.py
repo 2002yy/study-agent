@@ -165,16 +165,28 @@ def test_recovered_evidence_reaches_the_writer_without_new_tool_reads(tmp_path, 
         assert execute_tool("video_timeline", {"url": URL})["total"] == 1
         return []
 
-    trace = autonomous_agent(loop, reopen()).resolve(
-        QUESTION, research_intent=True, owner_turn_id=None if by_run_id else "turn",
-        resume_trace={"query": QUESTION, "run_id": latest.id} if by_run_id else {
-            "query": QUESTION, "calls": calls[:1],
-        },
-        resume_requested=True,
-    )
+    def resume():
+        return autonomous_agent(loop, reopen()).resolve(
+            QUESTION, research_intent=True, owner_turn_id=None if by_run_id else "turn",
+            resume_trace={"query": QUESTION, "run_id": latest.id} if by_run_id else {
+                "query": QUESTION, "calls": calls[:1],
+            },
+            resume_requested=True,
+        )
+
+    if not by_run_id:
+        # A checkpoint alone does not prove the previous executor died.
+        with pytest.raises(ValueError, match="无法接手"):
+            resume()
+        with service.repository.database.connect() as connection:
+            connection.execute(
+                """UPDATE web_lookup_runs SET research_context = json_set(
+                       research_context, '$.operation.active_operation_started_at', '2000-01-01T00:00:00Z')
+                   WHERE id = ?""", (latest.id,),
+            )
+    trace = resume()
     assert not trace.error and trace.used and not trace.calls
-    if by_run_id:
-        assert trace.run_id == latest.id
+    assert trace.run_id == latest.id
     assert "blue button" in trace.context_block()
     assert research_completion_gap(list(trace.resume_calls), "Complete.", "stop") is None
     plan = inline_research_validation_plan(
