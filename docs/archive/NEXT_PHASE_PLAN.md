@@ -1,7 +1,7 @@
 # Study Agent 下一阶段计划（归档入口）
 
 > **文档类别：已被统一状态文档取代。**  
-> 当前执行顺序、正在进行的代码切片和验收门槛统一查看 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
+> 当前执行顺序、正在进行的代码切片和验收门槛统一查看 [`PROJECT_STATUS.md`](../PROJECT_STATUS.md)。
 
 本文件曾分别维护 Architecture V2、RAG、Pedagogy Evaluation 和产品闭环的执行顺序。随着专项计划增多，它与架构状态、综合路线图和学习闭环计划产生了重复与漂移，因此不再继续维护独立进度。
 
@@ -17,4 +17,4 @@
 
 ## 当前下一步
 
-不在此处复制。请直接查看 [`PROJECT_STATUS.md`](PROJECT_STATUS.md) 的“当前执行顺序”和“下一代码切片”。
+请直接查看 [`PROJECT_STATUS.md`](../PROJECT_STATUS.md) 的 Current Handoff。

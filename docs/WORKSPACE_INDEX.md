@@ -6,9 +6,23 @@
 
 | 用途 | 路径 |
 | --- | --- |
-| 正式 main 工作区 | `C:/Users/Zhang/Desktop/study agent` |
+| 本机项目目录 | `C:/Users/Zhang/Desktop/study agent`，分支与未提交改动以 `git status -sb` 为准 |
+| 当前工作树与提交 | `git worktree list --porcelain`，PR 归属另查远端 |
+| 新验证记录 | 项目内 `logs/validation/`，按实验分目录。旧 `D:/study-agent-validation` 只读 |
+| 2026-12-20 散落文件归档 | 本机 `logs/archive-20261220/manifest.csv` 保存 28 个文件的原路径、归档路径、大小和 SHA256。恢复前核对哈希，原路径已有同名文件时保留两份 |
+
+## 规划从哪里查
+
+- [产品迭代规则](PRODUCT_ITERATION_POLICY.md) 定义静态检查与真实任务验收。[对话循环](CONVERSATION_AGENT_LOOP_PLAN.md) 记录了模型如何根据观察继续行动的设计。实际接线和通过范围查当前交接。
+- [视频验收设计](research_quality/VIDEO_RESEARCH_SEMANTIC_ACCEPTANCE_20261216.md) 按任务区分语音、界面、动作顺序和物理变化。单个游戏菜单切换案例只覆盖界面操作。
+- [旧阶段计划](archive/NEXT_PHASE_PLAN.md)、[长期路线图](archive/AGENT_LONG_TERM_ROADMAP.md) 和 [原型优化计划](archive/STUDY_AGENT_OPTIMIZATION_ROADMAP.md) 保留供追溯，文中的任务顺序、分支和状态均为当时快照。
+
+## 2026-10-11 整理快照
+
+| 当时用途 | 留存位置 |
+| --- | --- |
 | 工作树清单与所属 PR | [2026-10-11 快照](workspace/WORKTREES_2026-10-11.md) |
-| 本轮机器可读清单、保留文件 SHA256 | `D:/study-agent-validation/consolidation-20261011-records/inventory.json` |
+| 机器可读清单、保留文件 SHA256 | `D:/study-agent-validation/consolidation-20261011-records/inventory.json` |
 | 原 main 六个未提交文件、头像备份和 UI 截图 | `D:/study-agent-validation/preserved-mixed-main-20261011` |
 | 原根目录四份散落日志 | `logs/archive-20261011/` |
 | 隔离组合验收候选 | `D:/study-agent-validation/consolidation-20261011` |
