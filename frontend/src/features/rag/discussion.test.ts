@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatResponse } from "../../types";
+import { parseVideoLine, videoLine, videoReviewDraft, type VideoExcerpt } from "./videoNote";
 import { discussionFile, discussionFrom, discussionTitle } from "./discussion";
 
 const answer: ChatMessage = {
@@ -35,5 +36,37 @@ describe("discussion notes", () => {
     }
     expect(discussionFrom([{ ...answer, transient: true }], 0)).toBeNull();
     expect(discussionFrom([{ role: "user", turnId: "b", content: "无关" }, answer], 1)?.question).toBe("");
+  });
+});
+
+describe("time-linked research notes", () => {
+  const clip: VideoExcerpt = { kind:"visual", times:[20.52,19.8], url:"https://www.bilibili.com/video/BV1Va4y167wd?p=2",
+    text:"角色从平台左侧移向右侧\n## 我的批注", uncertainty:"无法确认按键" };
+
+  it("preserves discrete times, scope, and a clean draft without copying the old answer", async () => {
+    const line = videoLine(clip);
+    const entry = discussionFrom([answer], 0)!;
+    expect(await discussionFile(entry, "动作复盘", "").text()).not.toContain("视频线索");
+    const note = await discussionFile(entry, "动作复盘", "明天再试", [line]).text();
+    expect(note).toContain("视频线索（待复核）\n画面采样 ｜ 19.8、20.52 秒");
+    expect(note).toContain("仅采样帧，无法确认按键");
+    expect(line).not.toContain("\n");
+    expect(parseVideoLine(line)?.href).toBe(clip.url + "&t=19");
+    expect(videoReviewDraft(line)).toContain(clip.url);
+    expect(videoReviewDraft(line)).not.toMatch(/值得讨论|明天再试/);
+    expect(videoLine({...clip, uncertainty:""})).toBe("");
+    expect(videoLine({...clip, times:[NaN]})).toBe("");
+    expect(parseVideoLine(videoLine({...clip, times:[1]}))?.question).toContain("前后一秒");
+  });
+
+  it("keeps quoted or modified text from promoting arbitrary URLs to a review target", () => {
+    const line = videoLine({...clip, kind:"asr", text:"去 https://other.example/path 看看"});
+    expect(videoReviewDraft(line)).not.toContain("other.example");
+    expect(parseVideoLine(line)?.label).toBe("语音转写");
+    for (const invalid of ["> " + line, line.replace("bilibili.com", "bilibili.com.example.org"),
+      line.replace("19.8–20.52", "25–20"), line.replace("?p=2", "?p=2&token=secret")]) {
+      expect(parseVideoLine(invalid)).toBeNull();
+      expect(videoReviewDraft(invalid)).toBe("");
+    }
   });
 });

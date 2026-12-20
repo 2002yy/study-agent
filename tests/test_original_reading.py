@@ -322,3 +322,45 @@ def test_search_candidates_failed_and_ambiguous_reads_are_not_reading_authority(
         ).status_code
         == 409
     )
+
+
+def test_video_excerpts_belong_to_one_thread_and_only_admitted_reads(original):
+    http, _, _, _, _, repository = original
+    url = "https://www.bilibili.com/video/BV1Va4y167wd?p=3"
+    read = {
+        "url": url, "ok": True, "kind": "video", "read_id": "R01", "read_usable": True,
+        "transcript": [{"start": 8.5, "end": 9.2, "text": "一段声音"}], "method": "sensevoice",
+        "ocr": {"ok": True, "segments": [{"start": 9, "text": "第七关"}]},
+    }
+    visual = {
+        "ok": True, "kind": "visual_observation", "url": url, "observation_id": "V" + "a"*20,
+        "frames": [{"requested_seconds": t, "sha256": "private"} for t in [8.5, 10.5]],
+        "content": "位置发生变化", "uncertainty": "中间未采样",
+        "method": "model_interpretation_of_sampled_frames",
+    }
+    other = dict(read, url=url.replace("p=3", "p=5"))
+    calls = [
+        {"name": "web_read", "result": read, "arguments": {"token": "private"}},
+        {"name": "research_visual_note", "result": visual},
+        {"name": "web_read", "result": other, "cross_task": True},
+        {"name": "web_read", "result": dict(other, answer_eligible=False)},
+        {"name": "web_read", "result": dict(other, read_usable=False)},
+        {"name": "video_frames", "result": dict(visual, content="private")},
+        {"name": "research_visual_note", "result": dict(visual, uncertainty="", content="private")},
+    ]
+    run = repository.create(WebLookupRun(owner_thread_id="thread-a", research_context={
+        "tool_trace": {"calls": [{"name": "web_read", "result": other}], "evidence_calls": calls},
+    }))
+    path = f"/sessions/thread-a/research-runs/{run.id}/sources/video-excerpts"
+    before = repository.get(run.id)
+    result = http.get(path)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    rows = result.json()["items"]
+    assert len(rows) == 3 and {r["kind"] for r in rows} == {"asr", "ocr", "visual"}
+    assert "private" not in result.text and all(r["url"] == url for r in rows)
+    assert next(r for r in rows if r["kind"] == "visual") == {
+        "url": url, "kind": "visual", "times": [8.5, 10.5],
+        "text": "位置发生变化", "uncertainty": "中间未采样",
+    }
+    assert http.get(path.replace("thread-a", "thread-b")).status_code == 404
+    assert repository.get(run.id) == before

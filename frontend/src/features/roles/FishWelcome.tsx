@@ -1,5 +1,6 @@
 import { BookOpen, CornerDownLeft, RefreshCw, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { parseVideoLine } from "../rag/videoNote";
 import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "../reading/ReadingContext";
 import { discussionChoices, discussionHook, fishPassages, openers } from "./fishTopics";
@@ -55,9 +56,16 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
   const [index, setIndex] = useState(0);
   const doc = reader?.document;
   const passages = doc ? fishPassages(doc) : [];
-  const pick = passages.length ? passages[index % passages.length] : undefined;
   const opener = openers[openerIndex];
   const note = doc?.scope === "knowledge" && discussionTitle(doc.title)?.replace(/^讨论摘记 · /, "");
+  const clips = note && doc ? doc.text.split("\n").flatMap((raw, i) => {
+    const clip = parseVideoLine(raw);
+    return clip ? [{ ...clip, line: doc.start_line + i }] : [];
+  }) : [];
+  const count = clips.length + passages.length;
+  const slot = count ? index % count : 0;
+  const video = clips[slot];
+  const pick = passages[slot - clips.length];
   const hook = note && pick ? discussionHook(pick) : undefined;
   const followUp = hook ? `你刚才问「${hook.aside ?? ""}${hook.question}」换你来答，你会怎么想？`
     : note && pick ? "从这句话里挑一个值得细想的地方，直接说说你的看法。别复述原话。" : "";
@@ -76,7 +84,7 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
   return <section className="fish-welcome" aria-label="大肥鱼的开场">
     <button type="button" className="fish-mark" title="查看大肥鱼立绘" aria-label="查看大肥鱼立绘"
       aria-haspopup="dialog" onClick={() => {setShowPortrait(true); portrait.current?.showModal();}}>
-      {hook ? <FishFace mood={hook.mood}/> :
+      {hook || video ? <FishFace mood={hook?.mood ?? "studying"}/> :
         <img alt="" width="112" height="112" src="/assets/avatars/dafeiyu_chibi.png"/>}
     </button>
     <dialog ref={portrait} className="fish-portrait" aria-label="大肥鱼立绘"
@@ -107,16 +115,19 @@ export function FishWelcome({ onDraft, openerIndex, onNext }: {
       {note && <div className="fish-source">《{note}》{pick && ` · ${pick.label} · 第 ${pick.line} 行`}</div>}
       {hook && <p className="fish-quote">{line}</p>}
       {hook?.aside && <p className="fish-aside">{hook.aside}</p>}
-      <h2>{hook?.question ?? line}</h2>
+      {video && <p className="fish-quote">{video.label} · {video.stamp}　“{video.description}”</p>}
+      <h2>{video?.question ?? hook?.question ?? line}</h2>
     </div>
     <div className="fish-actions">
+      {video && !blocked && <button type="button" className="fish-draft" title={reader?.reviewClip ? "把复查问题放进输入框" : "请先处理输入框里的草稿"} disabled={!reader?.canAsk || !reader?.reviewClip}
+        onClick={() => {reader?.reviewClip?.(video.line); onDraft("");}}><CornerDownLeft size={15}/>一起复查</button>}
       {followUp && !blocked && <button type="button" className="fish-draft" title="把这句摘记和追问放进输入框"
         onClick={() => draft(followUp)}><CornerDownLeft size={15}/>接着聊</button>}
       {(!inReader || pick) && !blocked && <button type="button" className={followUp ? "" : "fish-draft"} onClick={() => draft()}>
         <CornerDownLeft size={15}/>{inReader ? "引用这句" : "聊聊这个"}
       </button>}
-      {(!inReader || passages.length > 1) && <button type="button" onClick={() => { setIndex(i => i + 1); if (!inReader) onNext(); }}>
-        <RefreshCw size={14}/>{inReader ? "换一句" : "换个话题"}
+      {(!inReader || count > 1) && <button type="button" onClick={() => { setIndex(i => i + 1); if (!inReader) onNext(); }}>
+        <RefreshCw size={14}/>{inReader ? clips.length ? "换一条" : "换一句" : "换个话题"}
       </button>}
     </div>
     {!inReader && <FishBookmarks openerIndex={openerIndex} key={openerIndex}/>}

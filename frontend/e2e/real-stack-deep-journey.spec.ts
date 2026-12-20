@@ -188,3 +188,77 @@ test("a stopped deep run survives reload and retry finishes the same run", async
       .map((call) => call.arguments?.url ?? ""),
   ).toContain("https://example.test/deep-baseline");
 });
+
+test("video notes reopen the chosen part and start a fresh review only on send", async ({page}, info) => {
+  test.setTimeout(75_000);
+  const url = "https://www.bilibili.com/video/BV1Va4y167wd?p=2";
+  await page.goto("/");
+  await send(page, "请深度研究：" + url + " 的起跳动作，核对字幕和画面。");
+  const save = page.getByRole("button", {name:"保存为资料"});
+  await expect(save).toBeVisible({timeout:30000});
+  const first = await storedRunId(page);
+  await save.click();
+  const dialog = page.getByRole("dialog", {name:"保存为资料"});
+  const line = dialog.getByRole("checkbox", {name:/字幕.*19.8–20.52/});
+  await expect(line).not.toBeChecked();
+  await line.check();
+  await expect(dialog.getByRole("checkbox", {name:/屏幕文字/})).not.toBeChecked();
+  await dialog.getByLabel("标题").fill("跳跃时机");
+  await dialog.getByLabel(/我的批注/).fill("换一种起跳方法试试。");
+  await page.screenshot({path:info.outputPath("clip-save.png")});
+  await dialog.getByRole("button", {name:"保存到我的资料"}).click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await expect(save).toBeVisible();
+  const fresh = page.getByRole("button", {name:"新会话", exact:true});
+  if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
+  await fresh.click();
+  await page.getByRole("button",{name:"仍然开始新会话"}).click();
+  await page.getByRole("button",{name:"对话设置",exact:true}).click();
+  await page.getByRole("button",{name:"大肥鱼",exact:true}).click();
+  const welcome = page.getByRole("region",{name:"大肥鱼的开场"});
+  await welcome.getByRole("button",{name:"从摘记找话题"}).click();
+  await welcome.getByRole("button",{name:"跳跃时机"}).click();
+  await expect(welcome).toContainText("能对得上吗");
+  const tabs = page.getByRole("navigation",{name:"阅读工作区"});
+  const mobile = await tabs.isVisible();
+  await page.screenshot({path:info.outputPath("clip-welcome.png")});
+  await welcome.getByRole("button", {name:"换一条"}).click();
+  await expect(welcome).toContainText("换一种起跳方法");
+  await welcome.getByRole("button", {name:"换一条"}).click();
+  await expect(welcome).toContainText("能对得上吗");
+  if (mobile) await tabs.getByRole("button",{name:"资料"}).click();
+  const paper = page.locator(".discussion-paper");
+  await expect(paper.getByRole("link",{name:/字幕/})).toHaveAttribute("href", url + "&t=19");
+  await expect(paper).not.toContainText("第七关");
+  await expect(paper).toContainText("起跳前先确认落脚点");
+  const review = paper.getByRole("button",{name:"复查这段"});
+  await review.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath("clip-read.png")});
+  if (mobile) {
+    await tabs.getByRole("button",{name:"对话"}).click();
+    await welcome.getByRole("button", {name:"一起复查"}).click();
+  } else {
+    await page.getByLabel("输入学习问题").fill("我的旧草稿");
+    await expect(review).toBeDisabled();
+    await page.getByLabel("输入学习问题").fill("");
+    await review.click();
+  }
+  const composer = page.getByLabel("输入学习问题");
+  await expect(composer).toHaveValue(/^请深度研究：.*p=2.*19.8–20.52/);
+  await expect(composer).not.toHaveValue(/DEEP-ANSWER-OK|第七关|换一种起跳方法/);
+  expect((await latestRun(page)).id).toBe(first);
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+  await composer.fill((await composer.inputValue()).replace(/我的问题：.*/, "我的问题：落脚点在哪一侧？"));
+  await page.getByRole("button",{name:"发送",exact:true}).click();
+  await expect(save).toBeVisible({timeout:30000});
+  const second = await storedRunId(page);
+  expect(second).not.toBe(first);
+  const checked = await run(page, second);
+  expect(checked.status).toBe("completed");
+  expect(checked.query).toContain("落脚点在哪一侧");
+  expect(checked.query).toContain("19.8–20.52");
+  expect(checked.research_context.tool_trace.evidence_calls).toEqual(expect.arrayContaining([
+    expect.objectContaining({name:"web_read", arguments:expect.objectContaining({url, mode:"video"})}),
+  ]));
+});

@@ -18,7 +18,9 @@ export function discussionFrom(messages: ChatMessage[], index: number) {
     const url = safeLinkUrl(ref.url);
     return url && ref.type !== "local" ? [url] : [];
   });
-  return { question: question?.content.trim() ?? "", reply, sources };
+  const rag = answer.evidence?.rag;
+  const runId = rag?.web_tools?.run_id || (rag?.web_context?.used ? rag.web_context.run_id : "");
+  return { question: question?.content.trim() ?? "", reply, sources, ...(runId ? {runId} : {}) };
 }
 
 export type Discussion = NonNullable<ReturnType<typeof discussionFrom>>;
@@ -28,13 +30,14 @@ function quote(value: string) {
   return value.trim().split(/\r\n?|\n/).map(line => `> ${line}`).join("\n");
 }
 
-export function discussionFile(discussion: Discussion, title: string, note: string) {
+export function discussionFile(discussion: Discussion, title: string, note: string, clips: string[] = []) {
   const name = Array.from(title.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]+/gu, " ").trim()).slice(0, 42).join("");
   if (!name) throw new Error("请给讨论起一个有效的标题。");
   const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, "0")).join("");
   const body = [
     `# ${name}`,
     `保存于 ${new Date().toLocaleString("zh-CN", {dateStyle:"medium", timeStyle:"short"})}`,
+    clips.length && `## 视频线索（待复核）\n${clips.join("\n")}`,
     discussion.question && `## 我的提问\n${quote(discussion.question)}`,
     note.trim() && `## 我的批注\n${quote(note)}`,
     discussion.sources.length && `## 本轮回答引用的网页\n${discussion.sources.join("\n")}`,

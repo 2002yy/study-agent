@@ -9,6 +9,7 @@ from src.application.original_reading import (
     knowledge_original,
     session_original,
     read_saved_web,
+    saved_video_excerpts,
 )
 from src.application.runtime_repository import (
     get_session_attachment_service,
@@ -82,5 +83,14 @@ def web_source(
             limit=limit,
             expected_revision=expected_revision,
         )
+    except ReadingUnavailable as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.get("/sessions/{thread_id}/research-runs/{run_id}/sources/video-excerpts")
+def video_excerpts(thread_id: str, run_id: str, service: WebService, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"items": saved_video_excerpts(service, thread_id, run_id)}
     except ReadingUnavailable as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc

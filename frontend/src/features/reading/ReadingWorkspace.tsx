@@ -4,6 +4,7 @@ import type { KnowledgeDocument } from "../../types";
 import { visiblePassage } from "./visiblePassage";
 import { ReadingContext, citationTarget, useReadingWorkspace, type Passage } from "./ReadingContext";
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
+import { videoReviewDraft } from "../rag/videoNote";
 import { discussionTitle } from "../rag/discussion";
 import { readDocument, type DocumentReading, type ReadingTarget } from "./readingApi";
 import { DocumentReader } from "./DocumentReader";
@@ -15,7 +16,7 @@ import { PanelResizeHandle } from "./PanelResizeHandle";
 type Request = {target: ReadingTarget; line: number; sessionKey: string; navigationKey: number};
 
 export function ReadingWorkspaceProvider({
-  children, sessionId, documents, refreshDocuments, isSending, onAsk, onOpen, onBrowse, navigationKey=0,
+  children, sessionId, documents, refreshDocuments, isSending, onAsk, onOpen, onBrowse, navigationKey=0, hasDraft=false,
 }: {
   children: ReactNode;
   sessionId?: string;
@@ -26,6 +27,7 @@ export function ReadingWorkspaceProvider({
   onOpen: () => void;
   onBrowse: () => void;
   navigationKey?: number;
+  hasDraft?: boolean;
 }) {
   const [request, setRequest] = useState<Request | null>(null);
   const [result, setResult] = useState<{request: Request; data?: DocumentReading; error?: string} | null>(null);
@@ -112,6 +114,15 @@ export function ReadingWorkspaceProvider({
     goToLine:line => {
       if (active && document) setRequest({...active,line,target:{...active.target,
         revision:document.revision_id,startLine:undefined,endLine:undefined}});
+    },
+    reviewClip:hasDraft ? undefined : line => {
+      if (isSending || document?.scope !== "knowledge" || !discussionTitle(document.title)) return;
+      const draft = videoReviewDraft(document.text.split("\n")[line - document.start_line] ?? "");
+      if (draft) {
+        onAsk(draft);
+        setMode("chat");
+        setFocused(false);
+      }
     },
     ask:(quote,startLine,endLine,question = "") => {
       if (!document || isSending || !quote.trim() || quote.length>4000

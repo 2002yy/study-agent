@@ -1,16 +1,17 @@
 import {
   BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FolderOpen,
-  Globe, Link2, List, ListOrdered, Maximize2, MessageCircle, MessageSquare, Minimize2, PenLine, TextSelect, Type, X,
+  Film, Globe, Link2, List, ListOrdered, Maximize2, MessageCircle, MessageSquare, Minimize2, PenLine, TextSelect, Type, X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoreActions } from "../../components/MoreActions";
 import { visiblePassage } from "./visiblePassage";
+import { parseVideoLine } from "../rag/videoNote";
 import { discussionTitle } from "../rag/discussion";
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
 import { useReadingWorkspace } from "./ReadingContext";
 
 const discussionIcons = new Map([
-  ["我的提问", MessageCircle], ["我的批注", PenLine], ["本轮回答引用的网页", Link2], ["助手回答（待核实）", MessageSquare],
+  ["视频线索（待复核）", Film], ["我的提问", MessageCircle], ["我的批注", PenLine], ["本轮回答引用的网页", Link2], ["助手回答（待核实）", MessageSquare],
 ]);
 
 const PdfReader=lazy(()=>import("./PdfReader"));
@@ -180,13 +181,19 @@ export function DocumentReader() {
         {document.text.split("\n").map((text,index) => {
           const line = document.start_line+index;
           const heading = /^(#{1,6})\s+(.+)$/.exec(text);
+          const clip = discussion && parseVideoLine(text);
           const link = discussion && safeLinkUrl(text);
           const Icon = discussion && heading?.[1] === "##" ? discussionIcons.get(heading[2]) : undefined;
           const highlighted = Boolean(target?.startLine && line>=target.startLine && line<=(target.endLine ?? target.startLine));
           return <div className={`document-text-line${highlighted ? " citation-located" : ""}${heading ? ` document-heading heading-${heading[1].length}` : ""}${!text ? " blank-line" : ""}`} key={line} data-line={line} tabIndex={-1}>
             {showNumbers && <span className="document-line-number" aria-hidden="true">{line}</span>}
             {Icon && <Icon aria-hidden="true" size={16} strokeWidth={1.8}/>}
-            <span>{link ? <a href={link} target="_blank" rel="noreferrer">{text}</a> : heading ? heading[2] : (discussion ? text.replace(/^> /, "") : text) || "\u00a0"}</span>
+            {clip ? <span className="discussion-mark">
+              <a href={clip.href} target="_blank" rel="noreferrer" title={clip.url}>{clip.label} · {clip.stamp} ↗</a>
+              <button type="button" disabled={!reader.canAsk || reader.loading || !reader.reviewClip}
+                title={reader.reviewClip ? "加入可编辑的研究草稿，确认发送后复查" : "请先处理输入框里的草稿"} onClick={() => reader.reviewClip?.(line)}>复查这段</button>
+              <br/>{clip.description}
+            </span> : <span>{link ? <a href={link} target="_blank" rel="noreferrer">{text}</a> : heading ? heading[2] : (discussion ? text.replace(/^> /, "") : text) || "\u00a0"}</span>}
           </div>;
         })}
         {!web && !wholeDiscussion && <p className="reading-quote-hint" aria-hidden={!!selection}>

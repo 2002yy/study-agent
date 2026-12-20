@@ -238,6 +238,7 @@ export function WorkspaceView({
     <ReadingWorkspaceProvider
       sessionId={learningView.sessionId}
       navigationKey={readingNavigationKey}
+      hasDraft={Boolean(ui.input.trim())}
       documents={uploadController.documents?.documents ?? []}
       refreshDocuments={uploadController.refreshDocuments}
       isSending={learningView.isSending}

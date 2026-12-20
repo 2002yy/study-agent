@@ -52,6 +52,14 @@ async function checkedFetch(path:string, signal:AbortSignal) {
   return response;
 }
 
+export async function readVideoExcerpts(threadId:string, runId:string, signal:AbortSignal) {
+  const path = readingPath({scope:"web", threadId, runId}).replace(/\/reading$/, "/video-excerpts");
+  const response = await checkedFetch(path, signal);
+  const data = await response.json();
+  if (!Array.isArray(data.items)) throw new Error("未能读取视频片段");
+  return data.items as import("../rag/videoNote").VideoExcerpt[];
+}
+
 export async function readOriginalPdf(target:ReadingTarget, revision:string, signal:AbortSignal) {
   if(target.scope === "web") throw new Error("网页没有本地 PDF 原件");
   const path=readingPath(target).replace(/\/reading$/, "/original");

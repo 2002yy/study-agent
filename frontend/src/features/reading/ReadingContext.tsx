@@ -31,6 +31,7 @@ export type ReadingContextValue = {
   goToLine: (line: number) => void;
   retry: () => void;
   shrinkWindow: () => void;
+  reviewClip?: (line: number) => void;
   ask: (quote: string, startLine: number, endLine: number, question?: string) => void;
   citation: (id: string, source: string, results: RagResult[]) => ReadingTarget | null;
 };

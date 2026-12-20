@@ -20,6 +20,7 @@ from src.tools.web_agent import WebToolTrace
 RESEARCH_PREFIX = "请联网研究："
 DEEP_RESEARCH_PREFIX = "请深度研究："
 DEEP_OBSERVATION_MARKER = "DEEP-OBSERVATION-42"
+VIDEO_FIXTURE = "https://www.bilibili.com/video/BV1Va4y167wd?p=2"
 
 
 class SlowDeterministicResearchGateway:
@@ -99,6 +100,14 @@ class DeterministicDeepGateway:
         self, url: str, *, max_chars: int = 6000, **_kwargs: Any
     ) -> dict[str, Any]:
         time.sleep(0.08)
+        if url == VIDEO_FIXTURE:
+            text = "起跳前先确认落脚点。"
+            return {
+                "ok": True, "kind": "video", "url": url, "title": "动作教学测试样例",
+                "content": ("[19.80–20.52] " + text + "这是模拟字幕，不能据此断言实际按键或人物位移。") * 6,
+                "method": "subtitle", "transcript": [{"start": 19.8, "end": 20.52, "text": text}],
+                "ocr": {"ok": True, "segments": [{"start": 20, "end": 20.4, "text": "第七关"}]},
+            }
         if "baseline" in url:
             content = (
                 f"{DEEP_OBSERVATION_MARKER} appears only in the page this round read. "
@@ -142,6 +151,9 @@ def _deterministic_deep_run_loop(
         calls.append({"name": name, "arguments": dict(arguments), "result": result})
         return result
 
+    if any(VIDEO_FIXTURE in str(row.get("content")) for row in messages):
+        step("web_read", {"url": VIDEO_FIXTURE, "mode": "video", "start_seconds": 18, "video_seconds": 15})
+        return calls
     if step("web_search", {"query": "OMEGA protocol latency baseline"}) is None:
         return calls
     if step("web_read", {"url": "https://example.test/deep-baseline", "max_chars": 4000}) is None:

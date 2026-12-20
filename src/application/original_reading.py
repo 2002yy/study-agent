@@ -91,13 +91,42 @@ def validated_pdf(document, expected_revision, binary_hash=""):
     return data
 
 
-def saved_web_document(service, thread_id, run_id, url):
+def _owned_run(service, thread_id, run_id):
     try:
         run = service.get(run_id)
     except ValueError as exc:
         raise ReadingUnavailable(404, "网页阅读记录不存在或已删除") from exc
     if not run or not thread_id or run.owner_thread_id != thread_id:
         raise ReadingUnavailable(404, "当前会话没有此网页阅读记录")
+    return run
+
+
+def saved_video_excerpts(service, thread_id, run_id):
+    from src.tools.research_video_timeline import VideoTimeline
+
+    run = _owned_run(service, thread_id, run_id)
+    trace = run.research_context.get("tool_trace")
+    calls = trace.get("evidence_calls") if isinstance(trace, dict) else None
+    timeline = VideoTimeline()
+    for call in calls if isinstance(calls, list) else []:
+        if not isinstance(call, dict) or call.get("cross_task"):
+            continue
+        result = call.get("result")
+        if not isinstance(result, dict) or result.get("answer_eligible") is False:
+            continue
+        name = call.get("name")
+        if name in ("research_visual_note", "video_inspect_local"):
+            if (result.get("kind") != "visual_observation" or not result.get("uncertainty")
+                    or not isinstance(result.get("frames"), list) or not 1 <= len(result["frames"]) <= 6):
+                continue
+        elif name != "web_read":
+            continue
+        timeline.record(name, result)
+    return timeline.excerpts()
+
+
+def saved_web_document(service, thread_id, run_id, url):
+    run = _owned_run(service, thread_id, run_id)
     sources = []
     for record in run.selected_sources:
         if not isinstance(record, dict):

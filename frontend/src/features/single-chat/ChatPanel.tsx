@@ -704,7 +704,7 @@ export function ChatPanel(props: ChatPanelProps) {
         {copyAnnouncement}
       </span>
       {memoryDraft !== null && <PersonalMemories initial={memoryDraft} close={() => setMemoryDraft(null)}/>}
-      {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion}
+      {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion} sessionId={sessionId}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
       {examplesOpen && <ExampleGallery onClose={() => setExamplesOpen(false)} onDraft={text => {
         setExamplesOpen(false);
