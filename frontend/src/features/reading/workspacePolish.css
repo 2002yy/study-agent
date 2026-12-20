@@ -758,3 +758,51 @@
   .document-reader .document-reader-selection { padding:10px 16px max(10px,env(safe-area-inset-bottom)); }
   .has-document .composer .follow-indicator button { width:44px; height:44px; }
 }
+
+.reading-layout .question-tools { justify-content:flex-end; margin:2px -5px -9px 0; }
+.question-tools button:disabled, .branch-origin button:disabled { opacity:.48; cursor:default; }
+@media (hover:hover) and (pointer:fine) {
+  .message.user:not(:hover):not(:focus-within) .question-tools > button[aria-label] { opacity:0; }
+}
+.branch-origin {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; color:#627181;
+}
+.branch-origin button {
+  border:none; color:#395c78; background:#f1f5f9; font:inherit; border-radius:12px;
+  display:inline-flex; align-items:center; gap:6px; padding:9px 12px; cursor:pointer;
+}
+.reading-layout .composer:has(> .message-reply) { flex-wrap:wrap; }
+.composer .message-reply { color:#395c78; background:#f2f6fa; min-width:0; max-width:100%; }
+.message-reply summary { display:flex; align-items:center; gap:8px; font-weight:500; }
+.message-reply summary svg, .message-reply button { flex-shrink:0; }
+.message-reply summary span { flex:1; overflow:hidden; text-overflow:ellipsis; color:#536579; font-weight:400; }
+.message-reply details[open] summary span { visibility:hidden; }
+
+.reading-layout .composer:has(> .premise-offer) { flex-wrap:wrap; }
+.composer .premise-offer { background:transparent; color:#45627d; align-items:center; }
+.premise-offer button { display:inline-flex; justify-content:center; align-items:center; font:inherit; gap:6px; }
+.premise-offer button:first-child { width:auto; border-radius:14px; padding:0 12px; background:#f1f6fa; }
+.premise-offer button:first-child:hover { background:#e6eff7; }
+.reading-layout .message.user .message-bubble { width:fit-content; margin-left:auto; max-width:100%; }
+.reading-layout .message.user .sent-passage summary { min-height:0; }
+.composer .message-reply { align-items:center; }
+
+/* In a live run, a single available file fits alongside the steering control. */
+.reading-layout .composer-main:not(.composer-ready) .composer-attachment-chips:has(> li:only-child:not(.is-selected)) {
+  order:0; flex:0 1 auto; max-width:112px;
+}
+.reading-layout .composer-main:not(.composer-ready) .composer-toolbar { gap:4px; }
+.reading-layout .composer-main:not(.composer-ready) .composer-research-mode {
+  padding-inline:2px; max-width:116px;
+}
+
+.branch-origin .branch-preview {
+  width:100%; min-width:0; padding:16px 18px; background:#f7f8fa; border-radius:16px;
+}
+.branch-preview > div {
+  margin:8px 0 12px; max-height:22dvh; overflow:auto; white-space:pre-wrap;
+  overflow-wrap:anywhere; color:#283746; font-size:15px; line-height:1.75;
+}
+.branch-preview button { background:white; border:1px solid #dce4ec; }
+.branch-preview button[aria-pressed=true] { color:#22624e; border-color:#bfd7ce; }
+.branch-origin button:not(:disabled):hover { background:#e7edf3; }

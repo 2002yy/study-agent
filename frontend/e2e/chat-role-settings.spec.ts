@@ -146,10 +146,63 @@ test("a direct reply uses just the visible starter, never saving it as a chat tu
   await input.fill("万一后面还有隐藏 Boss 呢？");
   const next = await send();
   expect(next.chat_history.map((m:{content:string}) => m.content)).toEqual(["哈哈哈我就是",priorReply]);
+  const recall = page.getByRole("button", {name:"接上开场"});
+  await input.fill("其实我没用过。");
+  await recall.click();
+  const chip = page.locator(".message-reply");
+  await expect(chip).toContainText(line);
+  await expect(input).toHaveValue("其实我没用过。");
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-opener.png")});
+  await page.getByRole("button", {name:"取消引用"}).click();
+  await expect(chip).toHaveCount(0);
+  await expect(input).toHaveValue("其实我没用过。");
+  await recall.click();
+  fixture.reply = "最后一瓶药水也没舍得用？";
+  const recalled = await send();
+  expect(recalled.user_input).toContain("其实我没用过。");
+  expect(recalled.user_input).toContain("> " + line);
+  expect(JSON.stringify(recalled.chat_history)).not.toContain(line);
+  await expect(chip).toHaveCount(0);
   await page.reload();
   await expect(page.getByText(fixture.reply, {exact:true})).toBeVisible();
-  await expect(page.getByText(line, {exact:true})).toHaveCount(0);
+  await expect(recall).toHaveCount(0);
+  await expect(page.getByText(line, {exact:true})).toBeHidden();
+  await page.getByText("引用 · 大肥鱼的开场").click();
+  await expect(page.getByText(line, {exact:true})).toBeVisible();
   await expect(page.getByRole("article", {name:"你的消息"}).getByText("哈哈哈我就是", {exact:true})).toBeVisible();
+});
+
+test("a missing duration is offered locally and sent only after an explicit click", async ({page}, info) => {
+  const fixture = {reply:"那十分钟现在还在替你还债呢。"};
+  await installApiFixture(page, fixture);
+  await page.goto("/");
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"大肥鱼", exact:true}).click();
+  const hello = page.getByRole("region", {name:"大肥鱼的开场"});
+  for (let i = 0; i < 2; i++) await hello.getByRole("button", {name:"换个话题"}).click();
+  const line = await hello.locator("h2").innerText();
+  const input = page.getByLabel("输入学习问题");
+  const sent: string[] = [];
+  page.on("request", r => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === "/chat/stream") sent.push(r.postDataJSON().user_input);
+  });
+  await input.fill("哈哈哈我就是");
+  await input.press("Enter");
+  await expect(page.getByText(fixture.reply, {exact:true})).toBeVisible();
+  const offer = page.getByRole("button", {name:"带上前提 · 脚本每天省两秒"});
+  await input.fill("其实我花了两个小时。");
+  await expect(offer).toBeInViewport();
+  await input.fill("换个话题，说说 Java");
+  await expect(offer).toHaveCount(0);
+  await input.fill("其实我花了两个小时。");
+  if (process.env.UI_EVIDENCE_DIR) await page.screenshot({path:join(process.env.UI_EVIDENCE_DIR, info.project.name+"-premise.png")});
+  await offer.click();
+  await expect(page.locator(".message-reply")).toContainText(line);
+  expect(sent).toEqual(["哈哈哈我就是"]);
+  await input.press("Enter");
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toContain("其实我花了两个小时。");
+  expect(sent[1]).toContain("> " + line);
 });
 
 test("question-only mode keeps the fish starter out of the request", async ({page}) => {

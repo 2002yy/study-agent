@@ -12,6 +12,8 @@ import {
   Globe,
   GraduationCap,
   PanelsTopLeft,
+  PencilLine,
+  GitBranch,
   UsersRound,
   PanelRight,
   Reply,
@@ -58,7 +60,8 @@ import { normalizeEvidence } from "../evidence/evidenceHelpers";
 import { EvidenceTrail } from "../evidence/EvidenceTrail";
 import { fishMoodFor } from "../roles/fishMood";
 import { FishWelcome } from "../roles/FishWelcome";
-import { openers, repliesToOpener } from "../roles/fishTopics";
+import { openers, repliesToOpener, suggestPremise } from "../roles/fishTopics";
+import { prepareReply, quoteLimit, splitReply, withReply, type BranchLink, type MessageReply } from "./messageReply";
 import { roleLabel } from "../roles/roleCatalog";
 import type { SemanticSessionRow } from "../sessions/sessionNavigation";
 import type { TaskIntent } from "../task/taskContract";
@@ -148,6 +151,11 @@ type ChatPanelProps = {
   onSendQueued?: (id: string) => void | Promise<void>;
   isSteering?: boolean;
   allowOpenerContext?: boolean;
+  usedOpener?: { session: string; turn: string; index: number } | null;
+  branches?: BranchLink[];
+  branchExcerpt?: MessageReply;
+  onBranch?: (turn: string, question: string, excerpt?: MessageReply) => void;
+  onVisitBranch?: (session: string) => void;
   onSubmit: (event: FormEvent, question?: string, openerIndex?: number) => void | Promise<void | boolean>;
   onStop: () => void;
   streamRecovery: {
@@ -396,15 +404,51 @@ export function ChatPanel(props: ChatPanelProps) {
             !message.turnId
           ),
       );
+  const [reply, setReply] = useState<MessageReply | null>(null);
+  const parent = props.branches?.find(link => link.child === sessionId);
+  useEffect(() => {
+    if (parent && !displayMessages.length) composerRef.current?.focus();
+  }, [parent, displayMessages.length]);
+  const hasDraft = !!input.trim() || !!reply || !!passage || !!props.attachmentSelection?.length;
+  const canUseStarter = props.allowOpenerContext && props.selectedRole === "dafeiyu";
+  const editingBranch = !!parent && !displayMessages.length;
+  const contextPreview = editingBranch && props.branchExcerpt &&
+    (props.branchExcerpt.speaker !== "大肥鱼的开场" || canUseStarter) ? props.branchExcerpt : undefined;
+  const usedOpener = canUseStarter && props.usedOpener && props.usedOpener.session === sessionId
+    ? openers[props.usedOpener.index] : undefined;
+  useEffect(() => {
+    setReply(null);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!canUseStarter) setReply(value => value?.speaker === "大肥鱼的开场" ? null : value);
+  }, [canUseStarter]);
+  const quoteMessage = (speaker: MessageReply["speaker"], text: string) => {
+    if (!text.trim()) return;
+    clearPendingRestoreTarget();
+    setRestoreTarget(null);
+    setPendingRepairTarget(null, sessionId);
+    setComposerMode("chat");
+    setReply(prepareReply(speaker, text));
+    composerRef.current?.focus();
+  };
   const [openerIndex, setOpenerIndex] = useState(0);
+  const [skipPremise, setSkipPremise] = useState(false);
+  const offerPremise = usedOpener && props.usedOpener && !reply && !skipPremise &&
+    !isSending && !isResearchBusy && !useResearchInChat && !streamRecovery &&
+    composerMode === "chat" && !reading?.target && !passage && !following &&
+    !props.attachmentSelection?.length && !!input.trim() && displayMessages.length <= 6 &&
+    displayMessages[0]?.turnId === props.usedOpener.turn &&
+    displayMessages.every(m => m.turnStatus === "completed" && !m.transient) &&
+    suggestPremise(props.usedOpener.index, displayMessages.map(m => m.content), input);
   const [dismissedOpener, setDismissedOpener] = useState(false);
-  const showFish = !streamRecovery && !sessionNavigation?.has_completed_turns &&
+  const showFish = !parent && !streamRecovery && !sessionNavigation?.has_completed_turns &&
     !displayMessages.length && props.selectedRole === "dafeiyu" && !isSending;
   const canReplyToOpener = showFish && props.allowOpenerContext && !reading?.target && !passage && !following &&
     !props.attachmentSelection?.length && !useResearchInChat && !isResearchBusy && composerMode === "chat";
   const replyToOpener = canReplyToOpener && !dismissedOpener && repliesToOpener(input, openerIndex);
   useEffect(() => {
     setOpenerIndex(0);
+    setSkipPremise(false);
     setDismissedOpener(false);
   }, [sessionId, props.selectedRole]);
   useEffect(() => {
@@ -566,12 +610,14 @@ export function ChatPanel(props: ChatPanelProps) {
     }
     setEmptyScreen(false);
     try {
-      const question = !excerpt && !isSending && composerMode === "search" ? searchMessage(input) : input.trim();
+      const prompt = !excerpt && !isSending && composerMode === "search" ? searchMessage(input) : input.trim();
+      const question = reply && !isSending ? withReply(prompt, reply) : prompt;
       const message = excerpt && !isSending
         ? `${question}${passageMarker}${excerpt.source}（L${excerpt.start}–L${excerpt.end}）\n${excerpt.text.replace(/^/gm, "> ")}`
         : question;
       const accepted = await (replyToOpener ? onSubmit(event, message, openerIndex) : onSubmit(event, message));
       if (accepted !== false && passage && !isSending) reading?.clearPassage();
+      if (accepted !== false && !isSending) setReply(current => current === reply ? null : current);
     } finally {
       // The request builder consumed the identity; drop the visible chip too.
       setRestoreTarget(null);
@@ -675,7 +721,7 @@ export function ChatPanel(props: ChatPanelProps) {
       }}/>}
       <header className="topbar">
           <div className="topbar-copy">
-            <h1 title={topic || undefined}>{reading?.target ? topic || "伴读对话" : !displayMessages.length ? "新对话"
+            <h1 title={topic || undefined}>{reading?.target ? topic || "伴读对话" : editingBranch ? "编辑分支" : !displayMessages.length ? "新对话"
               : topic ? <><span className="visually-hidden">对话 · </span>{topic}</> : "对话"}</h1>
             {reading?.target && topic
               ? <small className="chat-context-label">{[contextLabel, "伴读对话"].filter(Boolean).join(" · ")}</small>
@@ -711,6 +757,23 @@ export function ChatPanel(props: ChatPanelProps) {
       <div className={`conversation-shell${source ? " with-source" : ""}`} style={answerSize ? { "--answer-size": answerSize + "px" } as CSSProperties : undefined}>
         <section className="conversation" aria-label="学习对话" onScroll={updateScrollState} ref={conversationRef}>
           {firstUseNotice}
+          {parent && <div className="branch-origin">
+            <button type="button" onClick={() => props.onVisitBranch?.(parent.parent)}
+              disabled={isSending || (hasDraft && !editingBranch)}>
+              <GitBranch size={15} aria-hidden/>{editingBranch && hasDraft ? "放弃编辑并返回" : "原对话"}</button>
+            {editingBranch && <span>在下方修改问题。发送后会单独保存，原回答不变。</span>}
+            {contextPreview && <div className="branch-preview">
+              <span>{contextPreview.speaker}{contextPreview.shortened && ` · 前 ${quoteLimit} 字`}</span>
+              <div>{contextPreview.text}</div>
+              <button type="button" aria-pressed={reply === contextPreview} onClick={() => {
+                setReply(reply === contextPreview ? null : contextPreview);
+                composerRef.current?.focus();
+              }}>
+                {reply === contextPreview ? <><Check size={15} aria-hidden/>已附上原上下文</>
+                  : <><Reply size={15} aria-hidden/>附上原上下文</>}
+              </button>
+            </div>}
+          </div>}
           {streamRecovery ? restoreCard : sessionNavigation?.has_completed_turns ? <details className="reading-session-context"><summary>本会话学习上下文</summary>{restoreCard}</details> : showFish ? (
             <FishWelcome openerIndex={openerIndex} onNext={() => {
               setOpenerIndex(i => (i + 1) % openers.length);
@@ -723,7 +786,7 @@ export function ChatPanel(props: ChatPanelProps) {
               if (text) setInput(input.trim() ? input + "\n\n" + text : text);
               requestAnimationFrame(() => composerRef.current?.focus());
             }} />
-          ) : !displayMessages.length ? <section className="chat-welcome" aria-label="开始新任务">
+          ) : !displayMessages.length && !parent ? <section className="chat-welcome" aria-label="开始新任务">
             <img src="/study-agent.svg" width="52" height="52" alt="" />
             <h2>{reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
             <p>{reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
@@ -739,7 +802,14 @@ export function ChatPanel(props: ChatPanelProps) {
             const avatarRole = pendingFish ? "dafeiyu" : message.avatarRole ?? (message.role === "user" ? "user" : "auto");
             const label = message.role === "user" ? "你" : roleLabel(avatarRole);
             const currentCopyState = messageCopy?.index === index ? messageCopy.state : "idle";
-            const sentPassage = message.role === "user" && splitPassage(message.content);
+            const sentPassage = message.role === "user" ? splitPassage(message.content) : null;
+            const body = sentPassage?.question ?? message.content;
+            const sentReply = message.role === "user" ? splitReply(body) : null;
+            const plain = sentReply?.question ?? body;
+            const editable = message.role === "user" && message.turnId && !message.transient &&
+              !message.researchQueued && !message.researchSteering && message.turnStatus === "completed";
+            const children = editable ? props.branches?.filter(link =>
+              link.parent === sessionId && link.turn === message.turnId) : undefined;
             const cancelNotice = message.cancelNotice ?? null;
             return (
               <article aria-label={`${label}的消息`} data-speaker={avatarRole} className={`message ${message.role}`} key={`${message.role}-${index}`}>
@@ -791,7 +861,10 @@ export function ChatPanel(props: ChatPanelProps) {
                       {sentPassage && <details className="sent-passage">
                         <summary>网页摘录</summary><div>{sentPassage.quote}</div>
                       </details>}
-                      <MarkdownMessage content={sentPassage ? sentPassage.question : message.content} interactive={message.role === "assistant"}
+                      {sentReply && <details className="sent-passage">
+                        <summary>引用 · {sentReply.speaker}</summary><div>{sentReply.text}</div>
+                      </details>}
+                      <MarkdownMessage content={plain} interactive={message.role === "assistant"}
                         onSource={url => {
                           const evidence = message.evidence;
                           const saved = evidence && reading && normalizeEvidence(evidence).find(ref =>
@@ -849,7 +922,34 @@ export function ChatPanel(props: ChatPanelProps) {
                       ) : null}
                     </div>
                   )}
+                  {editable && !isSending && <div className="answer-tools question-tools">
+                    {usedOpener && props.usedOpener?.turn === message.turnId &&
+                      <button type="button" className="message-copy-button" title={usedOpener.line}
+                        onClick={() => quoteMessage("大肥鱼的开场", usedOpener.line)}>
+                        <Reply size={15} aria-hidden/>接上开场</button>}
+                    {children?.map((link, i) => <button type="button" key={link.child}
+                      className="message-copy-button" disabled={hasDraft}
+                      onClick={() => props.onVisitBranch?.(link.child)}>
+                      <GitBranch size={15} aria-hidden/>分支 {i + 1}</button>)}
+                    <button type="button" className="message-copy-button" title="引用问题" aria-label="引用问题"
+                      onClick={() => quoteMessage("我的提问", plain)}><Reply size={16} aria-hidden/></button>
+                    {props.onBranch && sessionId && <button type="button" className="message-copy-button"
+                      aria-label="编辑为新分支" disabled={hasDraft || !!streamRecovery}
+                      title={hasDraft ? "请先处理当前草稿" : "在新会话中编辑问题，只复制正文，保留原回答"}
+                      onClick={() => {
+                        if (!message.turnId) return;
+                        const prior = displayMessages.slice(0, index).reverse().find(completedAnswer);
+                        const excerpt = sentReply ? prepareReply(sentReply.speaker, sentReply.text) :
+                          prior ? prepareReply("助手回答", answerCopyText(prior.content)) : undefined;
+                        props.onBranch?.(message.turnId, plain, excerpt);
+                      }}>
+                      <PencilLine size={16} aria-hidden/></button>}
+                  </div>}
                   {message.role === "assistant" && <div className="answer-tools">
+                    {!isSending && completedAnswer(message) && <button type="button" className="message-copy-button"
+                      title="引用回答正文" aria-label="引用回答正文"
+                      onClick={() => quoteMessage("助手回答", answerCopyText(message.content))}>
+                      <Reply size={16} aria-hidden/></button>}
                     {message.content && <button
                       aria-label="复制回答正文" title="复制回答正文"
                       className={`message-copy-button${currentCopyState === "error" ? " copy-error" : ""}`}
@@ -952,6 +1052,24 @@ export function ChatPanel(props: ChatPanelProps) {
         }}
       >
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
+        {offerPremise && usedOpener && <div className="reading-passage premise-offer">
+          <button type="button" title={usedOpener.line} onClick={() => {
+            setSkipPremise(true);
+            quoteMessage("大肥鱼的开场", usedOpener.line);
+          }}><Reply size={15} aria-hidden/>带上前提 · {usedOpener.premise}</button>
+          <button type="button" aria-label="不提示开场" onClick={() => setSkipPremise(true)}><X size={16}/></button>
+        </div>}
+        {reply && !isSending && <div className="reading-passage message-reply">
+          <details key={reply.speaker + reply.text.slice(0, 32)}>
+            <summary><Reply size={15} aria-hidden/>{reply.speaker}{reply.shortened && ` · 前 ${quoteLimit} 字`}<span>{reply.text}</span></summary>
+            <div>{reply.text}</div>
+          </details>
+          <button type="button" aria-label="取消引用" title="取消引用" onClick={() => {
+            setReply(null);
+            if (reply.speaker === "大肥鱼的开场") setSkipPremise(true);
+            composerRef.current?.focus();
+          }}><X size={16}/></button>
+        </div>}
         {replyToOpener && <div className="reading-passage fish-reply">
           <details>
             <summary><Reply size={15} aria-hidden />回复大肥鱼 · {openers[openerIndex].subject}</summary>

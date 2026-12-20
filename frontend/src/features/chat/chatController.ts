@@ -112,6 +112,8 @@ export function useChatController(options: ControllerOptions) {
   const researchRepliesRef = useRef<ChatResearchReply[]>([]);
   // Latency marks for the current turn, all from one browser monotonic clock.
   const researchTimingRef = useRef<ResearchTimingState>(emptyTiming());
+  // An index into the local catalog, never another stored chat message.
+  const [usedOpener, setUsedOpener] = useState<{session: string; turn: string; index: number} | null>(null);
   // The turn this window observes, so a previous answer cannot report into it.
   const [answerTurnId, setAnswerTurnId] = useState<string | null>(null);
   const noteTiming = (event: TimingEvent) => {
@@ -680,6 +682,9 @@ export function useChatController(options: ControllerOptions) {
         await options.refresh();
         return;
       }
+      if (opener && openerIndex !== undefined && activeTurnId) {
+        setUsedOpener({session: response.session_id, turn: activeTurnId, index: openerIndex});
+      }
       const effectiveReply = fullReply ?? response.reply;
       setLastChat(fullReply !== null ? { ...response, reply: effectiveReply } : response);
       options.setOperationError("");
@@ -1103,19 +1108,20 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const startNewSession = async () => {
+  const startNewSession = async (branch?: { question: string; created: (id: string) => void }) => {
     options.setOperationError("");
     cancelWorkspaceRuns();
     try {
       const created = await createNewSession();
       transitionSession(created.session_id, seedMessages, null);
-      options.setInput("");
+      options.setInput(branch?.question ?? "");
+      branch?.created(created.session_id);
       options.clearChatArtifacts();
       options.setConversationInstruction("");
       const settings = created.settings ?? {};
       options.setChatSettings({
         ...options.chatSettingsDefaults,
-        selectedRole:
+        selectedRole: branch ? options.chatSettings.selectedRole :
           typeof settings.selected_role === "string"
             ? settings.selected_role
             : options.chatSettingsDefaults.selectedRole,
@@ -1162,6 +1168,7 @@ export function useChatController(options: ControllerOptions) {
   return {
     threadId: state.activeChatThreadId,
     messages: state.chatMessages,
+    usedOpener,
     lastChat: state.lastChat,
     streamRecovery: state.streamRecovery,
     isSending,

@@ -8,6 +8,9 @@ export const openers = [
     topic: "游戏",
     related: /游戏|速通|关卡|跑酷|跳跃|攻略|通关|蔚蓝/,
     subject: "速通玩家",
+    premise: "为了快三秒练一整晚",
+    anchor: /三秒|3\s*秒/,
+    followUp: /练了|快了|省了|这一跳/,
     mentions: /速通|急性子|慢性子|(?:省|快|就|才|差|这|那)三秒|练一整晚/,
     line: "为了快上三秒，能把同一个跳跃练一整晚。速通玩家到底算急性子，还是慢性子？",
     draft: "为了省三秒，速通玩家能练一整晚。你觉得他到底是急性子还是慢性子？",
@@ -16,6 +19,9 @@ export const openers = [
     topic: "电影",
     related: /电影|影评|镜头|配乐|音效|恐怖片|悬疑片|剧情|结局/,
     subject: "恐怖片里的静音",
+    premise: "恐怖片里突然停下的音乐",
+    anchor: /恐怖片|音乐|静音/,
+    followUp: /捂耳|安静|静下来|突然停|声音/,
     mentions: /恐怖片|吓人|背景音|音乐一停|没声音|捂耳朵/,
     line: "恐怖片里最吓人的一刻，可能是背景音乐突然停了。耳朵比眼睛先跑出电影院。",
     draft: "恐怖片里，为什么音乐一停反而更吓人？用一个不剧透的例子聊聊。",
@@ -24,6 +30,9 @@ export const openers = [
     topic: "摸鱼",
     related: /脚本|省时|自动化|效率|摸鱼/,
     subject: "摸鱼回本",
+    premise: "脚本每天省两秒",
+    anchor: /(?:每[天日]|一天|省).{0,6}(?:两|二|2)\s*秒/,
+    followUp: /(?:我|其实|花了|用了|写了|要|得).{0,8}(?:小时|分钟|秒钟|天才)|多久|划算/,
     mentions: /摸鱼|回本|三百天|300天|(?:每天|省|就|才|这|那)两秒|(?:花|这|那)十分钟/,
     line: "花十分钟写个脚本，每天省两秒。头三百天，都是在给那十分钟打工。",
     draft: "每天省两秒的脚本要写十分钟。除了省时间，还有什么理由值得写它？",
@@ -32,6 +41,9 @@ export const openers = [
     topic: "游戏",
     related: /游戏|背包|道具|消耗品|攻略|通关|关卡/,
     subject: "舍不得用的药水",
+    premise: "背包里舍不得用的药水",
+    anchor: /药水|药瓶/,
+    followUp: /没用|不舍得|留着|留到|没喝|舍得喝/,
     mentions: /药水|舍不得用|通关|隐藏关|隐藏首领|boss|下一关/i,
     line: "背包里最珍贵的药水，往往能原封不动地陪人看完制作人员名单。",
     draft: "为什么玩游戏时，总舍不得用最好的药水，直到通关还留着？",
@@ -50,6 +62,17 @@ export function repliesToOpener(text: string, index: number): boolean {
   if (reaction && !rest) return true;
   const response = /^(?:笑死我?了?|确实|嗯+|对+|是啊|是的|有道理|好像是|还真是|我也(?:是|这样)|我就是(?:这样|这种人)?|我也是这样|真的|有意思|好吧|不一定)(?:呀|啊|吧|呢|嘛|诶|啦)*$/;
   return response.test(rest) || /^(?:然后呢|后来呢|为什么|为啥|怎么说|继续|真的假的|还有呢|展开讲讲|说来听听|你觉得呢|那你呢)$/.test(rest);
+}
+
+// A local suggestion only. Never turn a guess into transmitted context.
+export function suggestPremise(index: number, history: string[], draft: string) {
+  const opener = openers[index];
+  if (!opener || history.length < 2 || history.length > 6 || history.length % 2) return false;
+  if (history.some(text => opener.anchor.test(text)) || opener.anchor.test(draft)) return false;
+  const continues = (text: string) => repliesToOpener(text, index) ||
+    (text.length <= 40 && !/[\r\n]|https?:|换个|不聊|说正事|帮我|写个|代码|搜索|查一下|联网|翻译|文件/.test(text)
+      && opener.followUp.test(text));
+  return continues(draft) && history.every((text, i) => i % 2 === 1 || continues(text));
 }
 
 export function fishPassages(doc: DocumentReading) {

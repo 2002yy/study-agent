@@ -16,6 +16,7 @@ import { ExternalDataFirstUseNotice } from "../features/settings/ExternalDataFir
 import { WorkspaceActions } from "../features/single-chat/WorkspaceActions";
 import { useFireflyLessonController } from "../features/learning/FireflyLessonContext";
 import { closureActionLabel, taskContractFromRoute } from "../features/task/taskContract";
+import type { BranchLink, MessageReply } from "../features/single-chat/messageReply";
 import { ChatPanel } from "../features/single-chat/ChatPanel";
 import { MemoryConsentBadge } from "../features/chat/MemoryConsentBadge";
 import { SessionNavigator } from "../features/sessions/SessionNavigator";
@@ -170,6 +171,31 @@ export function WorkspaceView({
   const closeTransitionSource = () => {
     if (state.activeDrawer) closeDrawer();
   };
+  // Only the navigation shortcuts live in this page. Each answer belongs
+  // to its own ordinary saved session. No transcript copy in browser storage.
+  const [branches, setBranches] = useState<BranchLink[]>([]);
+  const [draftBranch, setDraftBranch] = useState<{link: BranchLink; excerpt?: MessageReply} | null>(null);
+  useEffect(() => {
+    if (!draftBranch) return;
+    if (draftBranch.link.child !== learningView.sessionId) {
+      setDraftBranch(null);
+    } else if (chatController.messages.some(message => message.role === "user")) {
+      setBranches(current => [...current, draftBranch.link]);
+      setDraftBranch(null);
+    }
+  }, [draftBranch, learningView.sessionId, chatController.messages]);
+  const branchQuestion = (turn: string, question: string, excerpt?: MessageReply) => {
+    const parent = learningView.sessionId;
+    if (!parent || ui.input.trim() || learningView.isSending) return;
+    closeTransitionSource();
+    transitionGuard.request("new", () => {
+      setReadingNavigationKey(key => key + 1);
+      return chatController.startNewSession({
+        question,
+        created: child => setDraftBranch({link: {parent, turn, child}, excerpt}),
+      });
+    });
+  };
   const requestNewSession = () => {
     closeTransitionSource();
     transitionGuard.request("new", () => {
@@ -285,6 +311,11 @@ export function WorkspaceView({
           sessionId={learningView.sessionId}
           sessionNavigation={learningView.activeSession}
           messages={chatController.messages}
+          usedOpener={chatController.usedOpener}
+          branches={draftBranch ? [...branches, draftBranch.link] : branches}
+          branchExcerpt={draftBranch?.link.child === learningView.sessionId ? draftBranch?.excerpt : undefined}
+          onBranch={branchQuestion}
+          onVisitBranch={requestRestoreSession}
           input={ui.input}
           setInput={ui.setInput}
           selectedRole={ui.chatSettings.selectedRole}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DocumentReading } from "../reading/readingApi";
-import { discussionChoices, discussionHook, fishPassages, openers, repliesToOpener } from "./fishTopics";
+import { discussionChoices, discussionHook, fishPassages, openers, repliesToOpener, suggestPremise } from "./fishTopics";
 
 function documentWindow(text: string, note = true): DocumentReading {
   return {
@@ -13,6 +13,18 @@ function documentWindow(text: string, note = true): DocumentReading {
 }
 
 describe("fish local conversation starters", () => {
+  it("offers missing premises for short follow-ups without suggesting unrelated or redundant context", () => {
+    const history = ["哈哈哈我就是", "那十分钟现在还在替你还债呢。"];
+    expect(suggestPremise(2, history, "其实我花了两个小时。")).toBe(true);
+    expect(suggestPremise(2, [...history, "其实我花了两个小时。", "两小时，是连本带利。"], "多久能回本？")).toBe(true);
+    expect(suggestPremise(2, [...history, "说正事，教我 Java", "学集合吧"], "为什么？")).toBe(false);
+    expect(suggestPremise(2, history, "帮我查一下北京市两小时天气")).toBe(false);
+    expect(suggestPremise(2, ["哈哈", "每天省两秒。"], "多久回本")).toBe(false);
+    expect(suggestPremise(2, history, "每天省两秒？")).toBe(false);
+    expect(suggestPremise(1, ["我也是", "那个‘什么都没有’就让人坐不住了。"], "为什么？")).toBe(true);
+    expect(suggestPremise(3, ["哈哈", "你把它留给了片尾字幕。"], "我没用过")).toBe(true);
+    expect(suggestPremise(0, ["哈哈", "动作快，心态慢。"], "练了一天呢")).toBe(true);
+  });
   it.each(["哈哈哈我就是", "哈哈，确实。", "然后呢？", "那你呢", "为什么？", "嗯", "真的假的", "我也是啊"])(
     "can answer the visible topic with %s", reply => {
       openers.forEach((_, i) => expect(repliesToOpener(reply, i)).toBe(true));

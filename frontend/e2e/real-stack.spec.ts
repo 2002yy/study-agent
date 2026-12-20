@@ -490,6 +490,68 @@ test("learning closure previews, hash-commits and restores before archive", asyn
   ).toMatchObject({ kind: "archived" });
 });
 
+test("quoted replies and edited branches preserve the original conversation", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await send(page, FIRST_QUESTION);
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  const parent = await activeSessionId(page);
+  const input = page.getByLabel("输入学习问题");
+  const edit = page.getByLabel("编辑为新分支").first();
+  await input.fill("为什么？");
+  await page.getByLabel("引用问题").click();
+  await expect(page.locator(".message-reply")).toContainText(FIRST_QUESTION);
+  await expect(edit).toBeDisabled();
+  await page.getByLabel("引用回答正文").click();
+  await expect(page.locator(".message-reply")).toContainText(FIRST_REPLY);
+  await expect(input).toHaveValue("为什么？");
+  await page.screenshot({path:testInfo.outputPath("quote.png")});
+  await input.press("Enter");
+  await expect(page.getByText("引用 · 助手回答")).toBeVisible();
+  const before = await durableState(page, parent);
+  expect(before.turns).toHaveLength(2);
+  expect(before.turns[1].user_message).toContain("> " + FIRST_REPLY);
+  await page.reload();
+  await page.getByText("引用 · 助手回答").click();
+  await expect(page.locator(".sent-passage")).toContainText(FIRST_REPLY);
+  await page.getByLabel("编辑为新分支").last().click();
+  await page.getByRole("button", {name:"仍然开始新会话"}).click();
+  await expect(input).toHaveValue("为什么？");
+  await expect(input).toBeInViewport();
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+  await expect(page.locator(".message-reply")).toHaveCount(0);
+  await expect(page.locator(".branch-preview")).toContainText(FIRST_REPLY);
+  await page.getByRole("button", {name:"附上原上下文"}).click();
+  await expect(page.locator(".message-reply")).toContainText(FIRST_REPLY);
+  await page.screenshot({path:testInfo.outputPath("edit.png")});
+  await page.getByLabel("取消引用").click();
+  await expect(input).toHaveValue("为什么？");
+  await send(page, FIRST_QUESTION);
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  // Workspace persistence debounces the active session pointer.
+  await expect.poll(() => activeSessionId(page)).not.toEqual(parent);
+  const child = await activeSessionId(page);
+  const after = await durableState(page, child);
+  expect(after.turns.map(turn => turn.user_message)).toEqual([FIRST_QUESTION]);
+  expect((await durableState(page, parent)).turns).toEqual(before.turns);
+  await page.getByRole("button", {name:"原对话", exact:true}).click();
+  await expect(page.getByText("引用 · 助手回答")).toBeVisible();
+  const branch = page.getByRole("button", {name:"分支 1"});
+  await expect(branch).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath("branch.png")});
+  await branch.click();
+  await expect(page.getByRole("button", {name:"原对话", exact:true})).toBeVisible();
+  await expect(page.locator("article.message.user")).toHaveCount(1);
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  await page.getByLabel("编辑为新分支").click();
+  await page.getByRole("button", {name:"仍然开始新会话"}).click();
+  await expect(input).toHaveValue(FIRST_QUESTION);
+  await page.getByRole("button", {name:"放弃编辑并返回"}).click();
+  await expect(assistantMessage(page, FIRST_REPLY)).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("button", {name:"分支 1"})).toHaveCount(0);
+  expect((await durableState(page, child)).turns).toEqual(after.turns);
+});
+
 test("saved discussion survives a fresh workspace and returns only as a draft", async ({ page }, testInfo) => {
   await page.goto("/");
   await send(page, FIRST_QUESTION);

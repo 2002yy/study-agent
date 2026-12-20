@@ -78,7 +78,7 @@ test("expressive portrait and readable chart share the conversation width", asyn
   const portrait = page.locator(".message.assistant > .avatar img");
   await expect.poll(() => portrait.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(512);
   const avatar = (await portrait.boundingBox())!;
-  expect(avatar.width).toBe(page.viewportSize()!.width <= 600 ? 38 : 46); // 1px frame on each side
+  expect(avatar.width).toBe(page.viewportSize()!.width <= 600 ? 38 : 40); // 1px frame on each side
   const card = page.getByRole("region", { name: "示意：三天的阅读记录", exact: true });
   await expect(card.getByText("星期二", { exact: true }).first()).toBeVisible();
   await expect(card.getByText("单位：页")).toBeVisible();
