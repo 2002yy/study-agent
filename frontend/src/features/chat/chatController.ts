@@ -427,7 +427,11 @@ export function useChatController(options: ControllerOptions) {
         })
       );
     };
-    const shouldConsumeWebLookup = options.useWebLookup && Boolean(options.webLookupSource);
+    // An explicit new research command must reach the researcher, even if the
+    // previous answer offered a one-shot evidence block for follow-up.
+    const freshResearch = question.trimStart().startsWith("请深度研究：");
+    if (freshResearch && options.useWebLookup) options.setUseWebLookup(false);
+    const shouldConsumeWebLookup = !freshResearch && options.useWebLookup && Boolean(options.webLookupSource);
     // Only the request sees this visible, authored line. Do not add it to nextMessages,
     // user_input, saved instructions, or later history.
     const history = toChatHistoryPayload(historyBase);
@@ -543,6 +547,10 @@ export function useChatController(options: ControllerOptions) {
           },
           onResearch: (progress) => {
             if (!isCurrent()) return;
+            if (!activeSessionId && progress.owner_thread_id) {
+              activeSessionId = progress.owner_thread_id;
+              setThreadId(activeSessionId);
+            }
             // Carry the research opening ("研究开场") forward: a progress event
             // without it (legacy server) or with a stale sequence must not erase
             // a known summary.

@@ -32,6 +32,16 @@ async function storedRunId(page: Page) {
   ) as Promise<string>;
 }
 
+async function sendUnrelatedQuestion(page: Page) {
+  const request = page.waitForRequest(req => req.url().endsWith("/chat/stream"));
+  await send(page, "换个话题，写一句问候语");
+  const stream = await request;
+  expect(stream.postDataJSON()).toMatchObject({ web_context_run_id: null, web_context: "" });
+  const response = await stream.response();
+  expect(response?.ok()).toBe(true);
+  await response?.finished();
+}
+
 async function run(page: Page, id: string) {
   const response = await page.request.get(`${API}/research-runs/${id}`);
   expect(response.ok()).toBe(true);
@@ -140,6 +150,63 @@ test("deep research shows live progress, the answer, and its read sources", asyn
   await expect(savedSources.getByRole("link", { name: /Baseline evidence/ }))
     .toHaveAttribute("href","https://example.test/deep-baseline");
   await expect(page.getByText("研究已停止")).toHaveCount(0);
+});
+
+test("reload during preparation follows the owner without restarting and offers one-shot reuse", async ({ page }) => {
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/(chat\/stream|research-runs)(\/|$)/.test(request.url())) {
+      writes.push(request.url());
+    }
+  });
+  await page.goto("/");
+  await send(page, QUERY);
+  const id = await storedRunId(page);
+  const live = await run(page, id);
+  expect(live.status).toBe("running");
+  expect(live.can_resume).toBe(false);
+  await page.reload();
+  await expect(page.getByText(QUERY, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "继续研究" })).toHaveCount(0);
+  const recovered = page.getByRole("status").filter({ hasText: "已找回研究资料" });
+  await expect(recovered).toBeVisible({ timeout: 20_000 });
+  expect(writes).toHaveLength(1);
+  expect((await run(page, id)).status).toBe("completed");
+  await expect(recovered.locator("details")).toHaveJSProperty("open", false);
+  await recovered.getByText("已读 2 个来源").click();
+  await expect(recovered.getByRole("link", { name: "Baseline evidence" }))
+    .toHaveAttribute("href", "https://example.test/deep-baseline");
+  await expect(recovered.getByRole("link", { name: "Follow-up evidence" }))
+    .toHaveAttribute("href", "https://example.test/deep-followup");
+  await recovered.getByRole("button", { name: "下次提问使用" }).click();
+  await expect(page.getByRole("button", { name: "取消使用" })).toBeVisible();
+  const next = page.waitForRequest(request => request.url().endsWith("/chat/stream"));
+  await send(page, "基于上面的资料，OMEGA 协议的延迟结论是什么？");
+  expect((await next).postDataJSON()).toMatchObject({ session_id: live.owner_thread_id, web_context_run_id: id });
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
+  await expect(page.getByRole("button", { name: "取消使用" })).toHaveCount(0);
+  await page.reload();
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible();
+  await expect(page.getByText("已找回研究资料")).toHaveCount(0);
+  await sendUnrelatedQuestion(page);
+});
+
+test("a second research question survives reload without the first run's evidence", async ({ page }) => {
+  await page.goto("/");
+  await send(page, QUERY);
+  await expect(page.getByText("恢复结果已设为下一轮聊天资料。")).toBeVisible({ timeout: 20_000 });
+  const previous = await storedRunId(page);
+  const next = page.waitForRequest(request => request.url().endsWith("/chat/stream"));
+  await send(page, "请深度研究：BETA throughput comparison");
+  expect((await next).postDataJSON()).toMatchObject({ web_context_run_id: null, web_context: "" });
+  await expect.poll(() => storedRunId(page)).not.toBe(previous);
+  const current = await storedRunId(page);
+  expect((await run(page, current)).status).toBe("running");
+  await page.reload();
+  const recovered = page.getByRole("status").filter({ hasText: "已找回研究资料" });
+  await expect(recovered).toContainText("BETA throughput comparison", { timeout: 20_000 });
+  expect(await storedRunId(page)).toBe(current);
+  await sendUnrelatedQuestion(page);
 });
 
 test("a stopped deep run survives reload and retry finishes the same run", async ({

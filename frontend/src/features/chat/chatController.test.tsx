@@ -568,6 +568,21 @@ describe("useChatController stop behavior", () => {
     expect(assistant?.evidence?.rag?.web_context?.run_id).toBe("research-recovered-1");
   });
 
+  it("does not attach the previous source block to a fresh research command", async () => {
+    apiMocks.sendChatStream.mockResolvedValue({
+      session_id: "chat-new-topic", route: {}, rag: {}, reply: "new topic",
+    });
+    const { result, setUseWebLookup } = controllerHarness(
+      { source: "OLD SOURCE", runId: "old", use: true },
+      { activeChatThreadId: "chat-new-topic" },
+    );
+    await act(async () => { await result.current.send("请深度研究：another subject"); });
+    expect(apiMocks.sendChatStream.mock.calls[0]?.[2]).toMatchObject({
+      webContext: "", webContextRunId: undefined,
+    });
+    expect(setUseWebLookup).toHaveBeenCalledWith(false);
+  });
+
   it("restores committed learning state instead of interrupted attempted state", async () => {
     apiMocks.loadSessionDetail.mockResolvedValue({
       session_id: "chat-restore",

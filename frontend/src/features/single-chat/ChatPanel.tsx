@@ -196,6 +196,7 @@ type ChatPanelProps = {
   canRetryResearch: boolean;
   canResumeResearch: boolean;
   useResearchInChat: boolean;
+  onSelectResearch?: (selected: boolean) => void;
   onRetryResearch: () => void;
   onResumeResearch: () => void;
   firstUseNotice?: ReactNode;
@@ -1037,6 +1038,8 @@ export function ChatPanel(props: ChatPanelProps) {
         canRetry={canRetryResearch}
         canResume={canResumeResearch}
         useInChat={useResearchInChat}
+        onSelect={useResearchInChat || (!isSending && !researchProgress && displayMessages[displayMessages.length - 1]?.role !== "assistant")
+          ? props.onSelectResearch : undefined}
         onRetry={onRetryResearch}
         onResume={onResumeResearch}
       />

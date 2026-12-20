@@ -654,6 +654,7 @@ export type ChatResearchApproach = {
 
 export type ChatResearchProgress = {
   run_id: string;
+  owner_thread_id?: string | null;
   status: "pending" | "running" | "completed" | "partial" | "failed" | "cancelled";
   stage: "planned" | "searching" | "assessing" | "reading" | "synthesizing" | "gating" | "completed" | "failed" | "cancelled";
   provider_status: string;

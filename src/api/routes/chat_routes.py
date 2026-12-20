@@ -526,6 +526,8 @@ def _research_progress(run: Any) -> dict[str, Any]:
             stage = "searching"
     progress = {
         "run_id": run.id,
+        # Preparation may outlive the connection, before the session event.
+        "owner_thread_id": getattr(run, "owner_thread_id", None),
         "status": run.status,
         "stage": stage,
         "provider_status": run.provider_status,

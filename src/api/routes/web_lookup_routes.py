@@ -44,9 +44,10 @@ STEP_IDLE_TIMEOUT_SECONDS = 300.0
 STEP_HEARTBEAT_SECONDS = 10.0
 
 
-def _response(run) -> WebLookupRunResponse:
+def _response(run, *, can_resume: bool = False) -> WebLookupRunResponse:
     return WebLookupRunResponse(
         **asdict(run),
+        can_resume=can_resume,
         unverified_read_excerpts=unverified_read_previews(run.selected_sources),
     )
 
@@ -144,7 +145,13 @@ def get_research_run(
     service: WebLookupServiceDependency,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.get(run_id))
+        run = service.get(run_id)
+        # Only an explicit resume can acquire the lease. A reconnect just reads it.
+        can_resume = run.research_context.get("run_kind") == "autonomous_research" and (
+            run.status == "pending"
+            or (run.status == "running" and service.repository.operation_is_stale(run.id))
+        )
+        return _response(run, can_resume=can_resume)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -451,6 +451,22 @@
 .markdown-message img { max-width: 100%; height: auto; }
 .research-findings summary, .memory-note summary { font-size: 13px; cursor: pointer; }
 .reading-layout .chat-panel > aside.memory-note { max-height: 20vh; overflow: auto; min-width: 0; overflow-wrap: anywhere; }
+.reading-layout .chat-panel > .research-recovery {
+  width: min(calc(100% - 32px), var(--content-width));
+  align-self: center;
+  flex-shrink: 0;
+  max-height: min(25vh, 220px);
+  overflow: auto;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.research-recovery > div { flex: 1; min-width: 0; }
+.research-recovery :is(strong, span, a) { display: block; }
+.reading-layout .research-recovery > button.ghost-action { width: auto; flex-shrink: 0; }
+.research-recovery details { margin-top: 4px; }
+.research-recovery a { padding-block: 3px; }
 @container (max-width: 760px) {
   .with-source > .source-preview { position: absolute; inset: 0; z-index: 8; border: none; }
   .with-source > .conversation { grid-column: 1 / -1; }
@@ -798,6 +814,20 @@
 .reading-layout .composer-main:not(.composer-ready) .composer-toolbar { gap:4px; }
 .reading-layout .composer-main:not(.composer-ready) .composer-research-mode {
   padding-inline:2px; max-width:116px;
+}
+/* Keep the attachment and stop controls together. The mode belongs beside its hint. */
+@media (max-width: 380px) {
+  .reading-layout .composer-main:has(.composer-research-mode):has(.composer-attachment-chips > li:only-child:not(.is-selected)):not(:has(.composer-attachment-error)) {
+    grid-template-columns: 44px 60px minmax(0, 1fr) auto;
+    gap: 3px 4px;
+    padding-block: 6px;
+    & .composer-toolbar { display: contents; }
+    & .composer-attach-button { grid-area: 3 / 1; }
+    & .composer-attachment-chips { grid-area: 3 / 2 / 4 / 4; }
+    & .composer-footer { grid-area: 3 / 4; align-self: center; }
+    & .composer-research-mode { grid-area: 4 / 1 / 5 / 3; }
+    & .research-composer-hint { grid-area: 4 / 3 / 5 / 5; align-self: center; }
+  }
 }
 
 .branch-origin .branch-preview {

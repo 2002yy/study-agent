@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -87,6 +88,30 @@ def test_agent_resume_attaches_to_the_same_run():
     assert trace.run_id == run.id
     assert service.begun == [run.id]
     assert service.created == [], "a retry must not fork a second run"
+
+
+def test_reconnect_observes_lease_without_resuming(runtime_test_context):
+    service = runtime_test_context.web_lookup_service
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_web_lookup_service] = lambda: service
+    client = TestClient(app)
+    run = service.create("OMEGA", run_kind="autonomous_research")
+    path = f"/research-runs/{run.id}"
+    assert client.get(path).json()["can_resume"]
+    operation = service.begin_tool_trace(run.id)
+    live = client.get(path).json()
+    assert not live["can_resume"]
+    assert live["active_operation_id"] == operation
+    assert service.get(run.id).version == live["version"]
+
+
+def test_reconnect_cannot_resume_retired_task():
+    service = _ResumableService(replace(_run(kind="deep_research"), status="pending"))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_web_lookup_service] = lambda: service
+    assert not TestClient(app).get(f"/research-runs/{service.run.id}").json()["can_resume"]
 
 
 def test_route_retries_an_autonomous_run_through_agent_resume():

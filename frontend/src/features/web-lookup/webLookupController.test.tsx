@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { operationRegistry } from "../../app/operationRegistry";
 import { useWebLookupController } from "./webLookupController";
 
 const apiMocks = vi.hoisted(() => ({
@@ -48,6 +47,64 @@ function runPayload(overrides: Record<string, unknown> = {}) {
 }
 
 describe("useWebLookupController", () => {
+  beforeEach(() => { vi.resetAllMocks(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const options = {
+    query: "", setOperationError: vi.fn(), activeRunId: "web_lookup_1",
+    activeThreadId: "thread-a", setActiveRunId: vi.fn(),
+  };
+
+  it("observes the live owner through a transient network error without auto-selecting or writing", async () => {
+    vi.useFakeTimers();
+    apiMocks.loadResearchRun
+      .mockResolvedValueOnce(runPayload({ status: "running", can_resume: false }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(runPayload({ version: 2, owner_thread_id: "thread-a" }));
+    const { result, rerender, unmount } = renderHook(
+      (activeThreadId: string) => useWebLookupController({ ...options, activeThreadId }),
+      { initialProps: "thread-a" },
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.canResume).toBe(false);
+    await act(async () => { await result.current.resume(); await vi.advanceTimersByTimeAsync(10000); });
+    expect(result.current.result?.status).toBe("completed");
+    expect(apiMocks.loadResearchRun).toHaveBeenCalledTimes(3);
+    expect(apiMocks.resumeResearchRun).not.toHaveBeenCalled();
+    expect(apiMocks.retryResearchRun).not.toHaveBeenCalled();
+    expect(options.setOperationError).not.toHaveBeenCalled();
+    expect(result.current.useInChat).toBe(false);
+    act(() => result.current.setUseInChat(true));
+    expect(result.current.useInChat).toBe(true);
+    apiMocks.loadResearchRun.mockResolvedValue(runPayload({ owner_thread_id: "thread-a" }));
+    await act(async () => rerender("thread-b"));
+    expect(result.current.result).toBeNull();
+    expect(result.current.useInChat).toBe(false);
+    unmount();
+  });
+
+  it("does not poll alongside the chat stream or apply an old read after switching tasks", async () => {
+    let resolveOld!: (value: unknown) => void;
+    apiMocks.loadResearchRun
+      .mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(runPayload({ run_id: "second", status: "running", can_resume: true }));
+    const { result, rerender, unmount } = renderHook(
+      (props: { streaming: boolean; activeRunId: string }) => useWebLookupController({ ...options, ...props }),
+      { initialProps: { streaming: true, activeRunId: "web_lookup_1" } },
+    );
+    expect(apiMocks.loadResearchRun).not.toHaveBeenCalled();
+    act(() => result.current.refreshRun("web_lookup_1"));
+    const signal = apiMocks.loadResearchRun.mock.calls[0][1].signal;
+    await act(async () => rerender({ streaming: false, activeRunId: "second" }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => resolveOld(runPayload()));
+    expect(result.current.result?.run_id).toBe("second");
+    expect(result.current.canResume).toBe(true);
+    expect(result.current.useInChat).toBe(false);
+    expect(options.setActiveRunId).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it("sends server cancellation before invalidating the browser request", async () => {
     apiMocks.loadResearchRun.mockResolvedValue(
       runPayload({ status: "running", stage: "reading", active_operation_id: "op_1" }),

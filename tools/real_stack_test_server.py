@@ -280,11 +280,20 @@ def _last_user_message(messages: list[dict[str, Any]]) -> str:
 
 def _continuation_partial(messages: list[dict[str, Any]]) -> str:
     marker = "已输出内容：\n"
+    # The system message can contain other instructions after this block.
+    # Match the interrupted assistant text against the instruction, keeping
+    # the browser test sensitive to either half of the contract going missing.
+    partial = next((
+        str(message.get("content") or "").strip()
+        for message in reversed(messages) if message.get("role") == "assistant"
+    ), "")
     for message in reversed(messages):
         content = str(message.get("content", ""))
-        if "[继续生成指令]" not in content or marker not in content:
+        if message.get("role") != "system" or "[继续生成指令]" not in content:
             continue
-        return content.split(marker, 1)[1].strip()
+        _, found, remainder = content.partition(marker)
+        if found and partial and (remainder == partial or remainder.startswith(partial + "\n")):
+            return partial
     return ""
 
 

@@ -32,6 +32,26 @@ function run(status: ResearchLookupResponse["status"]): ResearchLookupResponse {
 }
 
 describe("ChatResearchRecovery", () => {
+  it("offers only distinct read links, keeps diagnostics collapsed and waits for explicit reuse", () => {
+    const select = vi.fn();
+    const source = { read_status: "read", item: { url: "https://example.test/read", title: "Read" } };
+    const payload = {
+      ...run("completed"), provider_status: "found", warnings: ["web_read: failed"],
+      selected_sources: [source, source, { ...source, read_status: "candidate", item: { url: "https://example.test/unread" } },
+        { ...source, item: { url: "javascript:alert(1)" } }],
+    };
+    render(<ChatResearchRecovery run={payload} canRetry={false} canResume={false} isBusy={false}
+      useInChat={false} onSelect={select} onResume={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText("web_read: failed")).not.toBeVisible();
+    expect(screen.getByText("Read")).not.toBeVisible();
+    fireEvent.click(screen.getByText("已读 1 个来源"));
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByRole("link")).toHaveAttribute("href", "https://example.test/read");
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "下次提问使用" }));
+    expect(select).toHaveBeenCalledWith(true);
+  });
+
   it("shows a persisted warning that the result does not cover an accepted requirement", () => {
     const payload = run("partial");
     payload.warnings = ["本轮研究结果未包含部分追加要求（已接受但未执行）；请排队下一轮继续。"];

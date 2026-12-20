@@ -22,6 +22,7 @@ export type ResearchRunStage =
 
 export type ResearchLookupResponse = {
   run_id: string;
+  can_resume?: boolean;
   query_text: string;
   news_items: Array<Record<string, unknown>>;
   source_block: string;
@@ -56,6 +57,7 @@ export type ResearchLookupResponse = {
 
 type ResearchRunPayload = {
   id: string;
+  can_resume?: boolean;
   query: string;
   stage: ResearchRunStage;
   status: ResearchRunStatus;
@@ -135,6 +137,7 @@ async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
 function toResponse(run: ResearchRunPayload): ResearchLookupResponse {
   return {
     run_id: run.id,
+    can_resume: run.can_resume,
     query_text: run.query,
     news_items: run.items,
     source_block: run.source_block,

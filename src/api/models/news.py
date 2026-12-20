@@ -98,6 +98,7 @@ class ResearchQueueCompleteRequest(BaseModel):
 class WebLookupRunResponse(BaseModel):
     id: str
     query: str
+    can_resume: bool = False
     stage: str = "created"
     status: str
     research_context: dict = Field(default_factory=dict)
