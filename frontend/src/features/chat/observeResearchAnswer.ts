@@ -1,4 +1,5 @@
 import { getChatTurnStatus, loadSessionDetail, type ChatTurnStatusResponse } from "../../api";
+import { pollStatus } from "../../utils/pollStatus";
 import type { SessionDetailResponse } from "../../types";
 
 export type AnswerOwner = { sessionId: string; turnId: string; operationId: string };
@@ -21,53 +22,30 @@ export function observeTurnStatus(
   settle: (turn?: ChatTurnStatusResponse) => void,
   onSlowStop?: () => void,
 ) {
-  let timer: number | undefined;
-  let reading = false;
-  let closed = false;
   let delay = 750;
   let ticks = 0;
-  const clear = () => {
-    closed = true;
-    window.clearTimeout(timer);
-    window.removeEventListener("online", read);
-    signal.removeEventListener("abort", clear);
-  };
-  const read = async () => {
-    if (closed || reading) return;
-    window.clearTimeout(timer);
-    reading = true;
+  return pollStatus(signal, async isClosed => {
     try {
       const turn = await readTurnStatus(owner.turnId, owner.operationId);
-      if (closed) return;
+      if (isClosed()) return;
       if (!["pending", "streaming"].includes(turn.status)) {
         // A transcript fetch can fail even though the status read succeeded.
         // Keep the same backoff and online listener until both have finished.
         await settle(turn);
-        clear();
         return;
       }
       if (turn.cancel_requested_at && ++ticks === 8) onSlowStop?.();
       delay = onSlowStop ? 500 : Math.min(delay * 1.5, 3000);
     } catch (error) {
-      if (closed) return;
+      if (isClosed()) return;
       if (error instanceof TurnMismatch || (error instanceof Error && /^(401|403|404)\b/.test(error.message))) {
-        clear();
         settle(undefined);
         return;
       }
       delay = Math.min(delay * 2, 15000);
-    } finally {
-      reading = false;
     }
-    if (!closed) timer = window.setTimeout(read, delay);
-  };
-  if (!signal.aborted) {
-    signal.addEventListener("abort", clear, { once: true });
-    window.addEventListener("online", read);
-    if (onSlowStop) timer = window.setTimeout(read, 500);
-    else void read();
-  }
-  return clear;
+    return delay;
+  }, onSlowStop ? "stop" : "observe");
 }
 
 // Never display a provider draft as a recovered answer. Load the committed

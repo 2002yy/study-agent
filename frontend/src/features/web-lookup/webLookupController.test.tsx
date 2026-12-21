@@ -48,7 +48,7 @@ function runPayload(overrides: Record<string, unknown> = {}) {
 
 describe("useWebLookupController", () => {
   beforeEach(() => { vi.resetAllMocks(); });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
   const options = {
     query: "", setOperationError: vi.fn(), activeRunId: "web_lookup_1",
@@ -124,6 +124,36 @@ describe("useWebLookupController", () => {
     expect(result.current.useInChat).toBe(false);
     expect(options.setActiveRunId).not.toHaveBeenCalled();
     unmount();
+  });
+
+  it("keeps the initial snapshot, pauses hidden retries and wakes only the current run", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    apiMocks.loadResearchRun
+      .mockResolvedValueOnce(runPayload({ status: "running" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(runPayload({ run_id: "second", version: 2 }));
+    const { result, rerender, unmount } = renderHook(
+      (activeRunId: string) => useWebLookupController({ ...options, activeRunId }),
+      { initialProps: "web_lookup_1" },
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.result?.status).toBe("running");
+    expect(apiMocks.loadResearchRun).toHaveBeenCalledOnce();
+    await act(async () => rerender("second"));
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(apiMocks.loadResearchRun).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(result.current.result?.run_id).toBe("second");
+    expect(result.current.useInChat).toBe(false);
+    unmount();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(apiMocks.loadResearchRun.mock.calls.map(([id]) => id)).toEqual(["web_lookup_1", "second", "second"]);
   });
 
   it("sends server cancellation before invalidating the browser request", async () => {

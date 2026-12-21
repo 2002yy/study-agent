@@ -17,6 +17,7 @@ beforeEach(() => {
   load.mockResolvedValue(detail);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.useRealTimers();
 });
@@ -102,7 +103,50 @@ it("keeps one stop read in flight and discards a late reply after cancellation",
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("shows slow cancellation once and waits for the saved text", async () => {
+it("pauses passive reads in the background and restores the committed answer on return", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const settle = vi.fn();
+  status.mockResolvedValueOnce({ ...done, status: "streaming" });
+  observeResearchAnswer(owner, new AbortController().signal, settle);
+  await vi.advanceTimersByTimeAsync(0);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(status).toHaveBeenCalledOnce();
+  expect(load).not.toHaveBeenCalled();
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(settle).toHaveBeenCalledExactlyOnceWith(detail);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not rearm a background timer when an outstanding read fails after hiding", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const controller = new AbortController();
+  let rejectRead!: (reason: Error) => void;
+  status.mockReturnValueOnce(new Promise((_, reject) => { rejectRead = reject; }));
+  observeResearchAnswer(owner, controller.signal, vi.fn());
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  rejectRead(new Error("offline"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(0);
+  controller.abort();
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(status).toHaveBeenCalledOnce();
+});
+
+it("shows slow cancellation once and waits for the saved text even in the background", async () => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   const slow = vi.fn();
   const settle = vi.fn();
   status.mockResolvedValue({ ...done, status: "streaming", cancel_requested_at: "now" });

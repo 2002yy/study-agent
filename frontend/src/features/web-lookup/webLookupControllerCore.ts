@@ -1,3 +1,4 @@
+import { pollStatus } from "../../utils/pollStatus";
 import { humanizeUiError } from "../../utils/uiLabels";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 
@@ -69,21 +70,15 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
     const controller = new AbortController();
     reader.current = controller;
     const { signal } = controller;
-    let timer: number | undefined;
     let failures = 0;
     let lastRead: ResearchLookupResponse | undefined;
     let delay = 1500;
-    let reading = false;
     // Reconnecting observes the existing owner. It never posts a new operation.
-    const read = async () => {
-      if (reading || signal.aborted) return;
-      reading = true;
-      window.clearTimeout(timer);
+    pollStatus(signal, async () => {
       try {
         const response = await loadResearchRun(activeRunId, { signal, previous: lastRead });
         if (signal.aborted) return;
         if (response.run_id !== activeRunId || (response.owner_thread_id && response.owner_thread_id !== activeThreadId)) {
-          window.removeEventListener("online", read);
           return;
         }
         setReconnecting(false);
@@ -95,35 +90,25 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
         if (inFlight(response) && !response.can_resume) {
           delay = lastRead?.version === response.version ? Math.min(6000, delay * 2) : 1500;
           lastRead = response;
-          timer = window.setTimeout(read, delay);
-          return;
+          return delay;
         }
         // A passive restore must never attach evidence to the next question.
-        window.removeEventListener("online", read);
         setSelectedId(fromStream && isUsable(response) ? activeRunId : undefined);
       } catch (error) {
         if (signal.aborted) return;
         if (!(error instanceof Error && /^(401|403|404)\b/.test(error.message))) {
           failures++;
           if (failures >= 2) setReconnecting(true);
-          timer = window.setTimeout(read, Math.min(30000, 1000 * 2 ** (failures - 1)));
-          return;
+          return Math.min(30000, 1000 * 2 ** (failures - 1));
         }
-        window.removeEventListener("online", read);
         setReconnecting(false);
         setSnapshot(null);
         options.setOperationError(humanizeUiError(error, "联网结果恢复失败，请稍后刷新。"));
-      } finally {
-        reading = false;
       }
-    };
-    window.addEventListener("online", read);
-    void read();
+    });
     return () => {
       controller.abort();
       reader.current = null;
-      window.removeEventListener("online", read);
-      window.clearTimeout(timer);
     };
   }, [activeRunId, activeThreadId, refresh, streaming, reconnect]);
 
