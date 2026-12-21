@@ -133,7 +133,7 @@ def pending_research_followups(thread_id: str, service: WebLookupServiceDependen
     from src.api.routes.chat_routes import _research_progress
 
     progress = []
-    for run in service.repository.list_by_owner_thread(thread_id, limit=100):
+    for run in service.repository.list_by_owner_thread(thread_id, limit=100, include_lineage=False):
         owner = run.research_context.get("owner") or {}
         turn_id = owner.get("turn_id") if isinstance(owner, dict) else None
         if turn_id:

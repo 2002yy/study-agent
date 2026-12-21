@@ -454,59 +454,44 @@ class WebLookupRepository:
                 return None
         return self.get(run_id)
 
+    def _select_runs(
+        self, sql: str, parameters: tuple[Any, ...], *, include_lineage: bool = True,
+    ) -> list[WebLookupRun]:
+        with closing(self.database.connect()) as connection, connection:
+            if include_lineage:
+                # Page membership and its totals must describe the same snapshot.
+                connection.execute("BEGIN")
+            rows = connection.execute(sql, parameters).fetchall()
+            roots = {row["root_run_id"] or row["id"] for row in rows} if include_lineage else set()
+            summaries = self._lineage_summaries(connection, roots)
+        return [_from_row(row, summaries=summaries) for row in rows]
+
     def get(self, run_id: str) -> WebLookupRun | None:
-        with self.database.connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM web_lookup_runs WHERE id = ?", (run_id,)
-            ).fetchone()
-        if row is None:
-            return None
-        run = _from_row(row)
-        return replace(run, lineage_summary=self.lineage_summary(run.root_run_id or run.id))
+        runs = self._select_runs("SELECT * FROM web_lookup_runs WHERE id = ?", (run_id,))
+        return runs[0] if runs else None
 
     def list(self, *, limit: int = 20) -> list[WebLookupRun]:
-        safe_limit = max(1, min(limit, 100))
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                ORDER BY updated_at DESC, id DESC LIMIT ?
-                """,
-                (safe_limit,),
-            ).fetchall()
-        return [
-            replace(
-                run,
-                lineage_summary=self.lineage_summary(run.root_run_id or run.id),
-            )
-            for row in rows
-            for run in (_from_row(row),)
-        ]
+        return self._select_runs(
+            "SELECT * FROM web_lookup_runs ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (max(1, min(limit, 100)),),
+        )
 
     def list_by_owner_thread(
         self,
         thread_id: str,
         *,
         limit: int = 20,
+        include_lineage: bool = True,
     ) -> builtins.list[WebLookupRun]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                WHERE owner_thread_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT ?
-                """,
-                (thread_id, max(1, min(int(limit), 100))),
-            ).fetchall()
-        return [
-            replace(
-                run,
-                lineage_summary=self.lineage_summary(run.root_run_id or run.id),
-            )
-            for row in rows
-            for run in (_from_row(row),)
-        ]
+        return self._select_runs(
+            """
+            SELECT * FROM web_lookup_runs
+            WHERE owner_thread_id = ?
+            ORDER BY created_at DESC, id DESC LIMIT ?
+            """,
+            (thread_id, max(1, min(int(limit), 100))),
+            include_lineage=include_lineage,
+        )
 
     def thread_status(self, thread_id: str) -> str | None:
         with self.database.connect() as connection:
@@ -517,36 +502,42 @@ class WebLookupRepository:
         return str(row["status"]) if row is not None else None
 
     def lineage_summary(self, root_run_id: str) -> dict[str, int]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT query_attempts, research_context, created_at, completed_at,
-                       parent_run_id
-                FROM web_lookup_runs
-                WHERE root_run_id = ?
-                """,
-                (root_run_id,),
-            ).fetchall()
-        search_count = read_count = elapsed_ms = child_count = 0
+        with closing(self.database.connect()) as connection:
+            return self._lineage_summaries(connection, {root_run_id})[root_run_id]
+
+    @staticmethod
+    def _lineage_summaries(
+        connection: sqlite3.Connection, roots: set[str],
+    ) -> dict[str, dict[str, int]]:
+        if not roots:
+            return {}
+        totals = {
+            root: {"search_count": 0, "read_count": 0, "elapsed_ms": 0, "child_count": 0}
+            for root in roots
+        }
+        # Include relatives outside the page. Keep timestamps in Python for
+        # identical timezone handling and per-run millisecond truncation.
+        rows = connection.execute(
+            """
+            SELECT root_run_id, created_at, completed_at, parent_run_id,
+                   json_array_length(NULLIF(query_attempts, '')) AS searches,
+                   json_extract(NULLIF(research_context, ''), '$.read_summary.attempted') AS reads
+            FROM web_lookup_runs
+            WHERE root_run_id IN (SELECT value FROM json_each(?))
+            """,
+            (_dump(sorted(roots)),),
+        )
         for row in rows:
-            attempts = json.loads(row["query_attempts"] or "[]")
-            search_count += len(attempts) if isinstance(attempts, list) else 0
-            context = json.loads(row["research_context"] or "{}")
-            summary = context.get("read_summary") if isinstance(context, dict) else {}
-            if isinstance(summary, dict):
-                read_count += int(summary.get("attempted") or 0)
+            summary = totals[row["root_run_id"]]
+            summary["search_count"] += row["searches"] or 0
+            summary["read_count"] += int(row["reads"] or 0)
             started = _parse_timestamp(row["created_at"])
             ended = _parse_timestamp(row["completed_at"])
             if started is not None and ended is not None:
-                elapsed_ms += max(0, int((ended - started).total_seconds() * 1000))
+                summary["elapsed_ms"] += max(0, int((ended - started).total_seconds() * 1000))
             if row["parent_run_id"]:
-                child_count += 1
-        return {
-            "search_count": search_count,
-            "read_count": read_count,
-            "elapsed_ms": elapsed_ms,
-            "child_count": child_count,
-        }
+                summary["child_count"] += 1
+        return totals
 
     def list_by_owner_turn(
         self,
@@ -554,17 +545,15 @@ class WebLookupRepository:
         *,
         limit: int = 20,
     ) -> builtins.list[WebLookupRun]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                WHERE json_extract(research_context, '$.owner.turn_id') = ?
-                ORDER BY created_at DESC
-                LIMIT ?
-                """,
-                (turn_id, max(1, min(int(limit), 100))),
-            ).fetchall()
-        return [_from_row(row) for row in rows]
+        return self._select_runs(
+            """
+            SELECT * FROM web_lookup_runs
+            WHERE json_extract(research_context, '$.owner.turn_id') = ?
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (turn_id, max(1, min(int(limit), 100))),
+            include_lineage=False,
+        )
 
     def begin_operation(
         self,
@@ -1509,7 +1498,8 @@ def _normalized_source_records(row) -> tuple[list[dict[str, Any]], list[dict[str
     return normalized_selected, normalized_rejected
 
 
-def _from_row(row) -> WebLookupRun:
+def _from_row(row, *, summaries: dict[str, dict[str, int]] | None = None) -> WebLookupRun:
+    root = row["root_run_id"] or row["id"]
     selected_sources, rejected_sources = _normalized_source_records(row)
     context = json.loads(row["research_context"] or "{}")
     operation = _operation_state(context)
@@ -1536,7 +1526,8 @@ def _from_row(row) -> WebLookupRun:
         cancel_requested_at=operation.get("cancel_requested_at"),
         owner_thread_id=row["owner_thread_id"],
         parent_run_id=row["parent_run_id"],
-        root_run_id=row["root_run_id"] or row["id"],
+        root_run_id=root,
+        lineage_summary=summaries[root].copy() if summaries else {},
         lineage_depth=int(row["lineage_depth"] or 0),
         create_request_id=row["create_request_id"],
         version=row["version"],
