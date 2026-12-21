@@ -213,6 +213,8 @@ test("reload during preparation follows the owner without restarting and offers 
   expect((await next).postDataJSON()).toMatchObject({ session_id: live.owner_thread_id, web_context_run_id: id });
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "取消使用" })).toHaveCount(0);
+  // One further read for the saved follow-up, none for its transient empty key.
+  await expect.poll(() => resumeReads.committed).toBe(2);
   await page.reload();
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByText("已找回研究资料")).toHaveCount(0);
