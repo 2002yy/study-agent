@@ -117,7 +117,7 @@ type ResearchCancelOptions = ResearchRequestOptions & {
   timeoutMs?: number;
 };
 
-async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
+async function request(path: string, options?: RequestInit): Promise<Response> {
   // Same trap as api.ts: the caller's headers must not replace the token.
   const { headers, ...rest } = options ?? {};
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -132,7 +132,11 @@ async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
     const body = await response.text();
     throw new Error(`${response.status} ${response.statusText}${body ? `: ${body}` : ""}`);
   }
-  return (await response.json()) as T;
+  return response;
+}
+
+async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await request(path, options)).json();
 }
 
 function toResponse(run: ResearchRunPayload): ResearchLookupResponse {
@@ -217,13 +221,14 @@ export async function resumeResearchRun(
 
 export async function loadResearchRun(
   runId: string,
-  requestOptions: ResearchRequestOptions = {},
+  requestOptions: ResearchRequestOptions & { previous?: ResearchLookupResponse } = {},
 ): Promise<ResearchLookupResponse> {
-  const run = await requestJson<ResearchRunPayload>(
-    `/research-runs/${encodeURIComponent(runId)}`,
-    { signal: requestOptions.signal },
-  );
-  return toResponse(run);
+  const { previous, signal } = requestOptions;
+  const reuse = previous?.run_id === runId && previous.status === "running" && !previous.can_resume;
+  const query = reuse ? `?observed_version=${previous.version}` : "";
+  const response = await request(`/research-runs/${encodeURIComponent(runId)}${query}`, { signal, cache: "no-store" });
+  if (response.status === 204 && reuse) return previous;
+  return toResponse(await response.json());
 }
 
 export async function cancelResearchRun(
@@ -250,7 +255,7 @@ export async function cancelResearchRun(
       );
     }
     await wait(pollIntervalMs, requestOptions.signal);
-    current = await loadResearchRun(runId, { signal: requestOptions.signal });
+    current = await loadResearchRun(runId, { signal: requestOptions.signal, previous: current });
   }
   return current;
 }

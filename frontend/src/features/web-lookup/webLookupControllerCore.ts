@@ -71,7 +71,7 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
     const { signal } = controller;
     let timer: number | undefined;
     let failures = 0;
-    let lastVersion: number | undefined;
+    let lastRead: ResearchLookupResponse | undefined;
     let delay = 1500;
     let reading = false;
     // Reconnecting observes the existing owner. It never posts a new operation.
@@ -80,7 +80,7 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
       reading = true;
       window.clearTimeout(timer);
       try {
-        const response = await loadResearchRun(activeRunId, { signal });
+        const response = await loadResearchRun(activeRunId, { signal, previous: lastRead });
         if (signal.aborted) return;
         if (response.run_id !== activeRunId || (response.owner_thread_id && response.owner_thread_id !== activeThreadId)) {
           window.removeEventListener("online", read);
@@ -88,13 +88,13 @@ export function useWebLookupController(options: WebLookupControllerOptions) {
         }
         setReconnecting(false);
         failures = 0;
-        if (lastVersion !== response.version || response.can_resume || !inFlight(response)) {
+        if (lastRead?.version !== response.version || response.can_resume || !inFlight(response)) {
           setSnapshot(previous => previous?.run_id === activeRunId && previous.version > response.version
             ? previous : response);
         }
         if (inFlight(response) && !response.can_resume) {
-          delay = lastVersion === response.version ? Math.min(6000, delay * 2) : 1500;
-          lastVersion = response.version;
+          delay = lastRead?.version === response.version ? Math.min(6000, delay * 2) : 1500;
+          lastRead = response;
           timer = window.setTimeout(read, delay);
           return;
         }

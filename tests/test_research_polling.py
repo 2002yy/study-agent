@@ -146,3 +146,100 @@ def test_unchanged_step_log_skips_payload_and_terminal_cursor_does_not_replay(hi
     client.headers = {"last-event-id": "2"}
     body = asyncio.run(_read(lookup, client))
     assert "research_step" not in body and '"status": "cancelled"' in body
+
+
+def test_v32_owner_index_recovers_after_failed_upgrade_and_preserves_legacy_rows(tmp_path, monkeypatch):
+    from src.infrastructure.sqlite import database as schema
+
+    database = RuntimeDatabase(tmp_path / "legacy.db")
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS", tuple(m for m in schema.MIGRATIONS if m[0] <= 31))
+        patch.setattr(schema, "SCHEMA_VERSION", 31)
+        database.initialize()
+
+    def fail_after_index(version, index):
+        if version == 32:
+            raise RuntimeError("simulated interrupted upgrade")
+
+    with database.connect() as conn:
+        rows = [
+            ("older", '{"owner":{"turn_id":"t"}}', "2026-01-01"),
+            ("latest", '{"owner":{"turn_id":"t"}}', "2026-01-02"),
+            ("unrelated", '{"owner":{"turn_id":"another"}}', "2026-01-03"),
+            ("ownerless", "{}", "2026-01-04"),
+            ("damaged", "invalid-json", "2026-01-05"),
+        ]
+        conn.executemany(
+            """INSERT INTO web_lookup_runs(id, research_context, created_at, query, status, updated_at)
+               VALUES (?, ?, ?, 'legacy', 'running', 'now')""", rows,
+        )
+        conn.commit()
+        with pytest.raises(RuntimeError, match="interrupted upgrade"):
+            schema.apply_migrations(conn, after_statement=fail_after_index)
+        assert schema.schema_version(conn) == 31
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_web_lookup_runs_turn'").fetchone()
+
+    repository = WebLookupRepository(database)
+    assert [r.id for r in repository.list_by_owner_turn("t")] == ["latest", "older"]
+    assert not repository.list_by_owner_turn("missing")
+    with database.connect() as conn:
+        assert schema.schema_version(conn) == schema.SCHEMA_VERSION
+        assert [tuple(row) for row in conn.execute(
+            "SELECT id, research_context, created_at FROM web_lookup_runs ORDER BY created_at"
+        )] == rows
+
+
+def test_owner_poll_uses_index_even_for_an_absent_turn(history):
+    _, lookup, selects, connect = history
+    for owner in ("turn", "absent"):
+        lookup.latest_owned_by_turn(owner, observed=("run", 1))
+        with connect() as connection:
+            plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + selects[-1])]
+        assert any("idx_web_lookup_runs_turn" in step and "SEARCH" in step for step in plan), plan
+        assert all("SCAN web_lookup_runs" not in step for step in plan)
+
+
+def test_repeat_poll_is_empty_only_while_owner_is_live_and_queue_is_absent(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    db = RuntimeDatabase(tmp_path / "observer.db")
+    lookup = WebLookupService(WebLookupRepository(db), object())
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_web_lookup_service] = lambda: lookup
+    client = TestClient(app)
+    run = lookup.create("continue", run_kind="autonomous_research")
+    op = lookup.begin_tool_trace(run.id)
+    path = f"/research-runs/{run.id}"
+    initial = client.get(path).json()
+    poll = {"observed_version": initial["version"]}
+    unchanged = client.get(path, params=poll)
+    assert unchanged.status_code == 204 and unchanged.content == b""
+    assert unchanged.headers["cache-control"] == "no-store"
+    assert client.get(path).json() == initial
+    assert client.get("/research-runs/other", params=poll).status_code == 404
+    assert lookup.repository.renew_operation(run.id, operation_id=op)
+    changed = client.get(path, params=poll)
+    assert changed.status_code == 200 and changed.json()["version"] > initial["version"]
+    poll["observed_version"] = changed.json()["version"]
+    with db.connect() as writer:
+        writer.execute(
+            """UPDATE web_lookup_runs SET research_context=json_set(
+               research_context, '$.operation.heartbeat_at', '2001-01-01') WHERE id=?""", (run.id,),
+        )
+    assert client.get(path, params=poll).json()["can_resume"] is True
+    with db.connect() as writer:
+        writer.execute(
+            """UPDATE web_lookup_runs SET research_context=json_set(
+               research_context, '$.operation.heartbeat_at', '2099-01-01',
+               '$.conversation_queue', json('[{"id":"q","status":"pending"}]')) WHERE id=?""", (run.id,),
+        )
+    # Delivery can change independently of the research version.
+    assert client.get(path, params=poll).json()["research_context"]["conversation_queue"][0]["id"] == "q"
+    with db.connect() as writer:
+        writer.execute(
+            """UPDATE web_lookup_runs SET status='cancelled',
+               research_context=json_remove(research_context, '$.conversation_queue') WHERE id=?""", (run.id,),
+        )
+    assert client.get(path, params=poll).json()["status"] == "cancelled"

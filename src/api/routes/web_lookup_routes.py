@@ -8,7 +8,7 @@ import json
 from typing import Annotated, AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from src.api.models.news import (
     ResearchQueueRequest,
@@ -157,12 +157,18 @@ def cancel_research_runs_for_turn(
         raise _not_found_or_conflict(exc) from exc
 
 
-@router.get("/research-runs/{run_id}", response_model=WebLookupRunResponse)
+@router.get(
+    "/research-runs/{run_id}", response_model=WebLookupRunResponse,
+    responses={204: {"description": "Active operation unchanged since observed_version"}},
+)
 def get_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
-) -> WebLookupRunResponse:
+    observed_version: int | None = None,
+) -> WebLookupRunResponse | Response:
     try:
+        if observed_version is not None and service.repository.unchanged_active_run(run_id, observed_version):
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
         run = service.get(run_id)
         # Only an explicit resume can acquire the lease. A reconnect just reads it.
         can_resume = run.research_context.get("run_kind") == "autonomous_research" and (

@@ -539,6 +539,21 @@ class WebLookupRepository:
                 summary["child_count"] += 1
         return totals
 
+    def unchanged_active_run(self, run_id: str, version: int) -> bool:
+        """Only a live operation can reuse a snapshot. Queue receipts may lag chat commits."""
+        with closing(self.database.connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT json_extract(research_context, '$.operation') AS operation
+                FROM web_lookup_runs WHERE id = ? AND version = ? AND status = 'running'
+                  AND json_type(research_context, '$.conversation_queue') IS NULL
+                  AND json_type(research_context, '$.operation') = 'object'
+                """, (run_id, version),
+            ).fetchone()
+        if not row:
+            return False
+        return not _operation_is_stale({"operation": json.loads(row["operation"])}, OPERATION_TIMEOUT_SECONDS)
+
     def step_log(
         self, run_id: str, known_version: int | None = None,
     ) -> tuple[str, int, builtins.list[dict]] | None:
@@ -571,7 +586,8 @@ class WebLookupRepository:
             """
             SELECT * FROM web_lookup_runs WHERE id IN (
                 SELECT id FROM web_lookup_runs
-                WHERE json_extract(research_context, '$.owner.turn_id') = ?
+                WHERE json_valid(research_context)
+                  AND json_extract(research_context, '$.owner.turn_id') = ?
                 ORDER BY created_at DESC LIMIT ?
             ) AND (id IS NOT ? OR version IS NOT ?)
             ORDER BY created_at DESC

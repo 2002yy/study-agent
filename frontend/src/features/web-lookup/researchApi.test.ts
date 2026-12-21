@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { cancelResearchRun } from "./researchApi";
+import { cancelResearchRun, loadResearchRun } from "./researchApi";
 
 function payload(overrides: Record<string, unknown> = {}) {
   return {
@@ -43,6 +43,25 @@ function okJson(value: Record<string, unknown>) {
   } as Response;
 }
 
+describe("conditional research reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reuses only the matching active snapshot on an empty poll", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(okJson(payload()))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(okJson(payload({ id: "other" })))
+      .mockResolvedValueOnce(okJson(payload({ version: 3, status: "completed" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const first = await loadResearchRun("web_lookup_cancel");
+    expect(await loadResearchRun(first.run_id, { previous: first })).toBe(first);
+    expect(fetchMock.mock.calls[1][0]).toMatch(/observed_version=2$/);
+    expect((await loadResearchRun("other", { previous: first })).run_id).toBe("other");
+    expect(fetchMock.mock.calls[2][0]).not.toContain("observed_version");
+    expect((await loadResearchRun(first.run_id, { previous: first })).status).toBe("completed");
+  });
+});
+
 describe("cancelResearchRun", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -78,8 +97,8 @@ describe("cancelResearchRun", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
       "/research-runs/web_lookup_cancel/cancel",
-      "/research-runs/web_lookup_cancel",
-      "/research-runs/web_lookup_cancel",
+      "/research-runs/web_lookup_cancel?observed_version=2",
+      "/research-runs/web_lookup_cancel?observed_version=3",
     ]);
   });
 

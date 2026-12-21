@@ -16,6 +16,16 @@ from src.infrastructure.sqlite.database import (
 from src.repositories.runtime_repository import RuntimeRepository
 
 
+def test_current_database_can_reopen_while_a_writer_is_active(tmp_path):
+    db = RuntimeDatabase(tmp_path / "reopen.db")
+    db.initialize()
+    with db.connect() as writer, db.connect() as reader:
+        writer.execute("BEGIN IMMEDIATE")
+        reader.execute("PRAGMA busy_timeout = 0")
+        apply_migrations(reader)
+        assert reader.execute("SELECT value FROM runtime_meta WHERE key='schema_version'").fetchone()[0] == str(SCHEMA_VERSION)
+
+
 def test_runtime_database_initializes_core_tables(tmp_path):
     db_path = tmp_path / "runtime.db"
     database = RuntimeDatabase(db_path)
