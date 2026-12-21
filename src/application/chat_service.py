@@ -658,8 +658,16 @@ class ChatService:
             existing.assistant_message if existing else "", command.partial_reply,
         ) if is_continuation else ""
 
-    def _preparation_web_context(self, authorized_context: str, web_tools: WebToolTrace) -> str:
-        return "\n\n".join(part for part in (authorized_context, web_tools.context_block()) if part.strip())
+    @staticmethod
+    def _preparation_web_context(authorized_context: str, web_tools: WebToolTrace) -> str:
+        # A selected run can be read again on a follow-up. Only collapse an
+        # identical whole block, including URLs, read IDs and evidence labels.
+        live = web_tools.context_block()
+        if not authorized_context.strip():
+            return live
+        if not live.strip() or authorized_context == live:
+            return authorized_context
+        return authorized_context + "\n\n" + live
 
     def _preparation_disclosure(
         self, authorized_rag: dict[str, Any], web_context: str, plan: PedagogyTurnPlan,

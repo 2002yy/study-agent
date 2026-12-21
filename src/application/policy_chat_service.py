@@ -532,11 +532,9 @@ class ExternalDataPolicyChatService(ChatService):
                 command, thread.id, turn_id, route=route, context_blocks=context_blocks,
                 disclosed=disclosed, attachment_material=selected_attachment_material,
             )
-            if web_use.run_tools and (
-                task_contract.task_intent == "research"
-                or web_tools.to_dict().get("recovery") is not None
-            ):
-                recovery = web_tools.to_dict().get("recovery") or {}
+            recovery = rag["web_tools"].get("recovery")
+            if web_use.run_tools and (task_contract.task_intent == "research" or recovery is not None):
+                recovery = recovery or {}
                 if recovery.get("query"):
                     context_blocks.append(
                         "本轮实际研究主题（搜索线索，不是证据）："

@@ -428,15 +428,17 @@ class WebLookupService:
             }
             for item in evidence_items
         ]
+        recovery = recovery_summary(calls)
+        dispositions = (recovery or {}).get("candidate_dispositions", [])
         context = {
             **run.research_context,
             "source_truth_version": 2,
-            "candidate_dispositions": (recovery_summary(calls) or {}).get("candidate_dispositions", []),
-            "candidate_funnel": candidate_funnel(calls, (recovery_summary(calls) or {}).get("candidate_dispositions", [])),
+            "candidate_dispositions": dispositions,
+            "candidate_funnel": candidate_funnel(calls, dispositions),
             "tool_trace": {
                 "calls": display_calls,
                 "evidence_calls": evidence_calls,
-                "recovery": recovery_summary(calls),
+                "recovery": recovery,
                 "evidence_status": (
                     "read_backed"
                     if evidence_calls
