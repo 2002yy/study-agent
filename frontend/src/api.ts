@@ -766,16 +766,26 @@ export async function loadResearchQueue(threadId: string): Promise<{ messages: A
 }
 
 export async function completeResearchFollowup(runId: string, requestId: string, turnId: string): Promise<WebLookupRunResponse> {
-  const confirm = () => requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(requestId)}/complete`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ turn_id: turnId }),
-  });
-  try {
-    return await confirm();
-  } catch (error) {
-    // Replay only this idempotent receipt, never the chat submission.
-    if (error instanceof TypeError || (error instanceof Error && /^5\d\d\b/.test(error.message))) return confirm();
-    throw error;
+  const path = `/research-runs/${encodeURIComponent(runId)}`;
+  const receipt = `${path}/queue/${encodeURIComponent(requestId)}/complete`;
+  let lastFailure: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await requestJson<WebLookupRunResponse>(receipt, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ turn_id: turnId }),
+      });
+    } catch (error) {
+      if (!(error instanceof TypeError || (error instanceof Error && /^5\d\d\b/.test(error.message)))) throw error;
+      lastFailure = error;
+    }
   }
+  // A saved answer can outlive both lost receipts. Check once without another write.
+  const run = await requestJson<WebLookupRunResponse>(path, { cache: "no-store" });
+  const queue = run.research_context?.conversation_queue;
+  if (run.id === runId && Array.isArray(queue) && queue.some(item =>
+    item?.id === requestId && item.status === "completed" && item.turn_id === turnId
+  )) return run;
+  throw lastFailure;
 }
 
 export type ChatTurnCancelOutcome =

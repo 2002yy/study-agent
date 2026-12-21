@@ -21,28 +21,29 @@ def _dump(value: Any) -> str:
 
 
 def completed_turns_by_root(
-    connection: sqlite3.Connection, thread_id: str, roots: list[str],
-) -> dict[str, sqlite3.Row]:
+    connection: sqlite3.Connection, roots: list[tuple[str, str]],
+) -> dict[tuple[str, str], sqlite3.Row]:
     """Resolve saved answers in one query, even across several failed retries."""
     if not roots:
         return {}
     # UNION also terminates on cyclic legacy links. Never walk across threads.
     rows = connection.execute(
         """
-        WITH RECURSIVE chain(root, id) AS (
-            SELECT t.id, t.id FROM json_each(?) r JOIN chat_turns t ON t.id = r.value
-            WHERE t.thread_id = ?
+        WITH RECURSIVE chain(thread_id, root, id) AS (
+            SELECT t.thread_id, t.id, t.id FROM json_each(?) r
+            JOIN chat_turns t ON t.id = json_extract(r.value, '$[1]')
+            WHERE t.thread_id = json_extract(r.value, '$[0]')
             UNION
-            SELECT c.root, t.id FROM chain c JOIN chat_turns t ON t.parent_turn_id = c.id
-            WHERE t.thread_id = ?
+            SELECT c.thread_id, c.root, t.id FROM chain c
+            JOIN chat_turns t ON t.parent_turn_id = c.id AND t.thread_id = c.thread_id
         )
-        SELECT c.root, t.id, t.user_message, t.attachment_refs
+        SELECT c.thread_id, c.root, t.id, t.user_message, t.attachment_refs
         FROM chain c JOIN chat_turns t ON t.id = c.id
         WHERE t.status = 'completed' ORDER BY t.created_at, t.id
         """,
-        (_dump(roots), thread_id, thread_id),
+        (_dump(roots),),
     )
-    return {row["root"]: row for row in rows}
+    return {(row["thread_id"], row["root"]): row for row in rows}
 
 
 def _load_object(raw: str) -> dict[str, Any]:
@@ -1105,7 +1106,8 @@ class RuntimeRepository:
 
     def completed_answer_id(self, thread_id: str, turn_id: str) -> str | None:
         with self.database.connect() as connection:
-            row = completed_turns_by_root(connection, thread_id, [turn_id]).get(turn_id)
+            root = (thread_id, turn_id)
+            row = completed_turns_by_root(connection, [root]).get(root)
         return str(row["id"]) if row else None
 
     def get_chat_turn(self, turn_id: str) -> ChatTurn | None:

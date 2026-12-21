@@ -26,6 +26,7 @@ from src.application.runtime_repository import (
 from src.application.chat_service import ChatService
 from src.web.research.read_preview import unverified_read_previews
 from src.application.web_lookup_service import WebLookupService
+from src.domain.runtime_entities import WebLookupRun
 
 router = APIRouter(tags=["web-lookup"])
 WebLookupServiceDependency = Annotated[
@@ -44,12 +45,32 @@ STEP_IDLE_TIMEOUT_SECONDS = 300.0
 STEP_HEARTBEAT_SECONDS = 10.0
 
 
-def _response(run, *, can_resume: bool = False) -> WebLookupRunResponse:
-    return WebLookupRunResponse(
-        **asdict(run),
-        can_resume=can_resume,
-        unverified_read_excerpts=unverified_read_previews(run.selected_sources),
-    )
+def _responses(
+    service: WebLookupService, runs: list[WebLookupRun], *, can_resume: bool = False,
+) -> list[WebLookupRunResponse]:
+    responses = [
+        WebLookupRunResponse(
+            **asdict(run),
+            can_resume=can_resume,
+            unverified_read_excerpts=unverified_read_previews(run.selected_sources),
+        )
+        for run in runs
+    ]
+    # Resolve a whole page together, on response copies only. The research
+    # worker and the live step feed continue to read the original checkpoint.
+    queue = [
+        (item.owner_thread_id, entry)
+        for item in responses if item.owner_thread_id
+        for entry in item.research_context.get("conversation_queue", [])
+        if isinstance(entry, dict)
+    ]
+    if queue:
+        service.repository.project_followups(queue)
+    return responses
+
+
+def _response(service: WebLookupService, run: WebLookupRun, *, can_resume: bool = False) -> WebLookupRunResponse:
+    return _responses(service, [run], can_resume=can_resume)[0]
 
 
 def _not_found_or_conflict(exc: ValueError) -> HTTPException:
@@ -65,7 +86,7 @@ def create_research_run(
 ) -> WebLookupRunResponse:
     try:
         return _response(
-            service.create(
+            service, service.create(
                 request.query,
                 max_items=request.max_items,
                 owner_thread_id=request.owner_thread_id,
@@ -103,7 +124,7 @@ def list_research_runs(
     limit: int = 20,
 ) -> WebLookupRunListResponse:
     return WebLookupRunListResponse(
-        runs=[_response(run) for run in service.list(limit=limit)]
+        runs=_responses(service, service.list(limit=limit))
     )
 
 
@@ -130,10 +151,7 @@ def cancel_research_runs_for_turn(
 ) -> WebLookupRunListResponse:
     try:
         return WebLookupRunListResponse(
-            runs=[
-                _response(run)
-                for run in service.cancel_owned_by_turn(turn_id, wait_seconds=5.0)
-            ]
+            runs=_responses(service, service.cancel_owned_by_turn(turn_id, wait_seconds=5.0))
         )
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
@@ -151,7 +169,7 @@ def get_research_run(
             run.status == "pending"
             or (run.status == "running" and service.repository.operation_is_stale(run))
         )
-        return _response(run, can_resume=can_resume)
+        return _response(service, run, can_resume=can_resume)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -266,7 +284,7 @@ def _retry_or_resume_autonomous(
     kind = str(context.get("run_kind") or "") if isinstance(context, dict) else ""
     if kind == "autonomous_research" and chat_service is not None:
         chat_service.resume_research_run(run)
-        return _response(service.get(run_id))
+        return _response(service, service.get(run_id))
     raise ValueError(
         "旧研究任务不能续跑：请新建研究，或在聊天中用“继续研究”继承已读资料。"
     )
@@ -303,7 +321,7 @@ def cancel_research_run(
     operation_id: str | None = None,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.cancel(run_id, operation_id=operation_id) if operation_id else service.cancel(run_id))
+        return _response(service, service.cancel(run_id, operation_id=operation_id) if operation_id else service.cancel(run_id))
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
@@ -333,7 +351,7 @@ def steer_research_run(
             attachment_material = attachment_service.attachment_material(thread_id, request.attachment_ids)
             if {item["attachment_id"] for item in attachment_material} != set(selected_ids):
                 raise ValueError("附件正文已失效，请重新选择")
-        return _response(service.steer(
+        return _response(service, service.steer(
             run_id,
             operation_id=request.operation_id,
             content=request.content,
@@ -364,7 +382,7 @@ def queue_research_followup(run_id: str, request: ResearchQueueRequest, service:
             )
             if {ref["attachment_id"] for ref in attachment_refs} != set(selected_ids):
                 raise ValueError("附件状态已变化，请重新选择")
-        return _response(service.repository.queue_followup(
+        return _response(service, service.repository.queue_followup(
             run_id, content=request.content, request_id=request.request_id,
             operation_id=request.operation_id,
             attachment_refs=attachment_refs,
@@ -376,6 +394,6 @@ def queue_research_followup(run_id: str, request: ResearchQueueRequest, service:
 @router.post("/research-runs/{run_id}/queue/{request_id}/complete", response_model=WebLookupRunResponse)
 def complete_research_followup(run_id: str, request_id: str, request: ResearchQueueCompleteRequest, service: WebLookupServiceDependency) -> WebLookupRunResponse:
     try:
-        return _response(service.repository.complete_followup(run_id, request_id=request_id, turn_id=request.turn_id))
+        return _response(service, service.repository.complete_followup(run_id, request_id=request_id, turn_id=request.turn_id))
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc

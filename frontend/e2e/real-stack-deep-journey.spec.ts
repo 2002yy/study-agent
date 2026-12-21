@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 /**
  * S2-C4: the deep-research user journey on the real stack.
@@ -265,6 +265,14 @@ test("two reconnected tabs share one supplement and the next round receives it",
 });
 
 test("lost queue acknowledgement restores the same attachment answer across tabs", async ({ page, context }) => {
+  await verifyQueueRecovery(page, context, "lost-response");
+});
+
+test("lost queue requests recover from saved answers without writing a receipt", async ({ page, context }) => {
+  await verifyQueueRecovery(page, context, "lost-requests");
+});
+
+async function verifyQueueRecovery(page: Page, context: BrowserContext, failure: "lost-response" | "lost-requests") {
   await page.goto("/");
   await send(page, QUERY);
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible({ timeout: 20_000 });
@@ -298,8 +306,14 @@ test("lost queue acknowledgement restores the same attachment answer across tabs
   context.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith("/chat/stream")) submissions.push(request.postDataJSON());
   });
-  const receipts: { version: number; turnId: string }[] = [];
-  await page.route("**/queue/queue_delivery/complete", async route => {
+  const receipts: { version?: number; turnId: string }[] = [];
+  const version = (await queued.json()).version;
+  await context.route("**/queue/queue_delivery/complete", async route => {
+    if (failure === "lost-requests") {
+      receipts.push({ turnId: route.request().postDataJSON().turn_id });
+      await route.abort("failed");
+      return;
+    }
     // Commit the first receipt on the server, then lose its response on the wire.
     const result = await route.fetch();
     expect(result.ok()).toBe(true);
@@ -322,8 +336,16 @@ test("lost queue acknowledgement restores the same attachment answer across tabs
   expect(submissions).toHaveLength(1);
   expect(submissions[0].turn_id).toBe("turn_queue_delivery");
   expect(submissions[0].attachment_ids.sort()).toEqual(ids);
-  expect((await run(page, id)).version).toBe(receipts[0].version);
-});
+  const detail = await run(page, id);
+  const list = await (await page.request.get(`${API}/research-runs`)).json();
+  const listed = list.runs.find((entry: { id: string }) => entry.id === id);
+  expect(detail.version).toBe(failure === "lost-requests" ? version : version + 1);
+  expect(detail.research_context.conversation_queue).toMatchObject([
+    { id: "queue_delivery", status: "completed", turn_id: "turn_queue_delivery" },
+  ]);
+  expect(listed.research_context.conversation_queue).toEqual(detail.research_context.conversation_queue);
+  expect(receipts).toHaveLength(failure === "lost-requests" ? 4 : 3);
+}
 
 test("offline reads recover automatically without replaying a queued question", async ({ page, context }) => {
   await page.goto("/");

@@ -8,7 +8,9 @@ from fastapi import HTTPException
 from src.api.models.chat import ChatRequest
 from src.api.models.news import ResearchQueueRequest
 from src.api.routes.chat_routes import _chat_command, turn_status_endpoint
-from src.api.routes.web_lookup_routes import queue_research_followup
+from src.api.routes.web_lookup_routes import (
+    get_research_run, list_research_runs, pending_research_followups, queue_research_followup,
+)
 from src.application.chat_service import ChatCommand, ChatService
 from src.application.web_lookup_service import WebLookupService
 from src.domain.runtime_entities import ChatTurn
@@ -134,6 +136,7 @@ def test_text_only_or_wrong_file_turn_does_not_complete_queued_file_question(que
     with runtime.database.connect() as connection:
         connection.execute("UPDATE chat_turns SET attachment_refs = ? WHERE id = 'turn_queue1'", (json.dumps(wrong_refs),))
     assert len(repository.pending_followups("thread-a")) == 1
+    assert get_research_run(run.id, service).research_context["conversation_queue"][0]["status"] == "pending"
     with pytest.raises(ValueError, match="matching attachments"):
         repository.complete_followup(run.id, request_id="queue1", turn_id="turn_queue1")
 
@@ -200,3 +203,35 @@ def test_duplicate_queue_ack_does_not_change_version(queued_context):
     assert again.version == first.version
     with pytest.raises(ValueError):
         repository.complete_followup(run.id, request_id="queue_x", turn_id="another")
+
+
+def test_unconfirmed_delivery_is_consistent_across_reads_without_mutating_the_run(queued_context):
+    runtime, _, repository, service, run = queued_context
+    other = service.create("second session", owner_thread_id="thread-b")
+    for target in (run, other):
+        repository.queue_followup(target.id, content="same", request_id="shared")
+    before = repository.queue_followup(run.id, content="same", request_id="next")
+    runtime.add_chat_turn(ChatTurn(
+        id="turn_shared", thread_id="thread-a", status="failed", user_message="same",
+    ))
+    runtime.add_chat_turn(ChatTurn(
+        id="retry", parent_turn_id="turn_shared", thread_id="thread-a", status="completed",
+        user_message="same", assistant_message="saved",
+    ))
+
+    detail = get_research_run(run.id, service)
+    listed = {item.id: item for item in list_research_runs(service).runs}
+    visible = detail.research_context["conversation_queue"]
+    assert [(item["status"], item.get("turn_id")) for item in visible] == [
+        ("completed", "retry"), ("pending", None),
+    ]
+    assert listed[run.id].research_context["conversation_queue"] == visible
+    assert listed[other.id].research_context["conversation_queue"][0]["status"] == "pending"
+    assert [m["id"] for m in pending_research_followups("thread-a", service)["messages"]] == ["next"]
+    assert [m["id"] for m in pending_research_followups("thread-b", service)["messages"]] == ["shared"]
+    assert detail.version == listed[run.id].version == before.version
+    assert repository.get(run.id) == before
+    # A real receipt may still arrive later. It is the only write.
+    delivered = repository.complete_followup(run.id, request_id="shared", turn_id="retry")
+    assert delivered.version == before.version + 1
+    assert delivered.research_context["conversation_queue"] == visible

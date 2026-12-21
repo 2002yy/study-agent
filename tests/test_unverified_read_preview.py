@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from src.api.routes.web_lookup_routes import _response
+from src.api.routes.web_lookup_routes import get_research_run
+from src.application.web_lookup_service import WebLookupService
 from src.domain.runtime_entities import WebLookupRun
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.web_lookup_repository import WebLookupRepository
@@ -35,7 +36,7 @@ def test_projection_keeps_read_excerpts_separate_from_official_publication(tmp_p
             stop_reason="sources_read",
         )
     )
-    response = _response(run)
+    response = get_research_run(run.id, WebLookupService(repository, object()))
     assert len(response.unverified_read_excerpts) == 1
     assert response.unverified_read_excerpts[0]["kind"] == "read_excerpt_unverified"
     assert response.unverified_read_excerpts[0]["excerpt"] == text[:240]

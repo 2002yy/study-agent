@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import sqlite3
 import time
 from typing import Any
 
@@ -838,7 +839,7 @@ class WebLookupRepository:
         )
 
     @staticmethod
-    def _matches_delivery(entry: dict[str, Any], turn: Any) -> bool:
+    def _matches_delivery(entry: dict[str, Any], turn: sqlite3.Row | None) -> bool:
         if turn is None or turn["user_message"].strip() != entry["content"]:
             return False
 
@@ -846,6 +847,28 @@ class WebLookupRepository:
             return sorted((ref["attachment_id"], ref["content_hash"]) for ref in refs)
 
         return binding(entry.get("attachment_refs", [])) == binding(json.loads(turn["attachment_refs"] or "[]"))
+
+    def project_followups(
+        self, entries: builtins.list[tuple[str, dict[str, Any]]],
+        *, connection: sqlite3.Connection | None = None,
+    ) -> None:
+        """Annotate detached queue entries only. A read is never a durable receipt."""
+        pending = [
+            ((thread, "turn_" + entry["id"]), entry) for thread, entry in entries
+            if thread and entry.get("status") == "pending" and entry.get("id")
+        ]
+        if not pending:
+            return
+        roots = [root for root, _ in pending]
+        if connection is None:
+            with self.database.connect() as reader:
+                answers = completed_turns_by_root(reader, roots)
+        else:
+            answers = completed_turns_by_root(connection, roots)
+        for root, entry in pending:
+            turn = answers.get(root)
+            if turn is not None and self._matches_delivery(entry, turn):
+                entry.update(status="completed", turn_id=turn["id"])
 
     def pending_followups(self, thread_id: str) -> builtins.list[dict[str, Any]]:
         with self.database.connect() as connection:
@@ -859,11 +882,8 @@ class WebLookupRepository:
                 """, (thread_id,),
             )
             entries = [{**json.loads(row["entry"]), "run_id": row["run_id"]} for row in rows]
-            answers = completed_turns_by_root(connection, thread_id, ["turn_" + entry["id"] for entry in entries])
-        return [
-            entry for entry in entries
-            if not self._matches_delivery(entry, answers.get("turn_" + entry["id"]))
-        ]
+            self.project_followups([(thread_id, entry) for entry in entries], connection=connection)
+        return [entry for entry in entries if entry["status"] == "pending"]
 
     def queue_followup(
         self, run_id: str, *, content: str, request_id: str,
@@ -910,8 +930,8 @@ class WebLookupRepository:
             if entry is None:
                 raise ValueError("Queued follow-up not found")
             with self.database.connect() as connection:
-                root = "turn_" + request_id
-                turn = completed_turns_by_root(connection, run.owner_thread_id or "", [root]).get(root)
+                root = (run.owner_thread_id or "", "turn_" + request_id)
+                turn = completed_turns_by_root(connection, [root]).get(root)
                 if turn is None or turn["id"] != turn_id or turn["user_message"].strip() != entry["content"]:
                     raise ValueError("Follow-up delivery requires a completed matching turn")
                 if not self._matches_delivery(entry, turn):
