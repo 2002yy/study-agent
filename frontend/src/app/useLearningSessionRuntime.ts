@@ -219,6 +219,9 @@ export function useLearningSessionRuntime(options: {
     onResearchRunDiscovered: options.evidence.onResearchRunDiscovered,
   });
 
+  // A cached route and its restored detail use undefined and null for the
+  // same missing turn. Refresh again when a committed answer actually arrives.
+  const resumeTurnId = chatController.lastChat?.turn_id ?? chatController.restoredAnswerId ?? null;
   useEffect(() => {
     const sessionId = chatController.threadId;
     if (!sessionId) {
@@ -245,7 +248,7 @@ export function useLearningSessionRuntime(options: {
     return () => controller.abort();
   }, [
     chatController.threadId,
-    chatController.lastChat?.turn_id,
+    resumeTurnId,
     learningClosureRunId,
     learningResumeRefreshRevision,
   ]);
