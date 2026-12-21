@@ -20,6 +20,31 @@ def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def completed_turns_by_root(
+    connection: sqlite3.Connection, thread_id: str, roots: list[str],
+) -> dict[str, sqlite3.Row]:
+    """Resolve saved answers in one query, even across several failed retries."""
+    if not roots:
+        return {}
+    # UNION also terminates on cyclic legacy links. Never walk across threads.
+    rows = connection.execute(
+        """
+        WITH RECURSIVE chain(root, id) AS (
+            SELECT t.id, t.id FROM json_each(?) r JOIN chat_turns t ON t.id = r.value
+            WHERE t.thread_id = ?
+            UNION
+            SELECT c.root, t.id FROM chain c JOIN chat_turns t ON t.parent_turn_id = c.id
+            WHERE t.thread_id = ?
+        )
+        SELECT c.root, t.id, t.user_message, t.attachment_refs
+        FROM chain c JOIN chat_turns t ON t.id = c.id
+        WHERE t.status = 'completed' ORDER BY t.created_at, t.id
+        """,
+        (_dump(roots), thread_id, thread_id),
+    )
+    return {row["root"]: row for row in rows}
+
+
 def _load_object(raw: str) -> dict[str, Any]:
     loaded = json.loads(raw or "{}")
     return loaded if isinstance(loaded, dict) else {}
@@ -1077,6 +1102,11 @@ class RuntimeRepository:
         if completed is None:
             raise ValueError(f"Chat turn not found after completion: {turn_id}")
         return completed
+
+    def completed_answer_id(self, thread_id: str, turn_id: str) -> str | None:
+        with self.database.connect() as connection:
+            row = completed_turns_by_root(connection, thread_id, [turn_id]).get(turn_id)
+        return str(row["id"]) if row else None
 
     def get_chat_turn(self, turn_id: str) -> ChatTurn | None:
         with self.database.connect() as connection:

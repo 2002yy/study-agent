@@ -875,11 +875,24 @@ export function useChatController(options: ControllerOptions) {
       }
     }
     if (sessionEpoch.current !== epoch || sendingRef.current) return;
-    if (existing?.status === "completed") {
-      try { await completeResearchFollowup(runId, id, turnId); }
+    const saved = existing?.status === "completed" ? turnId : existing?.completed_retry_turn_id;
+    if (saved) {
+      // A different tab may have answered a retry. Confirm that exact turn,
+      // then restore the server transcript without discarding the local draft.
+      try { await completeResearchFollowup(runId, id, saved); }
       catch { retain("回答已保存，尚未确认排队记录。再次点击只会核对状态。"); return; }
-      if (sessionEpoch.current !== epoch) return;
-      setMessages(current => current.filter(item => item.researchQueued?.id !== id));
+      const sessionId = state.activeChatThreadId;
+      if (sessionEpoch.current !== epoch || !sessionId) return;
+      const detail = await loadSessionDetail(sessionId).catch(() => null);
+      if (sessionEpoch.current !== epoch || sendingRef.current) return;
+      if (detail?.session_id === sessionId &&
+          detail.turns?.some(turn => turn.turn_id === saved && turn.status === "completed")) {
+        applySessionDetail(detail, true);
+      } else retain("回答已保存，请重新打开会话查看。");
+      return;
+    }
+    if (existing?.status === "superseded") {
+      retain("原问题已有新版本，请重新打开会话查看。");
       return;
     }
     if (existing && ["pending", "streaming"].includes(existing.status)) {
@@ -907,10 +920,8 @@ export function useChatController(options: ControllerOptions) {
       onCompleted: async deliveredTurn => {
         const deliveryEpoch = sessionEpoch.current;
         try { await completeResearchFollowup(runId, id, deliveredTurn); }
-        catch (error) {
-          if (sessionEpoch.current === deliveryEpoch) options.setOperationError(
-            `回答已完成，但排队记录尚未确认：${error instanceof Error ? error.message : "未知错误"}`
-          );
+        catch {
+          if (sessionEpoch.current === deliveryEpoch) options.setOperationError("回答已保存，排队记录暂未同步，无需重新发送。");
         }
       },
     });

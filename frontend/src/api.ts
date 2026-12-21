@@ -766,9 +766,16 @@ export async function loadResearchQueue(threadId: string): Promise<{ messages: A
 }
 
 export async function completeResearchFollowup(runId: string, requestId: string, turnId: string): Promise<WebLookupRunResponse> {
-  return requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(requestId)}/complete`, {
+  const confirm = () => requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(requestId)}/complete`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ turn_id: turnId }),
   });
+  try {
+    return await confirm();
+  } catch (error) {
+    // Replay only this idempotent receipt, never the chat submission.
+    if (error instanceof TypeError || (error instanceof Error && /^5\d\d\b/.test(error.message))) return confirm();
+    throw error;
+  }
 }
 
 export type ChatTurnCancelOutcome =
@@ -787,6 +794,7 @@ export type ChatTurnCancelResponse = {
 
 export type ChatTurnStatusResponse = {
   turn_id: string;
+  completed_retry_turn_id?: string | null;
   status: string;
   operation_id?: string | null;
   cancel_requested_at?: string | null;

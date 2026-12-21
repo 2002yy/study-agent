@@ -264,6 +264,67 @@ test("two reconnected tabs share one supplement and the next round receives it",
   expect((await latestRun(page)).id).toBe(id);
 });
 
+test("lost queue acknowledgement restores the same attachment answer across tabs", async ({ page, context }) => {
+  await page.goto("/");
+  await send(page, QUERY);
+  await expect(answerMessage(page, "DEEP-ANSWER-OK")).toBeVisible({ timeout: 20_000 });
+  const id = await storedRunId(page);
+  const live = await run(page, id);
+  const files = [
+    { name: "first-evidence.txt", mimeType: "text/plain", buffer: Buffer.from("项目 A 的编号是 AX7-2048。") },
+    { name: "second-evidence.txt", mimeType: "text/plain", buffer: Buffer.from("项目 B 的编号是 BY9-4096。") },
+  ];
+  await page.locator('.composer-attachments input[type="file"]').setInputFiles(files);
+  for (const file of files) {
+    await expect(page.getByRole("button", { name: `取消选择附件 ${file.name}`, exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+  }
+  const response = await page.request.get(`${API}/sessions/${live.owner_thread_id}/attachments`);
+  const ids = (await response.json()).attachments.map((a: { id: string }) => a.id).sort();
+  expect(ids).toHaveLength(2);
+  const queued = await page.request.post(`${API}/research-runs/${id}/queue`, { data: {
+    request_id: "queue_delivery", content: "请从本轮选择的两份附件中读取并列出两个项目编号。", attachment_ids: ids,
+  } });
+  expect(queued.ok()).toBe(true);
+
+  const peer = await context.newPage();
+  await Promise.all([page.reload(), peer.goto("/")]);
+  const button = (tab: Page) => tab.getByRole("button", { name: "发送排队问题" });
+  await expect(button(page)).toBeVisible();
+  await expect(button(peer)).toBeVisible();
+  const draft = peer.getByLabel("输入学习问题");
+  await draft.fill("未发送的草稿");
+  const submissions: { turn_id: string; attachment_ids: string[] }[] = [];
+  context.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/chat/stream")) submissions.push(request.postDataJSON());
+  });
+  const receipts: { version: number; turnId: string }[] = [];
+  await page.route("**/queue/queue_delivery/complete", async route => {
+    // Commit the first receipt on the server, then lose its response on the wire.
+    const result = await route.fetch();
+    expect(result.ok()).toBe(true);
+    receipts.push({ version: (await result.json()).version, turnId: route.request().postDataJSON().turn_id });
+    if (receipts.length === 1) await route.abort("failed");
+    else await route.fulfill({ response: result });
+  });
+  await button(page).click();
+  const answer = (tab: Page) => answerMessage(tab, /AX7-2048.*BY9-4096/);
+  await expect(answer(page)).toBeVisible();
+  await expect.poll(() => receipts.length).toBe(2);
+  expect(receipts[1]).toEqual(receipts[0]);
+  await button(peer).click();
+  await expect(answer(peer)).toBeVisible();
+  await expect(draft).toHaveValue("未发送的草稿");
+  await expect(button(peer)).toHaveCount(0);
+  await page.reload();
+  await expect(answer(page)).toBeVisible();
+  await expect(button(page)).toHaveCount(0);
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].turn_id).toBe("turn_queue_delivery");
+  expect(submissions[0].attachment_ids.sort()).toEqual(ids);
+  expect((await run(page, id)).version).toBe(receipts[0].version);
+});
+
 test("offline reads recover automatically without replaying a queued question", async ({ page, context }) => {
   await page.goto("/");
   await send(page, QUERY);

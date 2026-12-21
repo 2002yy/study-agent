@@ -15,6 +15,7 @@ import {
   sendChatStream,
   steerResearchRun,
   queueResearchFollowup,
+  completeResearchFollowup,
   sendWechatMessage,
   sendWechatMessageStream,
   saveInteractiveState,
@@ -221,6 +222,13 @@ describe("sendChatStream", () => {
     await steerResearchRun("run-live", "use the diagram", { requestId: "steer-1", attachmentIds: ["att-1"] });
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ content: "use the diagram", request_id: "steer-1", attachment_ids: ["att-1"] });
+  });
+
+  it.each([409, 503])("replays only a transient queue receipt failure (%s)", async status => {
+    const fetchMock = vi.fn(async () => new Response("failure", { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(completeResearchFollowup("run", "queued", "saved")).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(status === 503 ? 2 : 1);
   });
 
   it("saves attachments with the queued question identity", async () => {

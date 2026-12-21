@@ -112,6 +112,7 @@ class CancelTurnResponse(BaseModel):
 
 class TurnStatusResponse(BaseModel):
     turn_id: str
+    completed_retry_turn_id: str | None = None
     status: str
     operation_id: str | None = None
     cancel_requested_at: str | None = None

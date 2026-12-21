@@ -15,6 +15,7 @@ from typing import Any
 
 from src.domain.runtime_entities import WebLookupRun, new_id, parse_utc_timestamp as _parse_timestamp, utc_now
 from src.infrastructure.sqlite.database import RuntimeDatabase
+from src.repositories.runtime_repository import completed_turns_by_root
 from src.web.research.failure_contracts import require_research_stop_reason
 from src.web.research_contract import ResearchOperationConflict
 from src.web.research.steering import (
@@ -836,32 +837,33 @@ class WebLookupRepository:
             "Steering write conflicted with a concurrent checkpoint; retry with the same request_id"
         )
 
+    @staticmethod
+    def _matches_delivery(entry: dict[str, Any], turn: Any) -> bool:
+        if turn is None or turn["user_message"].strip() != entry["content"]:
+            return False
+
+        def binding(refs: builtins.list[dict[str, Any]]) -> builtins.list[tuple[str, str]]:
+            return sorted((ref["attachment_id"], ref["content_hash"]) for ref in refs)
+
+        return binding(entry.get("attachment_refs", [])) == binding(json.loads(turn["attachment_refs"] or "[]"))
+
     def pending_followups(self, thread_id: str) -> builtins.list[dict[str, Any]]:
         with self.database.connect() as connection:
+            connection.execute("BEGIN")
             rows = connection.execute(
                 """
                 SELECT r.id AS run_id, j.value AS entry
                 FROM web_lookup_runs r, json_each(r.research_context, '$.conversation_queue') j
                 WHERE r.owner_thread_id = ? AND json_extract(j.value, '$.status') = 'pending'
-                AND NOT EXISTS (
-                    SELECT 1 FROM chat_turns t WHERE t.thread_id = r.owner_thread_id
-                    AND t.status = 'completed'
-                    AND (t.id = 'turn_' || json_extract(j.value, '$.id') OR t.parent_turn_id = 'turn_' || json_extract(j.value, '$.id'))
-                    AND trim(t.user_message) = json_extract(j.value, '$.content')
-                    AND json_array_length(t.attachment_refs) = json_array_length(COALESCE(json_extract(j.value, '$.attachment_refs'), '[]'))
-                    AND NOT EXISTS (
-                        SELECT 1 FROM json_each(t.attachment_refs) a
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM json_each(j.value, '$.attachment_refs') q
-                            WHERE json_extract(a.value, '$.attachment_id') = json_extract(q.value, '$.attachment_id')
-                            AND json_extract(a.value, '$.content_hash') = json_extract(q.value, '$.content_hash')
-                        )
-                    )
-                )
                 ORDER BY r.created_at, r.id, j.key
                 """, (thread_id,),
-            ).fetchall()
-        return [{**json.loads(row["entry"]), "run_id": row["run_id"]} for row in rows]
+            )
+            entries = [{**json.loads(row["entry"]), "run_id": row["run_id"]} for row in rows]
+            answers = completed_turns_by_root(connection, thread_id, ["turn_" + entry["id"] for entry in entries])
+        return [
+            entry for entry in entries
+            if not self._matches_delivery(entry, answers.get("turn_" + entry["id"]))
+        ]
 
     def queue_followup(
         self, run_id: str, *, content: str, request_id: str,
@@ -908,13 +910,16 @@ class WebLookupRepository:
             if entry is None:
                 raise ValueError("Queued follow-up not found")
             with self.database.connect() as connection:
-                turn = connection.execute("SELECT * FROM chat_turns WHERE id = ?", (turn_id,)).fetchone()
-                if turn is None or turn["status"] != "completed" or turn["thread_id"] != run.owner_thread_id or turn["user_message"].strip() != entry["content"]:
+                root = "turn_" + request_id
+                turn = completed_turns_by_root(connection, run.owner_thread_id or "", [root]).get(root)
+                if turn is None or turn["id"] != turn_id or turn["user_message"].strip() != entry["content"]:
                     raise ValueError("Follow-up delivery requires a completed matching turn")
-                expected_refs = {(ref["attachment_id"], ref["content_hash"]) for ref in entry.get("attachment_refs", [])}
-                actual_refs = {(ref["attachment_id"], ref["content_hash"]) for ref in json.loads(turn["attachment_refs"] or "[]")}
-                if expected_refs != actual_refs:
+                if not self._matches_delivery(entry, turn):
                     raise ValueError("Follow-up delivery requires matching attachments")
+                if entry.get("status") == "completed":
+                    if entry.get("turn_id") != turn_id:
+                        raise ValueError("Follow-up already delivered to another turn")
+                    return run
                 entry["status"] = "completed"
                 entry["turn_id"] = turn_id
                 context["conversation_queue"] = queue

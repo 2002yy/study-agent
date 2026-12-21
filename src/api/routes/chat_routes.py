@@ -821,6 +821,10 @@ def turn_status_endpoint(
     _drain_queued_archive(session_service, turn.thread_id)
     return TurnStatusResponse(
         turn_id=turn_id,
+        completed_retry_turn_id=(
+            service.repository.completed_answer_id(turn.thread_id, turn_id)
+            if turn.status in {"superseded", "failed", "cancelled", "interrupted"} else None
+        ),
         status=turn.status,
         operation_id=turn.operation_id,
         cancel_requested_at=turn.cancel_requested_at,

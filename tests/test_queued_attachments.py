@@ -7,12 +7,14 @@ from fastapi import HTTPException
 
 from src.api.models.chat import ChatRequest
 from src.api.models.news import ResearchQueueRequest
-from src.api.routes.chat_routes import _chat_command
+from src.api.routes.chat_routes import _chat_command, turn_status_endpoint
 from src.api.routes.web_lookup_routes import queue_research_followup
+from src.application.chat_service import ChatCommand, ChatService
 from src.application.web_lookup_service import WebLookupService
 from src.domain.runtime_entities import ChatTurn
 from src.repositories.web_lookup_repository import WebLookupRepository
 from test_chat_attachment_binding import _context, _ready
+from test_chat_turn_cancellation import _dependencies
 
 
 @pytest.fixture
@@ -134,3 +136,67 @@ def test_text_only_or_wrong_file_turn_does_not_complete_queued_file_question(que
     assert len(repository.pending_followups("thread-a")) == 1
     with pytest.raises(ValueError, match="matching attachments"):
         repository.complete_followup(run.id, request_id="queue1", turn_id="turn_queue1")
+
+
+@pytest.mark.parametrize("initial", ["failed", "interrupted"])
+def test_lost_ack_recovers_nested_retry_and_replays_without_writes(queued_context, initial):
+    runtime, attachments, repository, service, run = queued_context
+    ready = _ready(attachments)
+    queue_research_followup(run.id, ResearchQueueRequest(
+        content="later", request_id="queue_chain", attachment_ids=[ready.id],
+    ), service)
+    refs = tuple(repository.pending_followups("thread-a")[0]["attachment_refs"])
+    for turn_id, parent, status in [
+        ("turn_queue_chain", None, initial),
+        ("child", "turn_queue_chain", "superseded"),
+        ("grandchild", "child", "completed"),
+    ]:
+        runtime.add_chat_turn(ChatTurn(
+            id=turn_id, thread_id="thread-a", user_message="later", parent_turn_id=parent,
+            status=status, attachment_refs=refs,
+        ))
+    reloaded = WebLookupRepository(runtime.database)
+    assert reloaded.pending_followups("thread-a") == []
+    chat = ChatService(runtime, _dependencies())
+    status = turn_status_endpoint("turn_queue_chain", chat, None)
+    assert status.completed_retry_turn_id == "grandchild"
+    with pytest.raises(ValueError, match="已经有保存的回答"):
+        chat.start_turn(ChatCommand(
+            user_input="later", thread_id="thread-a", turn_id="another-retry", retry_of_turn_id="turn_queue_chain",
+        ))
+    if initial == "interrupted":
+        with pytest.raises(ValueError, match="已经有保存的回答"):
+            chat.start_turn(ChatCommand(
+                user_input="later", thread_id="thread-a", continuation_of_turn_id="turn_queue_chain",
+            ))
+    assert runtime.get_chat_turn("another-retry") is None
+    assert runtime.get_chat_thread("thread-a").active_operation_id is None
+    first = reloaded.complete_followup(run.id, request_id="queue_chain", turn_id="grandchild")
+    replay = repository.complete_followup(run.id, request_id="queue_chain", turn_id="grandchild")
+    assert first.version == replay.version
+    assert replay.research_context["conversation_queue"][0]["turn_id"] == "grandchild"
+
+    # A deliberately new question with identical text is independent.
+    fresh = chat.start_turn(ChatCommand(user_input="later", thread_id="thread-a", turn_id="fresh"))
+    assert chat.complete_turn(fresh, "different answer").id == "fresh"
+    assert repository.pending_followups("thread-a") == []
+
+
+def test_same_text_cannot_confirm_a_different_queued_turn(queued_context):
+    runtime, _, repository, _, run = queued_context
+    repository.queue_followup(run.id, content="same", request_id="queue_x")
+    runtime.add_chat_turn(ChatTurn(id="unrelated", thread_id="thread-a", user_message="same", status="completed"))
+    with pytest.raises(ValueError, match="matching turn"):
+        repository.complete_followup(run.id, request_id="queue_x", turn_id="unrelated")
+    assert len(repository.pending_followups("thread-a")) == 1
+
+
+def test_duplicate_queue_ack_does_not_change_version(queued_context):
+    runtime, _, repository, _, run = queued_context
+    repository.queue_followup(run.id, content="later", request_id="queue_x")
+    runtime.add_chat_turn(ChatTurn(id="turn_queue_x", thread_id="thread-a", user_message="later", status="completed"))
+    first = repository.complete_followup(run.id, request_id="queue_x", turn_id="turn_queue_x")
+    again = repository.complete_followup(run.id, request_id="queue_x", turn_id="turn_queue_x")
+    assert again.version == first.version
+    with pytest.raises(ValueError):
+        repository.complete_followup(run.id, request_id="queue_x", turn_id="another")

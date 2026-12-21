@@ -559,10 +559,18 @@ class ChatService:
         thread = self.repository.acquire_chat_operation(
             thread_id, operation_id, settings_snapshot=settings_snapshot,
         )
-        reserved_existing = self._reserve_chat_turn(
-            command, existing, retry_parent, thread.id, turn_id, operation_id,
-            now=now,
-        )
+        try:
+            # Another tab can finish after validation but before we own the thread.
+            source = existing or retry_parent
+            if source and self.repository.completed_answer_id(thread.id, source.id):
+                raise ValueError("这个问题已经有保存的回答，请刷新会话查看。")
+            reserved_existing = self._reserve_chat_turn(
+                command, existing, retry_parent, thread.id, turn_id, operation_id,
+                now=now,
+            )
+        except Exception:
+            self.repository.release_chat_operation(thread_id, operation_id)
+            raise
         return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
 
     def _bind_preparation_skills(self, command: ChatCommand, parent: ChatTurn | None) -> ChatCommand:
@@ -959,7 +967,6 @@ class ChatService:
                 new_operation_id=operation_id,
             )
             if reassign is None:
-                self.repository.release_chat_operation(thread_id, operation_id)
                 raise ValueError(f"Chat turn cannot continue from current state: {turn_id}")
             reserved_existing = reassign
         return reserved_existing

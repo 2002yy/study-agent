@@ -185,6 +185,29 @@ describe("continuous research conversation", () => {
     await act(async () => { finish(); });
   });
 
+  it.each(["failed", "superseded", "completed"])("recovers a saved answer for a %s queue root without sending", async status => {
+    const saved = status === "completed" ? "turn_queued" : "retry2";
+    const { result } = controllerHarness(undefined, { activeChatThreadId: "chat-live" });
+    apiMocks.loadSessionDetail.mockResolvedValueOnce({ session_id: "chat-live", messages: [], turns: [] })
+      .mockResolvedValueOnce({
+        session_id: "chat-live",
+        messages: [{ role: "user", content: "follow up", turnId: saved }, { role: "assistant", content: "saved answer", turnId: saved }],
+        turns: [{ turn_id: saved, status: "completed", user_message: "follow up", assistant_message: "saved answer" }],
+      });
+    apiMocks.loadResearchQueue.mockResolvedValueOnce({ messages: [
+      { run_id: "run", id: "queued", content: "follow up", status: "pending" },
+    ] });
+    apiMocks.getChatTurnStatus.mockResolvedValue({
+      turn_id: "turn_queued", status, completed_retry_turn_id: status === "completed" ? null : saved,
+    });
+    await act(async () => { await result.current.hydrateSession("chat-live"); });
+    await act(async () => { await result.current.sendQueued("queued"); });
+    expect(apiMocks.completeResearchFollowup).toHaveBeenCalledExactlyOnceWith("run", "queued", saved);
+    expect(apiMocks.sendChatStream).not.toHaveBeenCalled();
+    expect(result.current.messages.some(m => m.role === "assistant" && m.content === "saved answer")).toBe(true);
+    expect(result.current.messages.some(m => m.researchQueued)).toBe(false);
+  });
+
   it("keeps the queued question when the status belongs to another turn", async () => {
     apiMocks.loadSessionDetail.mockResolvedValue({ session_id: "chat-live", messages: [], turns: [] });
     apiMocks.loadResearchQueue.mockResolvedValue({ messages: [
