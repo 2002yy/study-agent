@@ -7,10 +7,9 @@ from typing import Literal, cast
 
 from src.mode_manager import RuntimeModes
 from src.pedagogy.intent import requests_direct_answer
-from src.model_stats import suggest_model_by_rules
 from src.log_utils import get_logger
 
-Role = Literal["march7", "keqing", "nahida", "firefly"]
+Role = Literal["march7", "keqing", "nahida", "firefly", "dafeiyu"]
 Mode = Literal["普通", "苏格拉底", "费曼", "项目"]
 Model = Literal["flash", "pro"]
 
@@ -18,13 +17,13 @@ _YAML_CONFIG = Path(__file__).resolve().parent.parent / "config" / "routing_rule
 _MD_FALLBACK = Path(__file__).resolve().parent.parent / "templates" / "routing_rules.md"
 
 FALLBACK_RULES = [
-    (["别直接告诉我", "引导我思考", "一步步问我", "让我自己推出", "用苏格拉底法", "带我发现", "先听我的判断", "不要马上给答案", "通过反例引导我", "我想自己想明白"], "nahida", "苏格拉底", "pro", "明确要求苏格拉底式再发现", 105),
-    (["为什么", "本质", "底层", "机制", "原理", "从根上讲"], "nahida", "普通", "pro", "深入机制解释", 80),
+    (["别直接告诉我", "引导我思考", "一步步问我", "让我自己推出", "用苏格拉底法", "带我发现", "先听我的判断", "不要马上给答案", "通过反例引导我", "我想自己想明白"], "nahida", "苏格拉底", "flash", "明确要求苏格拉底式再发现", 105),
+    (["为什么", "本质", "底层", "机制", "原理", "从根上讲"], "nahida", "普通", "flash", "深入机制解释", 80),
     (["一句话总结", "概括一下", "概括", "直接回答", "给结论", "列步骤", "不要追问", "总结一下", "直接告诉我", "直接给我", "给我方案", "现在开始改", "停止提问", "不要继续让我复述"], "nahida", "普通", "flash", "直接回答", 102),
-    (["干嘛", "怎么做", "怎么办", "下一步", "实现", "修改", "代码", "bug", "报错", "测试", "方案", "部署", "配置"], "keqing", "项目", "pro", "项目推进", 90),
-    (["概念图", "关系图", "知识结构", "概念关系", "对比"], "nahida", "普通", "pro", "概念梳理", 60),
-    (["我来讲", "你听我解释", "检查我理解", "复述"], "nahida", "费曼", "pro", "费曼复述", 70),
-    (["论文", "摘要", "章节", "参考文献", "论点"], "keqing", "项目", "pro", "论文修改", 80),
+    (["干嘛", "怎么做", "怎么办", "下一步", "实现", "修改", "代码", "bug", "报错", "测试", "方案", "部署", "配置"], "keqing", "项目", "flash", "项目推进", 90),
+    (["概念图", "关系图", "知识结构", "概念关系", "对比"], "nahida", "普通", "flash", "概念梳理", 60),
+    (["我来讲", "你听我解释", "检查我理解", "复述"], "nahida", "费曼", "flash", "费曼复述", 70),
+    (["论文", "摘要", "章节", "参考文献", "论点"], "keqing", "项目", "flash", "论文修改", 80),
     (["累", "复盘", "收尾", "简单总结", "休息"], "firefly", "普通", "flash", "复盘收尾", 40),
     (["入门", "开始学", "新手", "零基础"], "march7", "普通", "flash", "入门解释", 50),
 ]
@@ -177,17 +176,15 @@ def route_request(
     matched = _match(user_input, routing_config.rules)
     default_role: Role = routing_config.default_role  # type: ignore[assignment]
     default_mode: Mode = routing_config.default_mode  # type: ignore[assignment]
-    default_model: Model = routing_config.default_model  # type: ignore[assignment]
     default_reason = routing_config.default_reason
 
     if matched:
-        auto_role, auto_mode, auto_model, auto_reason, hit_kw, kw_count = matched
+        auto_role, auto_mode, _auto_model, auto_reason, hit_kw, kw_count = matched
         confidence = "high" if kw_count >= 2 else "medium"
     else:
-        auto_role, auto_mode, auto_model, auto_reason = (
+        auto_role, auto_mode, auto_reason = (
             default_role,
             default_mode,
-            default_model,
             default_reason,
         )
         hit_kw = []
@@ -215,11 +212,7 @@ def route_request(
     llm_used = False
     llm_valid = False
     if confidence == "low" and runtime_modes.allow_llm_router:
-        has_auto = (
-            selected_role == "auto"
-            or mode_is_auto
-            or selected_model == "auto"
-        )
+        has_auto = selected_role == "auto" or mode_is_auto
         if has_auto:
             try:
                 from src.llm_router import route_by_llm
@@ -230,7 +223,6 @@ def route_request(
                     llm_valid = True
                     auto_role = llm_result["role"]
                     auto_mode = llm_result["mode"]
-                    auto_model = llm_result["model_profile"]
                     auto_reason = llm_result.get("reason", auto_reason)
                     confidence = "medium"
                     hit_kw = ["[LLM]"]
@@ -241,7 +233,9 @@ def route_request(
     sticky_role_applied = False
     if (
         selected_role == "auto"
-        and previous_role in {"march7", "keqing", "nahida", "firefly"}
+        # The fish is opt-in. Returning to auto releases it unless explicitly kept.
+        and (previous_role in {"march7", "keqing", "nahida", "firefly"}
+             or (keep_current_role and previous_role == "dafeiyu"))
         and auto_role != previous_role
     ):
         if keep_current_role:
@@ -266,11 +260,8 @@ def route_request(
         auto_mode = cast(Mode, previous_mode)
         sticky_mode_applied = True
 
-    # Explicit model choice wins; automatic selection follows the task, not a speed tier.
-    if selected_model != "auto":
-        model_profile = cast(Model, selected_model)
-    else:
-        model_profile = auto_model or suggest_model_by_rules(user_input)
+    # Legacy rules, restored conversations and LLM suggestions may still specify Pro.
+    model_profile: Model = "flash"
 
     role = selected_role if selected_role != "auto" else auto_role
     mode = selected_mode if not mode_is_auto else auto_mode
@@ -288,9 +279,7 @@ def route_request(
         "mode": mode,
         "model_profile": model_profile,
         "reason": " | ".join(reasons),
-        "manual_override": (
-            selected_role != "auto" or not mode_is_auto or selected_model != "auto"
-        ),
+        "manual_override": selected_role != "auto" or not mode_is_auto,
         "confidence": confidence,
         "matched_keywords": hit_kw,
         "llm_router_used": llm_used,

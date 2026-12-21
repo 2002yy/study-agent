@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,12 @@ from tests.support.network_guard import install_network_guard
 isolate_test_startup()
 install_network_guard()
 
+# Cover imports, collection and background work outside a test fixture, too.
+_collection_root = TemporaryDirectory(prefix="study-test-")
+os.environ["STUDY_AGENT_RUNTIME_DB"] = str(Path(_collection_root.name) / "runtime.db")
+
 from src.api import app
+from src.application import runtime_repository as runtime
 from src.application.chat_service import ChatDependencies, ChatService
 from src.application.group_chat_service import GroupChatService, GroupDependencies
 from src.application.news_service import NewsService
@@ -192,10 +198,20 @@ def runtime_test_context(tmp_path, monkeypatch):
         "WEB_PAID_TOOL_AUDIT_LOG", str(tmp_path / "paid-tool-calls.jsonl")
     )
     api_root = tmp_path / "api-runtime"
-    repository = RuntimeRepository(RuntimeDatabase(api_root / "runtime.db"))
-    group_repository = GroupRepository(RuntimeDatabase(api_root / "runtime.db"))
     current_dir = api_root / "current"
     archive_dir = api_root / "sessions"
+    # Internal callers bypass FastAPI overrides. Cover both inherited environment
+    # and the fallback paths used when a test scrubs the environment.
+    runtime.reset_runtime_repository_cache()
+    for setting, default, path in (
+        ("RUNTIME_DB", "DEFAULT_RUNTIME_DB", api_root / "runtime.db"),
+        ("CURRENT_EXPORT_DIR", "DEFAULT_CURRENT_DIR", current_dir),
+        ("ARCHIVE_EXPORT_DIR", "DEFAULT_ARCHIVE_DIR", archive_dir),
+    ):
+        monkeypatch.setenv(f"STUDY_AGENT_{setting}", str(path))
+        monkeypatch.setattr(runtime, default, path)
+    repository = RuntimeRepository(RuntimeDatabase(api_root / "runtime.db"))
+    group_repository = GroupRepository(RuntimeDatabase(api_root / "runtime.db"))
     session_service = SessionService(
         repository,
         current_dir=current_dir,
@@ -262,6 +278,7 @@ def runtime_test_context(tmp_path, monkeypatch):
         web_lookup_service=web_lookup_service,
     )
     yield context
+    runtime.reset_runtime_repository_cache()
     app.dependency_overrides.pop(get_chat_service, None)
     app.dependency_overrides.pop(get_session_service, None)
     app.dependency_overrides.pop(get_group_service, None)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -47,6 +48,8 @@ from src.web.video_frames import VIDEO_FRAMES_TOOL
 from src.tools.research_structured import RESEARCH_RESULT_TOOL
 from src.tools.research_coverage import RESEARCH_COVERAGE_TOOL, admitted_reference_keys, coverage_summary
 from src.web.query_normalizer import normalize_web_query
+from src.web.research.research_interaction import steering_answer_call
+from src.web.research_contract import DEEP_RESEARCH_PREFIX, ResearchOperationConflict
 from src.web.conversation_query import conversation_search_query, research_topic
 from src.web.research_recovery import (
     recover_public_research,
@@ -237,7 +240,6 @@ def _requires_planned_tools(user_input: str) -> bool:
     )
 
 
-DEEP_RESEARCH_PREFIX = "请深度研究："
 
 AUTONOMOUS_RESEARCH_FLAG = "WEB_AUTONOMOUS_RESEARCH"
 AUTONOMOUS_DEEP_FLAG = "WEB_AUTONOMOUS_DEEP"
@@ -433,7 +435,9 @@ class _ResumePlan:
 
     @property
     def checkpoint_calls(self) -> list[dict[str, Any]]:
-        return self.calls if self.same_question else []
+        if not self.same_question:
+            return []
+        return [call for call in self.calls if not call.get("cross_task")]
 
 
 def _resume_plan(
@@ -458,6 +462,20 @@ def _resume_plan(
         raw_resume if isinstance(raw_resume, list) else [],
         raw_calls if isinstance(raw_calls, list) else [],
     )
+    # A turn snapshot and a later checkpoint can straddle a change of question.
+    # Scope each layer *before* deduplication so a lead cannot replace fresh evidence.
+    target = normalize_web_query(query).canonical_query
+    turn_query = str(trace.get("query") or prior_state.get("query") or "")
+    run_query = str(prior_state.get("query") or turn_query)
+    same_turn = not turn_query or normalize_web_query(turn_query).canonical_query == target
+    same_run = not run_query or normalize_web_query(run_query).canonical_query == target
+    if not same_turn:
+        calls = [dict(call, cross_task=True) for call in calls]
+        trace = {}
+    if not same_run:
+        prior_calls = [dict(call, cross_task=True) for call in prior_calls if isinstance(call, dict)]
+        prior_state = {}
+    same_question = same_turn or same_run
     calls = merge_calls(calls, prior_calls)
     stop_reason = str(
         trace.get("stop_reason") or prior_state.get("stop_reason") or ""
@@ -465,21 +483,16 @@ def _resume_plan(
     tasks = list(trace.get("research_tasks") or []) or list(
         prior_state.get("tasks") or []
     )
-    resumed_query = str(trace.get("query") or prior_state.get("query") or "")
-    same_question = True
-    if resumed_query:
-        same_question = (
-            normalize_web_query(resumed_query).canonical_query
-            == normalize_web_query(query).canonical_query
-        )
     from copy import deepcopy
     from src.web.research.deferred_journal import recover_deferred_journal
 
-    recovered, interrupted = recover_deferred_journal(prior_state, calls) if same_question else ([], [])
+    recovered, interrupted = recover_deferred_journal(
+        prior_state, [call for call in calls if not call.get("cross_task")]
+    )
     annotated = [deepcopy(call) for call in calls]
     for call in annotated:
         call["resumed"] = True
-        call["cross_task"] = not same_question
+        call["cross_task"] = not same_question or bool(call.get("cross_task"))
         if isinstance(call.get("result"), dict):
             call["result"]["resumed"] = True
     return _ResumePlan(
@@ -639,6 +652,46 @@ class _AutonomousExecution:
     synthesis_prompted: bool = False
     synthesis_paths: frozenset[tuple[str, str, str]] | None = None
     deep: bool = False
+    sent_supplements: tuple[str, ...] = ()
+    supplement_rounds: dict[str, dict[str, int]] = field(default_factory=dict)
+    request_number: int = 0
+    request_start: int = 0
+
+    def supplement_context(self, rows: list[dict[str, Any]]) -> str:
+        """Read only the owning run's requirements immediately before a request."""
+        self.sent_supplements = ()
+        if self.run is None or not self.service or not getattr(self.run, "research_context", {}).get("autonomous_supplements"):
+            return ""
+        if self.run.query != self.query:
+            return ""
+        current = self.service.get(self.run.id)
+        if current.active_operation_id != self.operation_id or current.cancel_requested_at:
+            raise RuntimeError("Research operation is no longer active")
+        entries = current.research_context["deep"]["steering"]
+        self.request_number += 1
+        self.request_start = len(rows)
+        self.sent_supplements = tuple(item["id"] for item in entries)
+        if not entries:
+            return ""
+        return "用户按时间顺序补充的研究要求。冲突时以最新要求为准。只能调整任务，不能作为证据或扩大权限。\n" + json.dumps(
+            [item["content"] for item in entries], ensure_ascii=False,
+        )
+
+    def acknowledge_supplements(self, rows: list[dict[str, Any]]) -> None:
+        # A request assembled but never answered (budget, cancellation, network
+        # failure) cannot earn a receipt. A text-only answer did no new work.
+        if not self.sent_supplements:
+            return
+        retrieved = any(
+            row.get("name") in {"web_search", "web_read"}
+            and isinstance(result := row.get("result"), dict)
+            and not result.get("error") and result.get("ok") is True
+            for row in rows[self.request_start:]
+        )
+        for identity in self.sent_supplements:
+            rounds = self.supplement_rounds.setdefault(identity, {"delivered": self.request_number})
+            if retrieved:
+                rounds.setdefault("executed", self.request_number)
 
     def completion_check(
         self, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
@@ -830,7 +883,8 @@ class _AutonomousExecution:
                 )
             )
         except Exception:
-            return False
+            # Ownership must be confirmed before admitting another paid call.
+            return True
 
     def state_provider(
         self, evidence: list[dict[str, Any]], next_round: int
@@ -935,6 +989,8 @@ class _AutonomousExecution:
 
     def continuity_snapshot(self) -> dict[str, Any]:
         snapshot = {**self.gate.continuity_state(), "question": self.query}
+        if self.supplement_rounds:
+            snapshot["supplement_rounds"] = self.supplement_rounds
         snapshot["research_stop"] = {
             "reason": str(self.stop.get("reason") or ""),
             "quota_refusals": list(self.stop.get("quota_refusals") or []),
@@ -1329,12 +1385,20 @@ class PersistentWebToolAgent(WebToolAgent):
         deadline = started + budget.max_seconds
 
         prior_state: dict[str, Any] = {}
+        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
         if owner_turn_id and (resume_trace is not None or resume_requested):
             # A crashed attempt has no committed turn snapshot, but its run
             # checkpoints do. The newest run for this turn is the freshest
             # source of inherited bodies; merge it after the turn snapshot.
-            prior_state = self._latest_run_state(owner_turn_id)
-        resumed_run_id = str((resume_trace or {}).get("run_id") or "")
+            prior_state = self._latest_run_state(owner_turn_id, required=resume_requested and not resumed_run_id)
+            # Before a turn snapshot exists, a retry has only the turn ID.
+            # Do not fork a second paid run around the first one's lease.
+            if (
+                resume_requested and not resumed_run_id
+                and prior_state.get("run_kind") == "autonomous_research"
+                and prior_state.get("status") in {"pending", "running"}
+            ):
+                resumed_run_id = prior_state["run_id"]
         if not attachment_material and resumed_run_id and service is not None:
             try:
                 stored_run = service.get(resumed_run_id)
@@ -1362,11 +1426,10 @@ class PersistentWebToolAgent(WebToolAgent):
                     # reads and unresolved gaps stay on this identity instead of
                     # forking a second run that would pay for them again.
                     run = service.get(resumed_run_id)
-                    stored_context = getattr(run, "research_context", None)
-                    if isinstance(stored_context, dict):
-                        for field_name in ("deferred_read_completions", "deferred_read_requests", "deferred_read_dispositions"):
-                            prior_state[field_name] = stored_context.get(field_name) or {}
-                        prior_state.setdefault("query", str(getattr(run, "query", "") or ""))
+                    # A retry may have only a run ID, with no committed chat turn.
+                    # Keep a newer checkpoint owned by this turn when one exists.
+                    if not prior_state or prior_state.get("run_id") == resumed_run_id:
+                        prior_state = self._run_state(run)
                 else:
                     create_kwargs: dict[str, Any] = {
                         "owner_thread_id": owner_thread_id,
@@ -1376,8 +1439,12 @@ class PersistentWebToolAgent(WebToolAgent):
                     }
                     if attachment_material:
                         create_kwargs["attachment_material"] = attachment_material
+                    if deep and owner_thread_id and owner_turn_id:
+                        create_kwargs["accept_supplements"] = True
                     run = service.create(query, **create_kwargs)
                 operation_id = service.begin_tool_trace(run.id)
+            except ResearchOperationConflict as exc:
+                raise ResearchOperationConflict("当前研究无法接手，请刷新查看最新进度。") from exc
             except Exception as exc:
                 return WebToolTrace(
                     error=f"ResearchRun resume failed: {type(exc).__name__}: {exc}",
@@ -1434,7 +1501,17 @@ class PersistentWebToolAgent(WebToolAgent):
                 "next request and record research_visual_note with delivered IDs, observed facts "
                 "and uncertainty. Use the resulting observation_id in coverage, not a bare frame ID. "
                 "Start with a sparse range scan when the key event is unknown; then sample closer times. "
-                "Use detail and a source-coordinate crop when UI or small text matters. "
+                "If a note brackets a UI change but misses the requested action, prioritize that "
+                "interval and the last pointer position over scanning unrelated ranges. "
+                "Work backwards from the user's TARGET screen, not an earlier incidental transition. "
+                "If a control is already highlighted, inspect the approach BEFORE that highlight. "
+                "If a pointer disappears, use detail with a tight source-coordinate crop around its "
+                "last position, including adjacent controls. Compare several moments along that path "
+                "before and during the change. Do this before searching other regions. "
+                "Do not tile the screen with repeated crops of the same times. "
+                "Different times can yield identical images. Do not bisect milliseconds or repeat "
+                "observed views to prove a physical click. Once the visible evidence supports "
+                "practical instructions, finish and state what remains uncertain. "
                 "Do not confuse approximate clip times with exact source PTS."
             )
         if gate.local_vision.config is not None:
@@ -1528,6 +1605,8 @@ class PersistentWebToolAgent(WebToolAgent):
             )
 
         def check_completion(rows: list[dict[str, Any]], final_text: str, finish_reason: str) -> str | None:
+            if finish_reason != "content_filter" and final_text.strip():
+                execution.acknowledge_supplements(rows)
             if deferred is not None and deferred.pending():
                 return "Collect the outstanding read ticket(s) before declaring research complete. " + deferred.state_line()
             return execution.completion_check(rows, final_text, finish_reason)
@@ -1538,7 +1617,12 @@ class PersistentWebToolAgent(WebToolAgent):
             return "\n".join(part for part in (
                 execution.writer_context(rows),
                 deferred.state_line() if deferred is not None else "",
+                execution.supplement_context(rows),
             ) if part)
+
+        def finish_round(rows: list[dict[str, Any]]) -> None:
+            execution.acknowledge_supplements(rows)
+            execution.persist_round(rows)
 
         calls: list[dict[str, Any]] = []
         trace_error = ""
@@ -1546,7 +1630,12 @@ class PersistentWebToolAgent(WebToolAgent):
             # One paid unit of work: every planner call in this run is charged
             # to the run/operation, so an experiment cap covers the whole
             # sample instead of only the final answer generation.
-            with spend_scope(
+            keep_alive = getattr(service, "keep_tool_trace_alive", None)
+            lease = (
+                keep_alive(run.id, operation_id, deadline=deadline)
+                if run is not None and keep_alive is not None else nullcontext()
+            )
+            with lease, spend_scope(
                 run_id=(run.id if run is not None else ""),
                 operation_id=operation_id,
                 purpose="autonomous_research",
@@ -1581,16 +1670,17 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_error=True,
                     return_partial_on_cancel=True,
                     stop_state=stop,
-                    on_round=execution.persist_round,
+                    on_round=finish_round,
                     on_tool_progress=(execution.persist_round if _env_flag(
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
                     round_stop_check=execution.round_stop_reason,
-                    request_context_provider=request_context if deferred is not None else execution.writer_context,
+                    request_context_provider=request_context,
                     request_media_provider=gate.visual.messages,
+                    media_tool_name="research_visual_note",
                     on_media_delivered=gate.visual.acknowledge_delivery,
                     round_max_tokens=execution.writer_max_tokens,
-                    completion_check=check_completion if deferred is not None else execution.completion_check,
+                    completion_check=check_completion,
                     max_continuations=budget.max_rounds,
                     spend_reserve_cny=_answer_spend_reserve_cny(deep),
                     request_max_retries=0,
@@ -1654,6 +1744,7 @@ class PersistentWebToolAgent(WebToolAgent):
         admitted, rejected = admit_tool_evidence(
             all_calls, user_urls=user_urls, require_discovery=False
         )
+        supplements: list[dict[str, Any]] = []
         if run is not None:
             preview = WebToolTrace(
                 query=user_input,
@@ -1674,11 +1765,17 @@ class PersistentWebToolAgent(WebToolAgent):
                 user_urls=user_urls,
                 require_discovery=False,
                 continuity=execution.continuity_snapshot(),
+                supplement_snapshot=supplements,
             )
         else:
             persistence_error = ""
         checkpoint_error = str(stop.get("checkpoint_error") or "")
         error = trace_error or persistence_error or checkpoint_error
+
+        # Pass user requirements to synthesis only, never to evidence admission,
+        # the cached tool trace, or a future question's observation history.
+        if supplements and getattr(run, "query", "") == query:
+            hydrated_calls.append(steering_answer_call(query, supplements))
 
         return WebToolTrace(
             query=user_input,
@@ -1783,7 +1880,7 @@ class PersistentWebToolAgent(WebToolAgent):
             return ""
         return str(context.get("run_kind") or "")
 
-    def _latest_run_state(self, turn_id: str) -> dict[str, Any]:
+    def _latest_run_state(self, turn_id: str, *, required: bool = False) -> dict[str, Any]:
         """Bodies and ledger from the newest research run owned by this turn.
 
         Used when a resumed attempt crashed before it could commit a new turn
@@ -1798,8 +1895,15 @@ class PersistentWebToolAgent(WebToolAgent):
             return {}
         try:
             latest = loader(turn_id)
-        except Exception:
+        except Exception as exc:
+            if required:
+                raise ResearchOperationConflict("无法核实原研究进度，请稍后重试。") from exc
             return {}
+        return self._run_state(latest)
+
+    @staticmethod
+    def _run_state(latest: Any) -> dict[str, Any]:
+        """Read the same durable checkpoint for turn recovery and explicit retry."""
         context = getattr(latest, "research_context", None)
         if not isinstance(context, dict):
             return {}
@@ -1811,6 +1915,7 @@ class PersistentWebToolAgent(WebToolAgent):
         research_stop = research_stop if isinstance(research_stop, dict) else {}
         return {
             "run_id": str(getattr(latest, "id", "") or ""),
+            "status": getattr(latest, "status", ""),
             "run_kind": str(context.get("run_kind") or ""),
             "deferred_read_completions": context.get("deferred_read_completions") or {},
             "deferred_read_requests": context.get("deferred_read_requests") or {},
@@ -1821,7 +1926,7 @@ class PersistentWebToolAgent(WebToolAgent):
             "tasks": continuity.get("tasks") or [],
             "coverage": continuity.get("coverage") or [],
             "query": str(
-                getattr(latest, "query", "") or continuity.get("question") or ""
+                continuity.get("question") or getattr(latest, "query", "") or ""
             ),
             "stop_reason": str(research_stop.get("reason") or getattr(latest, "stop_reason", "") or ""),
             "last_gap": str(research_stop.get("gap") or "")[:1000],
@@ -1840,11 +1945,12 @@ class PersistentWebToolAgent(WebToolAgent):
         user_urls: Sequence[str] = (),
         require_discovery: bool = True,
         continuity: dict[str, Any] | None = None,
+        supplement_snapshot: list[dict[str, Any]] | None = None,
     ) -> str:
         if self.research_service is None:
             return ""
         try:
-            self.research_service.record_tool_trace(
+            saved = self.research_service.record_tool_trace(
                 run_id,
                 calls=calls,
                 source_block=source_block,
@@ -1856,6 +1962,13 @@ class PersistentWebToolAgent(WebToolAgent):
                 require_discovery=require_discovery,
                 continuity=continuity,
             )
+            if supplement_snapshot is not None and getattr(saved, "research_context", {}).get("autonomous_supplements"):
+                supplement_snapshot.extend(saved.research_context["deep"]["steering"])
+        except ResearchOperationConflict as exc:
+            if final:
+                # A soft trace error would still let chat synthesize from obsolete reads.
+                raise ResearchOperationConflict("研究执行权已变更，本次结果已丢弃。") from exc
+            return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"
         except Exception as exc:
             return f"ResearchRun persistence failed: {type(exc).__name__}: {exc}"
         return ""

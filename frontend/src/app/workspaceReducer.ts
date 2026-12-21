@@ -4,6 +4,8 @@ import { emptySessionSummary } from "../features/sessions/sessionSummary";
 
 export type StreamRecoveryState = {
   question: string;
+  /** Only kept while this interrupted turn is open. Never a saved chat message. */
+  openerIndex?: number;
   reply: string;
   reason: string;
   sessionId?: string;

@@ -21,7 +21,7 @@ from src.infrastructure.sqlite.spend_settlement_schema import (
     LLM_SPEND_SETTLEMENT_MIGRATION_V30,
 )
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
@@ -613,6 +613,16 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     # learner left a generated document, keyed by component id so a restore can
     # refuse state that belongs to a different revision.
     (31, INTERACTIVE_STATE_MIGRATION_V31),
+    # Turn ownership also exists on legacy runs without an owner_thread_id.
+    # A malformed historical context must not prevent the whole database opening.
+    (
+        32,
+        """
+        CREATE INDEX idx_web_lookup_runs_turn ON web_lookup_runs(
+            json_extract(research_context, '$.owner.turn_id'), created_at DESC
+        ) WHERE json_valid(research_context);
+        """,
+    ),
 )
 
 
@@ -657,6 +667,10 @@ def apply_migrations(
             f"Runtime database schema {current} is newer than supported {SCHEMA_VERSION}"
         )
     for version, sql in MIGRATIONS:
+        # An up-to-date reader must not contend with an active research writer.
+        # Recheck under the lock below for concurrently pending upgrades.
+        if version <= current:
+            continue
         try:
             connection.execute("BEGIN IMMEDIATE")
             current = schema_version(connection)

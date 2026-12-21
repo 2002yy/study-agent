@@ -14,8 +14,8 @@ from tests.test_chat_attachment_binding import _context, _ready
 from tests.test_session_attachments import _PNG_BYTES
 
 
-@pytest.mark.parametrize("kind", ["text", "image_description"])
-def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind, role", [("text", "nahida"), ("image_description", "nahida"), ("text", "dafeiyu")])
+def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind, role):
     repo, attachments = _context(tmp_path)
     if kind == "text":
         ready = _ready(attachments)
@@ -34,8 +34,9 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
     for key, value in {
         "LLM_PROVIDER_PROFILE": "deepseek",
         "DEEPSEEK_API_KEY": "offline-fake",
-        "DEEPSEEK_MODEL_FLASH_NAME": "deepseek-flash",
-        "DEEPSEEK_MODEL_PRO_NAME": "deepseek-flash",
+        "DEEPSEEK_MODEL_FLASH_NAME": "deepseek-v4-pro",
+        "DEEPSEEK_MODEL_PRO_NAME": "deepseek-v4-pro",
+        "DEEPSEEK_DEFAULT_MODEL_PROFILE": "pro",
         "DEEPSEEK_BASE_URL": "https://offline.invalid/v1",
         "STUDY_AGENT_SETTLEMENT_ADMISSION": "0",
     }.items():
@@ -85,9 +86,9 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
         service = ChatService(repo, deps)
         common = dict(
             thread_id="thread-a",
-            selected_role="nahida",
+            selected_role=role,
             selected_mode="普通",
-            selected_model="flash",
+            selected_model="pro",
             performance_mode="fast",
             context_mode="none",
             rag_enabled=False,
@@ -121,8 +122,17 @@ def test_plain_multiturn_attachment_reaches_sdk_wire(tmp_path, monkeypatch, kind
         )
         service.generate(second)
     assert len(captured) == 2
+    assert all(body["model"] == "deepseek-flash" for body in captured)
     first_wire = json.dumps(captured[0]["messages"], ensure_ascii=False)
     second_wire = json.dumps(captured[1]["messages"], ensure_ascii=False)
+    if role == "dafeiyu":
+        assert "你是大肥鱼" in first_wire and "你是大肥鱼" in second_wire
+        assert "顺着新信息改判断" not in first_wire
+        assert "顺着新信息改判断" in second_wire
+        assert "别故意犯错装迷糊" in first_wire
+        assert "对方证实你先前给的线索" not in first_wire
+        assert "对方证实你先前给的线索" in second_wire
+        assert "刚邀过功就收住" in second_wire
     assert expected_material in first_wire
     assert (
         "image_url" not in first_wire

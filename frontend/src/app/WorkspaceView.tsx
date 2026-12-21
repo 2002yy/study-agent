@@ -16,6 +16,7 @@ import { ExternalDataFirstUseNotice } from "../features/settings/ExternalDataFir
 import { WorkspaceActions } from "../features/single-chat/WorkspaceActions";
 import { useFireflyLessonController } from "../features/learning/FireflyLessonContext";
 import { closureActionLabel, taskContractFromRoute } from "../features/task/taskContract";
+import type { BranchLink, MessageReply } from "../features/single-chat/messageReply";
 import { ChatPanel } from "../features/single-chat/ChatPanel";
 import { MemoryConsentBadge } from "../features/chat/MemoryConsentBadge";
 import { SessionNavigator } from "../features/sessions/SessionNavigator";
@@ -100,15 +101,36 @@ export function WorkspaceView({
     snapshot.runtimeSettings?.settings?.memory_policy ?? "auto",
   );
 
-  const submit = async (event: React.FormEvent, question?: string) => {
+  const cloudContext = snapshot.runtimeSettings?.settings?.cloud_context_policy;
+  const allowOpenerContext = !!snapshot.runtimeSettings?.settings &&
+    ["recent_chat", "allow_local_evidence"].includes(cloudContext ?? "allow_local_evidence") &&
+    ["auto", "普通"].includes(ui.chatSettings.selectedMode);
+  const observed = !learningView.isSending && webLookupController.observing ? webLookupController.result : null;
+  const restoredOperation = observed?.active_operation_id
+    ? { runId: observed.run_id, operationId: observed.active_operation_id } : undefined;
+  const waitingAnswer = chatController.waitingAnswer;
+  const runOwner = (webLookupController.result?.research_context.owner as { turn_id?: string } | undefined)?.turn_id;
+  const answerPending = !!waitingAnswer && !restoredOperation && !webLookupController.canResume;
+  const stopRestored = () => {
+    if (waitingAnswer) chatController.stopWaitingAnswer();
+    if (restoredOperation) webLookupController.cancel();
+  };
+  const textOnly = !!chatController.researchProgress?.supplement_operation_id ||
+    observed?.research_context.autonomous_supplements === true;
+  const acceptsInput = !!restoredOperation && !webLookupController.isBusy && !observed?.cancel_requested_at;
+  const submit = async (event: React.FormEvent, question?: string, openerIndex?: number) => {
     event.preventDefault();
     const attachmentIds = attachmentSelection;
-    const accepted = await chatController.send(question ?? ui.input.trim(), undefined, { attachmentIds });
+    const accepted = await chatController.send(question ?? ui.input.trim(), undefined, {
+      restoredOperation,
+      attachmentIds, openerIndex: allowOpenerContext ? openerIndex : undefined,
+    });
     // Failed supplements retain their selection for retry; preserve files
     // selected while this request was in flight as well.
     if (accepted !== false) {
       setAttachmentSelection(current => current.filter(id => !attachmentIds.includes(id)));
     }
+    return accepted;
   };
 
   const requestUpload = (mode: "upload" | "rebuild" = "upload") => {
@@ -163,6 +185,31 @@ export function WorkspaceView({
   const closeTransitionSource = () => {
     if (state.activeDrawer) closeDrawer();
   };
+  // Only the navigation shortcuts live in this page. Each answer belongs
+  // to its own ordinary saved session. No transcript copy in browser storage.
+  const [branches, setBranches] = useState<BranchLink[]>([]);
+  const [draftBranch, setDraftBranch] = useState<{link: BranchLink; excerpt?: MessageReply} | null>(null);
+  useEffect(() => {
+    if (!draftBranch) return;
+    if (draftBranch.link.child !== learningView.sessionId) {
+      setDraftBranch(null);
+    } else if (chatController.messages.some(message => message.role === "user")) {
+      setBranches(current => [...current, draftBranch.link]);
+      setDraftBranch(null);
+    }
+  }, [draftBranch, learningView.sessionId, chatController.messages]);
+  const branchQuestion = (turn: string, question: string, excerpt?: MessageReply) => {
+    const parent = learningView.sessionId;
+    if (!parent || ui.input.trim() || learningView.isSending) return;
+    closeTransitionSource();
+    transitionGuard.request("new", () => {
+      setReadingNavigationKey(key => key + 1);
+      return chatController.startNewSession({
+        question,
+        created: child => setDraftBranch({link: {parent, turn, child}, excerpt}),
+      });
+    });
+  };
   const requestNewSession = () => {
     closeTransitionSource();
     transitionGuard.request("new", () => {
@@ -205,7 +252,9 @@ export function WorkspaceView({
     <ReadingWorkspaceProvider
       sessionId={learningView.sessionId}
       navigationKey={readingNavigationKey}
+      hasDraft={Boolean(ui.input.trim())}
       documents={uploadController.documents?.documents ?? []}
+      refreshDocuments={uploadController.refreshDocuments}
       isSending={learningView.isSending}
       onAsk={(prompt) => ui.setInput(current => current.trim() ? `${current}\n\n${prompt}` : prompt)}
       onOpen={closeDrawer}
@@ -238,15 +287,6 @@ export function WorkspaceView({
       <PanelResizeHandle panel="sidebar" />
       <ReadingLayout>
       <div className="chat-column">
-        {showLearning && chatController.messages.some(message=>message.role === "user") ? <details className="workspace-learning-state"><summary>学习状态</summary><LearningStrip
-          resume={learningView.learningResume}
-          resumeError={learningView.learningResumeError}
-          sessionId={learningView.sessionId ?? undefined}
-          onRevalidated={learningView.refreshLearningResume}
-          lastChat={chatController.lastChat}
-          visitedPhases={learningView.visitedPhases}
-          memoryStatus={snapshot.memoryStatus}
-        /></details> : null}
         <UploadLearningPrompt
           phase={uploadController.flowPhase}
           status={uploadController.status}
@@ -267,27 +307,50 @@ export function WorkspaceView({
           onDismiss={uploadController.dismissFlow}
         />
         <MemoryConsentBadge
+          key={learningView.sessionId}
+          revision={chatController.messages.length + Number(learningView.isSending)}
           memoryPolicy={memoryPolicy}
           onChanged={() => void refresh()}
           sessionId={learningView.sessionId}
         />
         <ChatPanel
+          learningState={showLearning && chatController.messages.some(message => message.role === "user") ? (
+            <LearningStrip
+              resume={learningView.learningResume}
+              resumeError={learningView.learningResumeError}
+              sessionId={learningView.sessionId ?? undefined}
+              onRevalidated={learningView.refreshLearningResume}
+              lastChat={chatController.lastChat}
+              visitedPhases={learningView.visitedPhases}
+              memoryStatus={snapshot.memoryStatus}
+            />
+          ) : null}
           sessionId={learningView.sessionId}
           sessionNavigation={learningView.activeSession}
           messages={chatController.messages}
+          usedOpener={chatController.usedOpener}
+          branches={draftBranch ? [...branches, draftBranch.link] : branches}
+          branchExcerpt={draftBranch?.link.child === learningView.sessionId ? draftBranch?.excerpt : undefined}
+          onBranch={branchQuestion}
+          onVisitBranch={requestRestoreSession}
           input={ui.input}
           setInput={ui.setInput}
           selectedRole={ui.chatSettings.selectedRole}
           onSelectRole={role=>ui.setChatSettings(current=>({...current,selectedRole:role}))}
-          isSending={learningView.isSending}
+          isSending={learningView.isSending || !!restoredOperation || answerPending}
+          allowOpenerContext={allowOpenerContext}
           onSubmit={submit}
-          onStop={chatController.stop}
+          onStop={restoredOperation || answerPending ? stopRestored : chatController.stop}
           streamRecovery={learningView.streamRecovery}
-          onContinueInterruptedReply={chatController.continueInterrupted}
-          onRetry={chatController.retry}
+          onContinueInterruptedReply={() => chatController.continueInterrupted(allowOpenerContext)}
+          onRetry={() => chatController.retry(allowOpenerContext)}
           onAbandonInterruptedReply={learningView.abandonRecovery}
           onCopyInterruptedReply={chatController.copyInterrupted}
           onUploadClick={() => requestUpload("upload")}
+          onSaveDiscussion={async file => {
+            await uploadController.saveDiscussion(file);
+            openReadingLibrary();
+          }}
           onQuickPrompt={ui.setInput}
           onStartNewTopic={requestNewSession}
           lastChat={chatController.lastChat}
@@ -303,16 +366,22 @@ export function WorkspaceView({
           }}
           isEndingSession={memoryController.isPreviewing}
           researchRun={webLookupController.result}
+          waitingResearchAnswer={answerPending}
+          restoredResearchAnswer={!!runOwner && chatController.restoredAnswerId === runOwner}
+          onRecoverAnswer={runOwner && chatController.interruptedTurnId === runOwner &&
+            webLookupController.result?.owner_thread_id === chatController.threadId
+            ? chatController.recoverAnswer : undefined}
+          researchReconnecting={webLookupController.reconnecting}
           researchProgress={chatController.researchProgress}
           researchReplies={chatController.researchReplies}
           onReplyVisible={chatController.onReplyVisible}
           onAnswerVisible={chatController.onAnswerVisible}
           answerTurnId={chatController.answerTurnId}
-          canSteer={chatController.canSteer}
-          canQueue={chatController.canQueue}
+          canSteer={(chatController.canSteer || (acceptsInput && textOnly)) && !(textOnly && attachmentSelection.length)}
+          canQueue={chatController.canQueue || acceptsInput}
           onQueue={async question => {
             const attachmentIds = attachmentSelection;
-            if (await chatController.queue(question, attachmentIds)) {
+            if (await chatController.queue(question, attachmentIds, restoredOperation)) {
               setAttachmentSelection(current => current.filter(id => !attachmentIds.includes(id)));
             }
           }}
@@ -325,6 +394,7 @@ export function WorkspaceView({
           canRetryResearch={webLookupController.canRetry}
           canResumeResearch={webLookupController.canResume}
           useResearchInChat={webLookupController.useInChat}
+          onSelectResearch={webLookupController.canUse ? webLookupController.setUseInChat : undefined}
           enterToSend={snapshot.runtimeSettings?.settings?.enter_to_send !== false}
           onRetryResearch={() => void webLookupController.retry()}
           onResumeResearch={() => void webLookupController.resume()}

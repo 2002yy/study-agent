@@ -32,9 +32,7 @@ PROMPT = """你是一个路由器，只负责判断用户请求更适合哪个�
 - 费曼：用户正在用自己的语言解释知识，希望检查理解、发现缺口并重新表达。
 - 项目：用户主要目标是实施、代码、排错、测试、方案选择或交付。
 
-可选 model_profile:
-- flash
-- pro
+model_profile 固定为 flash。
 
 输出格式:
 {"role":"nahida","mode":"普通","model_profile":"flash","confidence":"medium","reason":"..."}
@@ -56,11 +54,11 @@ def route_by_llm(user_input: str, model_profile: ModelProfile = "flash") -> dict
         raw = chat(
             messages,
             temperature=None,
-            model_profile=model_profile,
+            model_profile="flash",
             task_name="llm_router",
         )
         elapsed = time.time() - t0
-        record_llm_router_call(elapsed, estimate_tokens(user_input) + 100, model_profile)
+        record_llm_router_call(elapsed, estimate_tokens(user_input) + 100, "flash")
     except Exception as e:
         get_logger().warning("llm_router chat failed: %s", e)
         return None
@@ -84,7 +82,7 @@ def route_by_llm(user_input: str, model_profile: ModelProfile = "flash") -> dict
     return {
         "role": data["role"],
         "mode": data["mode"],
-        "model_profile": data["model_profile"],
+        "model_profile": "flash",
         "confidence": data.get("confidence", "low"),
         "reason": data.get("reason", "LLM Router fallback"),
         "router_type": "llm",

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.api import app
+from src.api.routes.web_lookup_routes import pending_research_followups
 from src.application.runtime_repository import get_web_lookup_service
 from src.application.web_lookup_service import WebLookupService
 from src.domain.runtime_entities import ChatThread, WebLookupRun
@@ -111,6 +113,92 @@ def _service(tmp_path, *, read_ok: bool = True):
     repository = WebLookupRepository(database)
     gateway = FollowUpGateway(read_ok=read_ok)
     return runtime, repository, gateway, WebLookupService(repository, gateway)
+
+
+@pytest.fixture
+def traced_history(tmp_path, monkeypatch):
+    _, repository, _, service = _service(tmp_path)
+    # The root and one sibling are outside the first three results.
+    for index, (name, parent, end) in enumerate([
+        ("root", None, "2026-01-01T08:00:01.250+08:00"),
+        ("older", "root", "2026-01-01T00:00:00Z"),  # negative duration
+        ("child", "root", "2026-01-01T00:00:04"),
+        ("separate", None, "invalid"),
+        ("grandchild", "child", None),
+    ]):
+        repository.create(WebLookupRun(
+            id=name, query="topic", owner_thread_id="thread-1",
+            root_run_id="root" if parent else name, parent_run_id=parent,
+            created_at=f"2026-01-01T00:00:0{index}Z",
+            updated_at=f"2026-01-01T00:00:0{index}Z", completed_at=end,
+            query_attempts=[{"query": "topic"}] * index,
+            research_context={"owner": {"turn_id": name}, "read_summary": {"attempted": str(index + 1)}},
+        ))
+    selects = []
+    connect = repository.database.connect
+
+    def traced_connect():
+        connection = connect()
+        connection.execute("PRAGMA query_only = ON")
+        connection.set_trace_callback(
+            lambda sql: selects.append(sql) if sql.lstrip().upper().startswith(("SELECT", "WITH")) else None
+        )
+        return connection
+
+    monkeypatch.setattr(repository.database, "connect", traced_connect)
+    return repository, service, selects
+
+
+@pytest.mark.parametrize("by_thread", [False, True])
+def test_page_batches_complete_lineages_even_when_root_is_off_page(traced_history, by_thread):
+    repository, _, selects = traced_history
+    runs = repository.list_by_owner_thread("thread-1", limit=3) if by_thread else repository.list(limit=3)
+    assert [r.id for r in runs] == ["grandchild", "separate", "child"]
+    expected = {"search_count": 7, "read_count": 11, "elapsed_ms": 3250, "child_count": 3}
+    assert runs[0].lineage_summary == runs[2].lineage_summary == expected
+    assert runs[0].lineage_summary is not runs[2].lineage_summary
+    assert runs[1].lineage_summary == {"search_count": 3, "read_count": 4, "elapsed_ms": 0, "child_count": 0}
+    assert len(selects) == 2
+    assert repository.get("child").lineage_summary == repository.lineage_summary("root") == expected
+    assert repository.lineage_summary("missing") == dict.fromkeys(expected, 0)
+    selects.clear()
+    assert repository.list_by_owner_thread("absent") == []
+    assert len(selects) == 1
+
+
+def test_page_and_totals_share_one_snapshot_during_a_checkpoint(tmp_path, monkeypatch):
+    _, repository, _, _ = _service(tmp_path)
+    connect = repository.database.connect
+    with closing(connect()) as writer:
+        # Allow a second connection to commit between the page and totals reads.
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        repository.create(WebLookupRun(id="root", query="topic", query_attempts=[{}]))
+
+        def checkpoint(sql):
+            if "WHERE root_run_id" in sql:
+                with writer:
+                    writer.execute("""UPDATE web_lookup_runs SET query_attempts='[{}, {}]' WHERE id='root'""")
+
+        def reader():
+            connection = connect()
+            connection.set_trace_callback(checkpoint)
+            return connection
+
+        monkeypatch.setattr(repository.database, "connect", reader)
+        first = repository.list()[0]
+        monkeypatch.setattr(repository.database, "connect", connect)
+        refreshed = repository.list()[0]
+    assert len(first.query_attempts) == first.lineage_summary["search_count"] == 1
+    assert len(refreshed.query_attempts) == refreshed.lineage_summary["search_count"] == 2
+
+
+def test_queue_recovery_skips_unused_lineage_statistics(traced_history):
+    _, service, selects = traced_history
+    restored = pending_research_followups("thread-1", service)
+    assert [p["turn_id"] for p in restored["progress"]] == ["grandchild", "separate", "child", "older", "root"]
+    assert [p["query_attempt_count"] for p in restored["progress"]] == [4, 3, 2, 1, 0]
+    assert restored["messages"] == []
+    assert len(selects) == 2  # progress and pending messages
 
 
 def test_candidate_is_local_and_child_creation_is_server_owned_and_idempotent(tmp_path):

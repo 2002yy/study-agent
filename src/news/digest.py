@@ -157,9 +157,6 @@ def _resolve_model_profile(
     selected_model: str = "auto",
     performance_mode: str = "standard",
 ) -> ModelProfile:
-    # Legacy speed settings still control output budgets, never model choice.
-    if selected_model == "pro":
-        return "pro"
     return "flash"
 
 

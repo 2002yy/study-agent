@@ -198,7 +198,7 @@ def test_real_provider_adapter_records_usage_without_persisting_api_key(monkeypa
     )
     monkeypatch.setattr(
         "src.rag.provider_replay.get_model_name",
-        lambda _model_profile, provider_profile=None: "real-model",
+        lambda _model_profile, provider_profile=None: "deepseek-flash",
     )
     monkeypatch.setattr(
         "src.rag.provider_replay.get_client",
@@ -213,7 +213,7 @@ def test_real_provider_adapter_records_usage_without_persisting_api_key(monkeypa
 
     assert provider.replay_kind == "real_provider"
     assert completion.provider_profile == "deepseek"
-    assert completion.model_name == "real-model"
+    assert completion.model_name == "deepseek-flash"
     assert completion.usage.total_tokens == 16
     assert fake_key not in serialized
     assert "provider.example" not in serialized

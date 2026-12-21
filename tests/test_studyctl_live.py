@@ -56,6 +56,12 @@ def test_live_environment_overrides_unsafe_config_without_exposing_api_token(tmp
     assert env["LLM_SPEND_EXPERIMENT_ID"] == "same-budget"
     assert Path(env["LLM_SPEND_LEDGER_DB"]).parent == tmp_path
     assert env["LLM_MAX_RETRIES"] == "0"
+    assert env["LLM_EXPERIMENT_ALLOWED_MODELS"] == "deepseek-flash"
+    assert env["LLM_SPEND_INPUT_CNY_PER_MTOK"] == "2"
+    assert env["LLM_SPEND_OUTPUT_CNY_PER_MTOK"] == "8"
+    assert plan_live(options(dry_run=True))["pricing"] == {
+        "input_cny_per_mtok": 2, "output_cny_per_mtok": 8,
+    }
     assert "VITE_STUDY_AGENT_API_TOKEN" not in env
 
 

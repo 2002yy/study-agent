@@ -24,6 +24,7 @@ import {
   type EvidenceKnowledgeDocumentListResponse,
   type EvidenceStatus,
 } from "./evidenceEligibilityApi";
+import { discussionTitle } from "./discussion";
 import { SessionAttachments } from "./SessionAttachments";
 import { useReadingWorkspace } from "../reading/ReadingContext";
 
@@ -195,6 +196,9 @@ export function SourcesPanel({
   const [activeTab, setActiveTab] = useState<SourcesTab>(initialTab);
   const reading = useReadingWorkspace();
   const [statusOverrides, setStatusOverrides] = useState<Record<string, EvidenceStatus>>({});
+  const [filter, setFilter] = useState("");
+  const filtered = (knowledgeBase?.documents ?? []).filter(doc =>
+    doc.title.toLowerCase().includes(filter.trim().toLowerCase()));
   const [evidenceError, setEvidenceError] = useState("");
   const activeSource = ragSearch ?? lastChat?.rag;
   const rows = useMemo(
@@ -333,14 +337,19 @@ export function SourcesPanel({
               {evidenceError ? <div className="inline-error">{evidenceError}</div> : null}
               {knowledgeBase.documents.length ? (
                 <div className="session-list">
-                  {knowledgeBase.documents.map((document) => {
+                  <input type="search" className="discussion-filter" aria-label="搜索资料标题"
+                    placeholder="搜索资料和讨论标题" value={filter} onChange={event => setFilter(event.target.value)} />
+                  {!filtered.length && <small role="status">没有匹配的资料，换个标题关键词试试。</small>}
+                  {filtered.map((document) => {
                     const documentStatus = effectiveStatus(document.document_id, document.evidence_status);
                     return (
                       <div className="session-row" key={document.document_id}>
-                        <strong>{document.title}</strong>
+                        <strong>{discussionTitle(document.title) ?? document.title}</strong>
                         <span>{document.file_type} · {document.chunks} 个片段</span>
                         <span>{evidenceStatusLabel(documentStatus)}</span>
-                        <em title={document.source_path}>{document.source_path}</em>
+                        {discussionTitle(document.title)
+                          ? <em title={document.source_path}>讨论记录 · 助手回答需独立核实</em>
+                          : <em title={document.source_path}>{document.source_path}</em>}
                         <div className="inline-actions">
                           {reading ? <button className="ghost-action compact" type="button"
                             onClick={() => reading.open({scope:"knowledge",documentId:document.document_id,

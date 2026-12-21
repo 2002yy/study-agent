@@ -188,10 +188,8 @@ def _interim_projection(deep: Mapping[str, Any], excerpts: list[dict[str, str]])
 
 
 def steering_supported(context: Mapping[str, Any]) -> bool:
-    # The autonomous engine plans its own next step and does not consume
-    # mid-run steering; advertising the channel would only produce a refusal.
     if context.get("run_kind") == "autonomous_research":
-        return False
+        return context.get("autonomous_supplements") is True
     return (
         is_active_claim_engine_context(context)
         or context.get("research_mode") == "deep"
@@ -285,6 +283,16 @@ def _platform_search_feedback(calls: Any) -> str:
             + "。只用实际读到且相关的资料回答；资料不足时明确说明。")
 
 
+def steering_answer_call(query: str, supplements: Any) -> dict[str, Any]:
+    """Keep user requirements separate from evidence, including after restart."""
+    return {"name": "research_steering", "arguments": {}, "result": {
+        "authority": "user_task_requirements_not_evidence",
+        "effective_query": query,
+        "entries": [{"content": item["content"], "delivered": bool(item.get("delivered_in_round"))}
+                    for item in supplements],
+    }}
+
+
 def steering_answer_instruction(calls: Any, original: str) -> str:
     """Carry task changes and search status into synthesis instructions."""
     calls = tuple(calls)
@@ -303,10 +311,13 @@ def steering_answer_instruction(calls: Any, original: str) -> str:
         "authority"
     ) != "user_task_requirements_not_evidence" or not metadata.get("entries"):
         return original
-    text = "\n".join(
-        f"- {'已执行补查' if entry.get('executed') else '本轮未执行，不得声称已完成'}：{entry.get('content', '')}"
-        for entry in metadata["entries"]
-    )
+
+    def label(entry):
+        if entry.get("delivered"):
+            return "已交给研究器，仅按实际取得的证据回答"
+        return "已执行补查" if entry.get("executed") else "本轮未执行，不得声称已完成"
+
+    text = "\n".join(f"- {label(entry)}：{entry.get('content', '')}" for entry in metadata["entries"])
     return f"{original}\n\n用户在本轮研究期间更新了任务要求（不是事实证据）：\n当前问题：{metadata.get('effective_query', '')}\n{text}\n回答必须遵守更新后的问题；资料不足的新增范围必须明确说明。".strip()
 
 
@@ -320,6 +331,8 @@ def deep_steering_status(item: Mapping[str, Any], *, active: bool) -> str:
     the receipt, carries the "not executed" fact.
     """
 
+    if item.get("delivered_in_round") is not None:
+        return "delivered"
     executed = item.get("executed_in_round") is not None
     incorporated = item.get("incorporated_in_round") is not None
     if executed and active:
@@ -385,6 +398,9 @@ def interaction_event(run: Any) -> dict[str, Any]:
         )
     return {
         "steering_supported": steering_supported(context),
+        "supplement_operation_id": (
+            getattr(run, "active_operation_id", None) if context.get("autonomous_supplements") and active else None
+        ),
         "steering": receipts,
         "narration": blocks[-12:],
         **_reading_material(run, deep, excerpts),

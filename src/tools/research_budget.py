@@ -543,23 +543,27 @@ class AutonomousToolBudget:
         from src.web.research.read_adequacy import READ_USABLE, classify_read_outcome
 
         with self._lock:
+            if same_question:
+                for note in self.visual.restore_observations(calls):
+                    self._video_timeline.record("research_visual_note", note)
             for call in calls:
                 name = str(call.get("name") or "")
                 arguments = call.get("arguments")
                 result = call.get("result")
                 if not isinstance(arguments, dict) or not isinstance(result, dict):
                     continue
-                if same_question and not call.get("cross_task"):
+                current = same_question and not call.get("cross_task")
+                if current and name != "research_visual_note":
                     self._video_timeline.record(name, result)
                 if name == "web_search":
                     self._catalog.record(name, arguments, result)
                     key = self._query_key(arguments)
-                    if same_question and key and self._search_completed(result):
+                    if current and key and self._search_completed(result):
                         self._search_queries.add(key)
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
                     self._catalog.record(name, arguments, result)
-                elif same_question and name.startswith("github_"):
+                elif current and name.startswith("github_"):
                     call["result"] = self._structured.record(name, arguments, result)
 
     @staticmethod
@@ -574,12 +578,14 @@ class AutonomousToolBudget:
 
     def catalog_summary(self) -> str:
         with self._lock:
+            visual = self.visual.progress()
             return (
                 f"Local catalog: {len(self._catalog.searches)} search outcomes, "
                 f"{len(self._catalog.candidates)} candidate URLs, "
                 f"{len(self._catalog.read_attempts)} read records, "
                 f"{len(self._structured.records)} structured results. "
                 "Use research_catalog or research_result to inspect older entries."
+                + ("\n" + visual if visual else "")
             )
 
     def source_state_line(self, limit: int = 12) -> str:
@@ -860,9 +866,12 @@ class AutonomousToolBudget:
             if not self.visual.enabled:
                 return {"ok": False, "error": "vision_model_not_configured"}
             with self._lock:
-                reason = self._refusal("web_read" if name == "video_frames" else name)
+                prior = self.visual.previous_observation(arguments) if name == "video_frames" else None
+                reason = self._refusal("web_read" if name == "video_frames" else name, cached=prior is not None)
                 if not reason:
                     self._tool_calls += 1
+                    if prior is not None:
+                        return prior
                     if name == "video_frames":
                         self._reads += 1
             if reason:
@@ -1077,6 +1086,10 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
                 for item in result.get("results") or []
                 if isinstance(item, dict)
             })
+        elif name == "research_visual_note" and result.get("ok"):
+            # Rephrasing an observation of the same images does not advance the search.
+            route = json.dumps(sorted(set(arguments.get("frame_ids") or [])))
+            outcome = result.get("url")
         elif name == "web_read":
             try:
                 chars = int(arguments.get("max_chars") or 8000)

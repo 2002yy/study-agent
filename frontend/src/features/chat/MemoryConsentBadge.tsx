@@ -1,5 +1,5 @@
 import { ShieldCheck, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   loadSessionDetail,
@@ -22,34 +22,33 @@ export function MemoryConsentBadge({
   onChanged?: () => void;
 }) {
   const [granted, setGranted] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const resolve = useCallback(async () => {
-    if (!sessionId || memoryPolicy !== "ask") {
-      setGranted(false);
+  useEffect(() => {
+    if (!sessionId || memoryPolicy !== "ask" || busy) {
+      if (!busy) setGranted(false);
       return;
     }
-    try {
-      const detail = await loadSessionDetail(sessionId);
-      setGranted(Boolean(detail.settings?.memory_consent_granted));
-    } catch {
-      setGranted(false);
-    }
-  }, [sessionId, memoryPolicy]);
-
-  useEffect(() => {
-    void resolve();
-  }, [resolve, revision]);
+    let active = true;
+    loadSessionDetail(sessionId).then(detail => {
+      if (active) setGranted(Boolean(detail.settings?.memory_consent_granted));
+    }).catch(() => { if (active) setGranted(false); });
+    return () => { active = false; };
+  }, [sessionId, memoryPolicy, revision, busy]);
 
   if (!granted) return null;
 
   const revoke = async () => {
     if (!sessionId) return;
     setBusy(true);
+    setFailed(false);
     try {
       await revokeSessionMemoryConsent(sessionId);
       setGranted(false);
       onChanged?.();
+    } catch {
+      setFailed(true);
     } finally {
       setBusy(false);
     }
@@ -58,7 +57,7 @@ export function MemoryConsentBadge({
   return (
     <div className="memory-consent-badge" role="status">
       <ShieldCheck size={14} />
-      <span>本会话已启用跨会话记忆</span>
+      <span>{failed ? "未能确认撤销，请重试" : "本会话已启用跨会话记忆"}</span>
       <button
         aria-label="撤销本会话记忆授权"
         disabled={busy}

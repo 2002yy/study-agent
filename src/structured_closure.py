@@ -82,7 +82,7 @@ def generate_structured_closure_candidates(
     memory_bundle: dict[str, str],
     role: str,
     mode: str,
-    model_profile: ModelProfile = "pro",
+    model_profile: ModelProfile = "flash",
 ) -> dict[str, Any]:
     """Call the model with bounded structured evidence, never the full transcript."""
 

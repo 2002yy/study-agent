@@ -38,7 +38,7 @@ rules:
       - 别直接讲
     role: nahida
     mode: 苏格拉底
-    model: pro
+    model: flash
     reason: 用户明确要求通过引导完成知识再发现
 
   - name: system_learning
@@ -56,7 +56,7 @@ rules:
       - 教我学习
     role: nahida
     mode: 苏格拉底
-    model: pro
+    model: flash
     reason: 用户要求持续学习闭环 → 纳西妲用苏格拉底协议建立目标并验证理解
 
   - name: mechanism_explanation
@@ -70,7 +70,7 @@ rules:
       - 从根上讲
     role: nahida
     mode: 普通
-    model: pro
+    model: flash
     reason: 用户要求深入解释，但没有明确要求自行推导
 
   - name: task
@@ -89,7 +89,7 @@ rules:
       - 配置
     role: keqing
     mode: 项目
-    model: pro
+    model: flash
     reason: 任务/实现/排错 → 刻晴用项目模式收束
 
   - name: feynman
@@ -108,7 +108,7 @@ rules:
       - 我理解的是
     role: nahida
     mode: 费曼
-    model: pro
+    model: flash
     reason: 用户尝试复述 → 纳西妲用费曼模式找漏洞
 
   - name: paper
@@ -125,7 +125,7 @@ rules:
       - 论点
     role: keqing
     mode: 项目
-    model: pro
+    model: flash
     reason: 论文/审读 → 刻晴按任务意图审视结构和修改步骤
 
   - name: winddown
@@ -173,7 +173,7 @@ rules:
       - 这几个概念
     role: nahida
     mode: 普通
-    model: pro
+    model: flash
     reason: 概念梳理/结构整理 → 纳西妲用普通讲解梳理关系
 
 default:

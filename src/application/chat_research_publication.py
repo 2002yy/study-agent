@@ -165,12 +165,28 @@ def _tool_read_validation_plan(
 
     from src.web.tool_evidence import evidence_tool_calls
 
+    row_limit = 8
+    require_discovery = bool(getattr(trace, "require_discovery", True))
     calls = evidence_tool_calls(
-        list(getattr(trace, "calls", ()) or ()),
-        require_discovery=bool(getattr(trace, "require_discovery", True)),
+        [call for call in getattr(trace, "calls", ()) or ()
+         if isinstance(call, dict) and not call.get("cross_task")],
+        require_discovery=require_discovery,
     )
+    # A resumed run may finish entirely from its checkpoint. Keep current reads
+    # first and only reuse history also admitted by this attempt's executor.
+    admitted = getattr(trace, "evidence_calls", ()) or ()
+    history = [
+        call for call in getattr(trace, "resume_calls", ()) or ()
+        if isinstance(call, dict) and call.get("resumed") and not call.get("cross_task")
+    ]
+    if history and admitted and len(calls) < row_limit:
+        for call in evidence_tool_calls(history, require_discovery=require_discovery):
+            if call in admitted and call not in calls:
+                calls.append(call)
+                if len(calls) == row_limit:
+                    break
     rows: list[dict[str, Any]] = []
-    for index, call in enumerate(calls[:8], start=1):
+    for index, call in enumerate(calls[:row_limit], start=1):
         result = call.get("result") if isinstance(call, dict) else None
         if not isinstance(result, dict):
             continue

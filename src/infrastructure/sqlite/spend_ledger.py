@@ -15,8 +15,8 @@ Rules that the storage itself enforces:
   configuration is detected instead of silently reusing possibly cheaper prices;
 * a reservation is inserted inside ``BEGIN IMMEDIATE`` after reading the current
   total, so two processes cannot both pass the same boundary;
-* reservations are **never refunded**, so the cap bounds the reserved cost even
-  across crashes;
+* reservation rows are immutable. Versioned Flash budgets count a completed
+  single send at its metered peak ceiling, retaining every uncertain hold;
 * a ``request_key`` may be reserved **once**. Presenting it again is refused
   rather than treated as a free replay: a request that was already sent may have
   cost money, and the cap must not be evaded by re-using its key.
@@ -32,6 +32,42 @@ from pathlib import Path
 from typing import Callable
 
 MICROS_PER_CNY = 1_000_000
+FLASH_BUDGET = "flash-peak-v1:"
+
+
+def _exposure(connection: sqlite3.Connection, experiment: sqlite3.Row) -> tuple[int, int, int]:
+    """One calculation for both BEGIN IMMEDIATE admission and read-only headroom."""
+    experiment_id = experiment["experiment_id"]
+    if not str(experiment["pricing_fingerprint"]).startswith(FLASH_BUDGET):
+        gross, calls = connection.execute(
+            "SELECT COALESCE(SUM(amount_micros),0), COUNT(*) FROM llm_spend_reservations "
+            "WHERE experiment_id = ?", (experiment_id,),
+        ).fetchone()
+        return gross, gross, calls
+
+    # Ordinary audit observations, including measured_usage from workers, have
+    # no monetary authority. Only the transport's reserved receipt namespace
+    # and a first, terminal observation can replace a hold.
+    gross, held, calls, overrun = connection.execute(
+        """
+        SELECT COALESCE(SUM(r.amount_micros),0),
+               COALESCE(SUM(CASE WHEN s.outcome='settled' AND s.revision=1
+                   AND s.cost_basis='measured_usage' AND s.cost_micros > 0
+                   AND r.model='deepseek-flash'
+                   AND substr(s.evidence_ref,1,length(s.evidence_ref)-64)
+                     = 'provider_result:' || r.request_key || '#' || ?
+                 THEN s.cost_micros ELSE r.amount_micros END),0),
+               COUNT(*), MAX(s.cost_micros > r.amount_micros)
+        FROM llm_spend_reservations r
+        LEFT JOIN llm_spend_settlements s
+          ON s.experiment_id=r.experiment_id AND s.request_key=r.request_key
+          AND s.outcome='settled'
+        WHERE r.experiment_id=?
+        """, (FLASH_BUDGET, experiment_id),
+    ).fetchone()
+    if overrun:
+        raise SpendAdmissionRefused("cost_upper_bound_invalidated")
+    return gross, held, calls
 
 
 class SpendLedgerError(RuntimeError):
@@ -356,15 +392,7 @@ class SpendLedger:
                 """,
                 (experiment_id, request_key),
             ).fetchone()
-            reserved_total = int(
-                connection.execute(
-                    """
-                    SELECT COALESCE(SUM(amount_micros), 0) FROM llm_spend_reservations
-                    WHERE experiment_id = ?
-                    """,
-                    (experiment_id,),
-                ).fetchone()[0]
-            )
+            _, reserved_total, _ = _exposure(connection, experiment)
             if existing is not None:
                 connection.commit()
                 if str(existing["request_fingerprint"]) != fingerprint:
@@ -498,21 +526,14 @@ class SpendLedger:
             ).fetchone()
             if experiment is None:
                 raise SpendLedgerError(f"unknown experiment {experiment_id}")
-            row = connection.execute(
-                """
-                SELECT COALESCE(SUM(amount_micros), 0) AS reserved,
-                       COUNT(*) AS calls
-                FROM llm_spend_reservations WHERE experiment_id = ?
-                """,
-                (experiment_id,),
-            ).fetchone()
+            gross, reserved, calls = _exposure(connection, experiment)
             cap_micros = int(experiment["cap_micros"])
-            reserved = int(row["reserved"])
             return {
+                **({"gross_reserved_micros": gross} if gross != reserved else {}),
                 "cap_micros": cap_micros,
                 "reserved_micros": reserved,
                 "remaining_micros": max(0, cap_micros - reserved),
-                "calls": int(row["calls"]),
+                "calls": calls,
             }
         finally:
             connection.close()

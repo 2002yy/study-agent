@@ -207,3 +207,46 @@ test("zero-token failure survives reload then retries as one child commit", asyn
   await expect(assistantMessage(page, RETRY_REPLY)).toBeVisible();
   await expect(page.getByRole("region", { name: "中断任务恢复" })).toHaveCount(0);
 });
+
+test("a slow reload cannot replace a new conversation or its draft", async ({ page }) => {
+  await page.goto("/");
+  await send(page, INTERRUPT_QUESTION);
+  await expect(assistantMessage(page, INTERRUPT_REPLY)).toBeVisible();
+  const oldId = await activeSessionId(page);
+
+  // Hold a genuine saved transcript until a different session is selected.
+  let release!: () => void;
+  const resumed = new Promise<void>(resolve => { release = resolve; });
+  let captured!: () => void;
+  const pending = new Promise<void>(resolve => { captured = resolve; });
+  const path = `**/sessions/${oldId}`;
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    captured();
+    await resumed;
+    await route.fulfill({ response });
+  });
+  await page.reload();
+  await pending;
+  const composer = page.getByLabel("输入学习问题");
+  try {
+    const fresh = page.getByRole("button", { name: "新会话", exact: true });
+    if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
+    const created = page.waitForResponse("**/sessions/new");
+    await fresh.click();
+    const confirm = page.getByRole("button", { name: "仍然开始新会话" });
+    if (await confirm.isVisible()) await confirm.click();
+    expect((await created).ok()).toBe(true);
+    await expect.poll(() => activeSessionId(page)).not.toBe(oldId);
+    await composer.fill("写到一半的新问题");
+  } finally {
+    const returned = page.waitForResponse(path);
+    release();
+    await (await returned).finished();
+  }
+  await page.waitForLoadState("networkidle");
+  expect(await activeSessionId(page)).not.toBe(oldId);
+  await expect(composer).toHaveValue("写到一半的新问题");
+  await expect(page.locator("article.message.user")).toHaveCount(0);
+  await expect(assistantMessage(page, INTERRUPT_REPLY)).toHaveCount(0);
+});

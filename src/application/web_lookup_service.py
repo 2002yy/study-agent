@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+import logging
+import sqlite3
+from threading import Event, Thread
 import time
 from typing import Any, Protocol, Sequence
 
@@ -18,8 +23,9 @@ from src.application.web_lookup_evidence import (
     _source_url,
     _read_excerpt as _read_excerpt,
 )
-from src.repositories.web_lookup_repository import WebLookupRepository
+from src.repositories.web_lookup_repository import OPERATION_TIMEOUT_SECONDS, WebLookupRepository
 from src.web.research_contract import (
+    ResearchOperationConflict,
     build_research_context,
 )
 from src.web.research_gateway import ResearchWebGateway
@@ -34,6 +40,9 @@ from src.web.tool_evidence import (
 )
 from src.web.research_recovery import recovery_summary
 from src.web.research.candidate_funnel import candidate_funnel
+
+
+HEARTBEAT_SECONDS = OPERATION_TIMEOUT_SECONDS / 4
 
 
 class WebLookupGateway(Protocol):
@@ -85,6 +94,7 @@ class WebLookupService:
         reader_session_id: str | None = None,
         reader_setup_url: str | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
+        accept_supplements: bool = False,
     ) -> WebLookupRun:
         normalized = query.strip()
         if not normalized:
@@ -133,6 +143,8 @@ class WebLookupService:
         if research_mode not in {"standard", "deep"}:
             raise ValueError(f"Unsupported research_mode: {research_mode}")
         context["research_mode"] = research_mode
+        if accept_supplements and run_kind == "autonomous_research" and research_mode == "deep":
+            context["autonomous_supplements"] = True
         # Research opening ("研究开场"): project the *lookup query plan* into a
         # short, honest direction and persist it with the run so the everyday
         # Lookup path actually shows an opening.  Deterministic, no model call,
@@ -359,6 +371,8 @@ class WebLookupService:
         run = self.get(run_id)
         if run.status != "running" or run.active_operation_id != operation_id:
             if explicit_operation:
+                if run.status != "cancelled":
+                    raise ResearchOperationConflict("研究执行权已变更，本次结果已丢弃。")
                 raise ResearchCancelled("Stale tool trace operation")
             run = self.repository.begin_operation(
                 run_id,
@@ -414,15 +428,17 @@ class WebLookupService:
             }
             for item in evidence_items
         ]
+        recovery = recovery_summary(calls)
+        dispositions = (recovery or {}).get("candidate_dispositions", [])
         context = {
             **run.research_context,
             "source_truth_version": 2,
-            "candidate_dispositions": (recovery_summary(calls) or {}).get("candidate_dispositions", []),
-            "candidate_funnel": candidate_funnel(calls, (recovery_summary(calls) or {}).get("candidate_dispositions", [])),
+            "candidate_dispositions": dispositions,
+            "candidate_funnel": candidate_funnel(calls, dispositions),
             "tool_trace": {
                 "calls": display_calls,
                 "evidence_calls": evidence_calls,
-                "recovery": recovery_summary(calls),
+                "recovery": recovery,
                 "evidence_status": (
                     "read_backed"
                     if evidence_calls
@@ -449,6 +465,13 @@ class WebLookupService:
             # Body-free progress state for a resume: task ledger and source /
             # read identities. The read bodies stay in `tool_trace.calls`.
             context["continuity"] = continuity
+            if context.get("autonomous_supplements"):
+                for entry in context["deep"]["steering"]:
+                    delivery = continuity.get("supplement_rounds", {}).get(entry["id"])
+                    if delivery:
+                        entry["delivered_in_round"] = delivery["delivered"]
+                        if delivery.get("executed"):
+                            entry["executed_in_round"] = delivery["executed"]
         # New tool traces no longer create semantic episodes. Preserve stored history.
         context["semantic_episode_barrier"] = False
         attempts = [
@@ -564,6 +587,32 @@ class WebLookupService:
         )
         return operation_id
 
+    @contextmanager
+    def keep_tool_trace_alive(
+        self, run_id: str, operation_id: str, *, deadline: float,
+    ) -> Iterator[None]:
+        """Cover blocking reads and model waits, bounded by the existing run deadline."""
+        stopped = Event()
+
+        def renew() -> None:
+            while not stopped.wait(HEARTBEAT_SECONDS):
+                if time.monotonic() >= deadline:
+                    return
+                try:
+                    if not self.repository.renew_operation(run_id, operation_id=operation_id):
+                        return
+                except sqlite3.OperationalError:
+                    # Retry on the next tick. An expired lease cannot be resurrected.
+                    logging.getLogger(__name__).warning("Research heartbeat failed for %s", run_id, exc_info=True)
+
+        worker = Thread(target=renew, name="research-heartbeat", daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            worker.join()
+
     def tool_trace_cancel_requested(self, run_id: str, operation_id: str) -> bool:
         return self.repository.cancel_requested(run_id, operation_id=operation_id)
 
@@ -592,11 +641,13 @@ class WebLookupService:
                 return []
             time.sleep(0.05)
 
-    def latest_owned_by_turn(self, turn_id: str) -> WebLookupRun | None:
+    def latest_owned_by_turn(
+        self, turn_id: str, *, observed: tuple[str, int] | None = None,
+    ) -> WebLookupRun | None:
         normalized = turn_id.strip()
         if not normalized:
             raise ValueError("Owner turn ID is required")
-        runs = self.repository.list_by_owner_turn(normalized, limit=1)
+        runs = self.repository.list_by_owner_turn(normalized, limit=1, observed=observed)
         return runs[0] if runs else None
 
     def latest_owned_by_thread(self, thread_id: str) -> WebLookupRun | None:
@@ -629,6 +680,7 @@ class WebLookupService:
         run_id: str,
         *,
         content: str,
+        operation_id: str | None = None,
         request_id: str | None = None,
         attachment_refs: list[dict[str, Any]] | None = None,
         attachment_material: list[dict[str, Any]] | None = None,
@@ -638,14 +690,12 @@ class WebLookupService:
         Text and attachments share one ``request_id`` so a retry is idempotent
         and the attachment can never arrive on an unrelated path.
 
-        Only the retired deep executor consumed steering. Storing one for an
-        autonomous run would look accepted while changing nothing, so it is
-        refused with the action that actually works.
+        Older autonomous runs have no consumer for incoming requirements.
         """
 
         run = self.get(run_id)
         context = run.research_context if isinstance(run.research_context, dict) else {}
-        if str(context.get("run_kind") or "") == "autonomous_research":
+        if context.get("run_kind") == "autonomous_research" and not context.get("autonomous_supplements"):
             raise ValueError(
                 "自主研究暂不支持研究中途转向：请先停止本次研究，"
                 "再用“继续研究”提出新的要求。"
@@ -653,6 +703,7 @@ class WebLookupService:
 
         steered = self.repository.append_steering(
             run_id,
+            operation_id=operation_id,
             content=content,
             request_id=request_id,
             attachment_refs=attachment_refs,
@@ -664,8 +715,8 @@ class WebLookupService:
             )
         return steered
 
-    def cancel(self, run_id: str) -> WebLookupRun:
-        return self.repository.request_cancel(run_id)
+    def cancel(self, run_id: str, *, operation_id: str | None = None) -> WebLookupRun:
+        return self.repository.request_cancel(run_id, operation_id=operation_id)
 
     def get(self, run_id: str) -> WebLookupRun:
         run = self.repository.get(run_id)

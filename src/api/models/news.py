@@ -81,6 +81,7 @@ class ResearchFollowUpCandidateResponse(BaseModel):
 
 
 class ResearchSteerRequest(BaseModel):
+    operation_id: str | None = Field(default=None, min_length=1, max_length=100)
     content: str = Field(min_length=1, max_length=2000)
     request_id: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
     # Mid-run attachments share the steering request identity.
@@ -98,6 +99,7 @@ class ResearchQueueCompleteRequest(BaseModel):
 class WebLookupRunResponse(BaseModel):
     id: str
     query: str
+    can_resume: bool = False
     stage: str = "created"
     status: str
     research_context: dict = Field(default_factory=dict)

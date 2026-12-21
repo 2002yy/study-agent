@@ -188,6 +188,7 @@ def test_preparation_streams_owned_research_progress_before_session(
     )
 
     assert "event: research" in body
+    assert '"owner_thread_id": "research-progress-session"' in body.split("event: session")[0]
     assert '"stage": "searching"' in body
     assert body.index("event: research") < body.index("event: session")
 

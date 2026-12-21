@@ -3,14 +3,16 @@ export const roleOptions = [
   ["march7", "三月七"],
   ["keqing", "刻晴"],
   ["nahida", "纳西妲"],
-  ["firefly", "流萤"]
+  ["firefly", "流萤"],
+  ["dafeiyu", "大肥鱼"]
 ] as const;
 
 export const roleAvatarPaths: Record<string, string> = {
   march7: "/assets/avatars/march7.png",
   keqing: "/assets/avatars/keqing.png",
   nahida: "/assets/avatars/nahida.png",
-  firefly: "/assets/avatars/firefly.png"
+  firefly: "/assets/avatars/firefly.png",
+  dafeiyu: "/assets/avatars/dafeiyu.png"
 };
 
 export const roleVoices: Record<string, string> = {
@@ -18,6 +20,7 @@ export const roleVoices: Record<string, string> = {
   nahida: "温和拆解，连接原理",
   march7: "轻快好奇，抓住反直觉",
   firefly: "细致陪练，一步步看清",
+  dafeiyu: "一起看细节，翻摘记，聊点有趣的",
   keqing: "直接清醒，砍到下一步",
 };
 
@@ -26,6 +29,7 @@ export const speakerToRole: Record<string, string> = {
   刻晴: "keqing",
   纳西妲: "nahida",
   流萤: "firefly",
+  大肥鱼: "dafeiyu",
   用户: "user"
 };
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, Library, Loader2, LogOut, CircleUserRound, Settings, Upload } from "lucide-react";
+import { CheckCircle2, Library, Loader2, NotebookPen, UserRound, Settings, Upload } from "lucide-react";
 import type { DrawerId } from "../../types";
 import { ExtensionLauncher } from "../extensions/ExtensionLauncher";
 import { RAG_UPLOAD_HELP_TEXT } from "../rag/uploadContract";
@@ -14,12 +14,15 @@ function BudgetSummary({ value }: { value: unknown }) {
     return <small>预算数据暂不可用</small>;
   }
   const money = (n:number) => "¥" + (n/1e6).toFixed(2);
+  const gross = data.gross_reserved_micros;
+  const metered = typeof gross === "number" && Number.isSafeInteger(gross) && gross > reserved;
   return <details className="budget-breakdown">
     <summary>{data.scope === "experiment" ? "实验限额" : "服务限额"} <b>{money(cap)}</b></summary>
-    {cap > 0 && <progress max={cap} value={reserved} aria-label="已预留预算"/>}
-    <div>已预留 {money(reserved)}</div>
+    {cap > 0 && <progress max={cap} value={reserved} aria-label={metered ? "已占用预算" : "已预留预算"}/>}
+    <div>{metered ? "已占用" : "已预留"} {money(reserved)}</div>
     <div>预算剩余 {money(remaining)}</div>
-    <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用预留<br/></> : null}预留包含最大输出和重试，未按实际用量扣减。</small>
+    {metered ? <small>累计释放 {money(gross - reserved)}。已核对的用量按峰时价计入，未确认的请求保留全额预留。</small>
+      : <small>{typeof calls === "number" && Number.isSafeInteger(calls) ? <>{calls} 次调用预留<br/></> : null}预留包含最大输出和重试，未按实际用量扣减。</small>}
   </details>;
 }
 
@@ -78,8 +81,8 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
               type="button"
               title="整理本次学习成果（确认后才写入）"
             >
-              {isEndingSession ? <Loader2 className="spin" size={16} /> : <LogOut size={16} />}
-              {closureLabel}
+              {isEndingSession ? <Loader2 className="spin" size={16} /> : <NotebookPen size={16} />}
+              <span>{closureLabel}</span>
             </button>
           ) : null}
           <button
@@ -99,8 +102,8 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
             event.currentTarget.querySelector("summary")?.focus();
           }} onToggle={event=>{if(event.target === event.currentTarget && event.currentTarget.open) void onRefresh?.();}}>
             <summary aria-label="个人工作区，打开更多学习工具" className="workspace-menu-trigger" title="个人工作区 · 设置与工具">
-              <CircleUserRound size={16} />
-              <span>个人工作区</span><span aria-hidden="true" className="workspace-chevron"/>
+              <UserRound size={16} aria-hidden="true" />
+              <span>个人工作区<small className="workspace-service" data-online={serviceOnline}>{serviceOnline ? "服务在线" : "连接待确认"}</small></span><span aria-hidden="true" className="workspace-chevron"/>
             </summary>
             <div className="workspace-menu-popover" role="menu">
               <section className="workspace-usage" aria-label="用量与预算">

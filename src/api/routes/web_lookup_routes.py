@@ -8,7 +8,7 @@ import json
 from typing import Annotated, AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from src.api.models.news import (
     ResearchQueueRequest,
@@ -26,6 +26,7 @@ from src.application.runtime_repository import (
 from src.application.chat_service import ChatService
 from src.web.research.read_preview import unverified_read_previews
 from src.application.web_lookup_service import WebLookupService
+from src.domain.runtime_entities import WebLookupRun
 
 router = APIRouter(tags=["web-lookup"])
 WebLookupServiceDependency = Annotated[
@@ -44,11 +45,32 @@ STEP_IDLE_TIMEOUT_SECONDS = 300.0
 STEP_HEARTBEAT_SECONDS = 10.0
 
 
-def _response(run) -> WebLookupRunResponse:
-    return WebLookupRunResponse(
-        **asdict(run),
-        unverified_read_excerpts=unverified_read_previews(run.selected_sources),
-    )
+def _responses(
+    service: WebLookupService, runs: list[WebLookupRun], *, can_resume: bool = False,
+) -> list[WebLookupRunResponse]:
+    responses = [
+        WebLookupRunResponse(
+            **asdict(run),
+            can_resume=can_resume,
+            unverified_read_excerpts=unverified_read_previews(run.selected_sources),
+        )
+        for run in runs
+    ]
+    # Resolve a whole page together, on response copies only. The research
+    # worker and the live step feed continue to read the original checkpoint.
+    queue = [
+        (item.owner_thread_id, entry)
+        for item in responses if item.owner_thread_id
+        for entry in item.research_context.get("conversation_queue", [])
+        if isinstance(entry, dict)
+    ]
+    if queue:
+        service.repository.project_followups(queue)
+    return responses
+
+
+def _response(service: WebLookupService, run: WebLookupRun, *, can_resume: bool = False) -> WebLookupRunResponse:
+    return _responses(service, [run], can_resume=can_resume)[0]
 
 
 def _not_found_or_conflict(exc: ValueError) -> HTTPException:
@@ -64,7 +86,7 @@ def create_research_run(
 ) -> WebLookupRunResponse:
     try:
         return _response(
-            service.create(
+            service, service.create(
                 request.query,
                 max_items=request.max_items,
                 owner_thread_id=request.owner_thread_id,
@@ -102,7 +124,7 @@ def list_research_runs(
     limit: int = 20,
 ) -> WebLookupRunListResponse:
     return WebLookupRunListResponse(
-        runs=[_response(run) for run in service.list(limit=limit)]
+        runs=_responses(service, service.list(limit=limit))
     )
 
 
@@ -111,7 +133,7 @@ def pending_research_followups(thread_id: str, service: WebLookupServiceDependen
     from src.api.routes.chat_routes import _research_progress
 
     progress = []
-    for run in service.repository.list_by_owner_thread(thread_id, limit=100):
+    for run in service.repository.list_by_owner_thread(thread_id, limit=100, include_lineage=False):
         owner = run.research_context.get("owner") or {}
         turn_id = owner.get("turn_id") if isinstance(owner, dict) else None
         if turn_id:
@@ -129,31 +151,38 @@ def cancel_research_runs_for_turn(
 ) -> WebLookupRunListResponse:
     try:
         return WebLookupRunListResponse(
-            runs=[
-                _response(run)
-                for run in service.cancel_owned_by_turn(turn_id, wait_seconds=5.0)
-            ]
+            runs=_responses(service, service.cancel_owned_by_turn(turn_id, wait_seconds=5.0))
         )
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
 
-@router.get("/research-runs/{run_id}", response_model=WebLookupRunResponse)
+@router.get(
+    "/research-runs/{run_id}", response_model=WebLookupRunResponse,
+    responses={204: {"description": "Active operation unchanged since observed_version"}},
+)
 def get_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
-) -> WebLookupRunResponse:
+    observed_version: int | None = None,
+) -> WebLookupRunResponse | Response:
     try:
-        return _response(service.get(run_id))
+        if observed_version is not None and service.repository.unchanged_active_run(run_id, observed_version):
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        run = service.get(run_id)
+        # Only an explicit resume can acquire the lease. A reconnect just reads it.
+        can_resume = run.research_context.get("run_kind") == "autonomous_research" and (
+            run.status == "pending"
+            or (run.status == "running" and service.repository.operation_is_stale(run))
+        )
+        return _response(service, run, can_resume=can_resume)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _run_steps(run) -> list[tuple[int, dict]]:
-    deep = (run.research_context or {}).get("deep")
-    steps = deep.get("steps") if isinstance(deep, dict) else None
+def _run_steps(steps: list[dict]) -> list[tuple[int, dict]]:
     indexed: list[tuple[int, dict]] = []
-    for position, step in enumerate(steps or []):
+    for position, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
         try:
@@ -179,19 +208,16 @@ async def stream_research_run_events(
     research nor starts a new send.
     """
 
-    try:
-        service.get(run_id)
-    except ValueError as exc:
-        raise _not_found_or_conflict(exc) from exc
-
-    cursor = [after]
+    first = await asyncio.to_thread(service.repository.step_log, run_id)
+    if first is None:
+        raise HTTPException(status_code=404, detail=f"WebLookupRun not found: {run_id}")
     header_cursor = request.headers.get("last-event-id", "").strip()
-    if header_cursor.isdigit():
-        cursor[0] = int(header_cursor)
 
     async def frames() -> AsyncIterator[str]:
-        idle = 0.0
-        since_heartbeat = 0.0
+        cursor = int(header_cursor) if header_cursor.isdigit() else after
+        idle = since_heartbeat = 0.0
+        ticks = 1
+        snapshot: tuple[str, int, list[dict]] | None = first
 
         def idle_frame(status: str) -> str:
             return (
@@ -200,19 +226,15 @@ async def stream_research_run_events(
                 + "\n\n"
             )
 
-        while True:
-            try:
-                run = service.get(run_id)
-            except ValueError:
-                yield idle_frame("unknown")
-                return
+        while snapshot is not None:
+            status, version, steps = snapshot
             wrote = False
-            for seq, step in _run_steps(run):
-                if seq <= cursor[0]:
+            for seq, step in _run_steps(steps):
+                if seq <= cursor:
                     continue
-                cursor[0] = seq
+                cursor = seq
                 payload = {
-                    "run_id": run.id,
+                    "run_id": run_id,
                     "seq": seq,
                     "kind": str(step.get("kind") or ""),
                     "text": str(step.get("text") or ""),
@@ -225,20 +247,26 @@ async def stream_research_run_events(
                 wrote = True
                 idle = 0.0
                 since_heartbeat = 0.0
-            if run.status in TERMINAL_RUN_STATUSES and not wrote:
-                yield idle_frame(run.status)
+            if status in TERMINAL_RUN_STATUSES or idle >= STEP_IDLE_TIMEOUT_SECONDS:
+                yield idle_frame(status)
                 return
-            if await request.is_disconnected():
-                return
-            since_heartbeat += STEP_POLL_SECONDS
-            if since_heartbeat >= STEP_HEARTBEAT_SECONDS:
-                yield "event: heartbeat\ndata: {}\n\n"
-                since_heartbeat = 0.0
-            idle += STEP_POLL_SECONDS
-            if idle >= STEP_IDLE_TIMEOUT_SECONDS:
-                yield idle_frame(run.status)
-                return
-            await asyncio.sleep(STEP_POLL_SECONDS)
+            # Back off database reads only. Disconnect, heartbeat and idle
+            # checks keep their original cadence even on a quiet stream.
+            ticks = 1 if wrote else min(ticks * 2, 8)
+            for _ in range(ticks):
+                if await request.is_disconnected():
+                    return
+                since_heartbeat += STEP_POLL_SECONDS
+                if since_heartbeat >= STEP_HEARTBEAT_SECONDS:
+                    yield "event: heartbeat\ndata: {}\n\n"
+                    since_heartbeat = 0.0
+                idle += STEP_POLL_SECONDS
+                if idle >= STEP_IDLE_TIMEOUT_SECONDS:
+                    # Check once at the deadline before declaring the stream idle.
+                    break
+                await asyncio.sleep(STEP_POLL_SECONDS)
+            snapshot = await asyncio.to_thread(service.repository.step_log, run_id, version)
+        yield idle_frame("unknown")
 
     return StreamingResponse(
         frames(),
@@ -259,7 +287,7 @@ def _retry_or_resume_autonomous(
     kind = str(context.get("run_kind") or "") if isinstance(context, dict) else ""
     if kind == "autonomous_research" and chat_service is not None:
         chat_service.resume_research_run(run)
-        return _response(service.get(run_id))
+        return _response(service, service.get(run_id))
     raise ValueError(
         "旧研究任务不能续跑：请新建研究，或在聊天中用“继续研究”继承已读资料。"
     )
@@ -293,9 +321,10 @@ def resume_research_run(
 def cancel_research_run(
     run_id: str,
     service: WebLookupServiceDependency,
+    operation_id: str | None = None,
 ) -> WebLookupRunResponse:
     try:
-        return _response(service.cancel(run_id))
+        return _response(service, service.cancel(run_id, operation_id=operation_id) if operation_id else service.cancel(run_id))
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 
@@ -325,8 +354,9 @@ def steer_research_run(
             attachment_material = attachment_service.attachment_material(thread_id, request.attachment_ids)
             if {item["attachment_id"] for item in attachment_material} != set(selected_ids):
                 raise ValueError("附件正文已失效，请重新选择")
-        return _response(service.steer(
+        return _response(service, service.steer(
             run_id,
+            operation_id=request.operation_id,
             content=request.content,
             request_id=request.request_id,
             attachment_refs=attachment_refs,
@@ -355,8 +385,9 @@ def queue_research_followup(run_id: str, request: ResearchQueueRequest, service:
             )
             if {ref["attachment_id"] for ref in attachment_refs} != set(selected_ids):
                 raise ValueError("附件状态已变化，请重新选择")
-        return _response(service.repository.queue_followup(
+        return _response(service, service.repository.queue_followup(
             run_id, content=request.content, request_id=request.request_id,
+            operation_id=request.operation_id,
             attachment_refs=attachment_refs,
         ))
     except ValueError as exc:
@@ -366,6 +397,6 @@ def queue_research_followup(run_id: str, request: ResearchQueueRequest, service:
 @router.post("/research-runs/{run_id}/queue/{request_id}/complete", response_model=WebLookupRunResponse)
 def complete_research_followup(run_id: str, request_id: str, request: ResearchQueueCompleteRequest, service: WebLookupServiceDependency) -> WebLookupRunResponse:
     try:
-        return _response(service.repository.complete_followup(run_id, request_id=request_id, turn_id=request.turn_id))
+        return _response(service, service.repository.complete_followup(run_id, request_id=request_id, turn_id=request.turn_id))
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc

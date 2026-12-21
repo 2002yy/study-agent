@@ -40,9 +40,9 @@ def plan_live(options) -> dict[str, Any]:
             "web_search",
             "persistence",
         ],
-        "pricing": {"input_cny_per_mtok": 9, "output_cny_per_mtok": 27},
+        "pricing": {"input_cny_per_mtok": 2, "output_cny_per_mtok": 8},
         "pricing_source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
-        "pricing_policy": "Peak uncached Pro prices bound both configured DeepSeek models; reservations are not billed cost.",
+        "pricing_policy": "Peak uncached DeepSeek Flash prices bound reservations. Actual usage can cost less.",
         "execution": "not_started",
     }
 
@@ -73,13 +73,13 @@ def live_environment(
             "LLM_SPEND_EXPERIMENT_ID": experiment,
             "LLM_SPEND_EXPERIMENT_CAP_CNY": str(cap),
             "LLM_SPEND_CAP_CNY": str(cap),
-            "LLM_SPEND_INPUT_CNY_PER_MTOK": "9",
-            "LLM_SPEND_OUTPUT_CNY_PER_MTOK": "27",
+            "LLM_SPEND_INPUT_CNY_PER_MTOK": "2",
+            "LLM_SPEND_OUTPUT_CNY_PER_MTOK": "8",
             "LLM_SPEND_DEFAULT_MAX_TOKENS": "1400",
             "LLM_MAX_TOKENS": "1400",
             "LLM_MAX_RETRIES": "0",
             "DEEPSEEK_MAX_RETRIES": "0",
-            "LLM_EXPERIMENT_ALLOWED_MODELS": "deepseek-flash,deepseek-v4-pro",
+            "LLM_EXPERIMENT_ALLOWED_MODELS": "deepseek-flash",
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }

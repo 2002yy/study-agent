@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import cast
+from src.infrastructure.sqlite.spend_ledger import FLASH_BUDGET
 
 from src.domain.spend_settlement import (
     ALLOWED_TRANSITIONS,
@@ -289,6 +290,8 @@ class SpendSettlementRepository:
             evidence_ref=evidence_ref,
             request_key=key,
         )
+        if reference.rpartition("#")[2].startswith(FLASH_BUDGET):
+            raise SettlementIdentityRejected("reserved_transport_receipt")
         last_error: Exception | None = None
         for attempt in range(self._busy_retries + 1):
             try:
@@ -335,12 +338,25 @@ class SpendSettlementRepository:
             ).fetchone()
             if reservation is None:
                 raise SettlementIdentityRejected("reservation_not_found")
+            receipt = evidence_ref.rpartition("#")[2]
+            if receipt.startswith(FLASH_BUDGET):
+                # A provider completion cannot pay for two requests. Serialize
+                # this check with the insert, across processes and experiments.
+                duplicate = connection.execute(
+                    "SELECT 1 FROM llm_spend_settlements "
+                    "WHERE substr(evidence_ref, -?) = ? LIMIT 1",
+                    (len(receipt) + 1, "#" + receipt),
+                ).fetchone()
+                if duplicate is not None:
+                    raise SettlementConflict("duplicate_provider_receipt")
             last_row = connection.execute(
                 "SELECT * FROM llm_spend_settlements "
                 "WHERE experiment_id = ? AND request_key = ? "
                 "ORDER BY revision DESC LIMIT 1",
                 (experiment_id, request_key),
             ).fetchone()
+            if receipt.startswith(FLASH_BUDGET) and last_row is not None:
+                raise SettlementConflict("transport_observation_already_recorded")
             candidate = SettlementRecord(
                 experiment_id=experiment_id,
                 request_key=request_key,

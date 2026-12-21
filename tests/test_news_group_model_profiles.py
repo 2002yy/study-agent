@@ -1,4 +1,4 @@
-"""News and opening calls honor model choice independently of legacy speed."""
+"""News and opening calls stay on Flash across legacy settings."""
 
 import pytest
 
@@ -10,7 +10,7 @@ from src.news import digest
     "selected_model, expected",
     [
         ("flash", "flash"),
-        ("pro", "pro"),
+        ("pro", "flash"),
         ("auto", "flash"),
     ],
 )

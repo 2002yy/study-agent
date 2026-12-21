@@ -43,6 +43,8 @@ from src.application.runtime_repository import (
 )
 from src.application.session_service import SessionService
 from src.application.web_lookup_service import WebLookupService
+from src.web.research_contract import DEEP_RESEARCH_PREFIX
+from src.turn_context import unpack_scene_turn_context
 
 router = APIRouter(tags=["chat"])
 ChatServiceDependency = Annotated[ChatService, Depends(get_chat_service)]
@@ -126,6 +128,39 @@ def chat_endpoint(
     )
 
 
+_research_writers: set[asyncio.Task[None]] = set()
+
+
+async def _observe_research_writer(source: AsyncIterator[str]) -> AsyncIterator[str]:
+    """One writer owns preparation, validation and commit. SSE only observes it."""
+    frames: asyncio.Queue[str | None] = asyncio.Queue(maxsize=16)
+    detached = False
+
+    async def write() -> None:
+        try:
+            async for frame in source:
+                if not detached:
+                    await frames.put(frame)
+        finally:
+            if not detached:
+                await frames.put(None)
+
+    # Keep a strong reference after ASGI cancels or closes its body iterator.
+    # No replay of start_turn or the provider stream occurs on disconnect.
+    task = asyncio.create_task(write(), name="deep-research-answer")
+    _research_writers.add(task)
+    task.add_done_callback(_research_writers.discard)
+    try:
+        while (frame := await frames.get()) is not None:
+            yield frame
+        await asyncio.shield(task)
+    finally:
+        detached = True
+        # Unblock a writer suspended in put() when the reader went away.
+        while not frames.empty():
+            frames.get_nowait()
+
+
 @router.post("/chat/stream")
 async def chat_stream_endpoint(
     chat_request: ChatRequest,
@@ -151,6 +186,13 @@ async def chat_stream_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    finish_on_disconnect = (
+        chat_request.finish_on_disconnect
+        and unpack_scene_turn_context(chat_request.scene)[0] == "single"
+        and (not chat_request.answer_only or command.saved_research is not None)
+        and chat_request.user_input.lstrip().startswith(DEEP_RESEARCH_PREFIX)
+    )
+
     async def events() -> AsyncIterator[str]:
         prepared = None
         prepare_task = asyncio.create_task(
@@ -158,25 +200,35 @@ async def chat_stream_endpoint(
         )
         observed_research_version: tuple[str, int] | None = None
         observed_computation: str | None = None
-        # Bind progress strictly to *this* turn's identity: the previous turn's
-        # run can never be surfaced as the current question's opening, and two
-        # concurrent requests cannot cross-attribute.
+
+        async def progress(turn_id: str) -> list[str]:
+            nonlocal observed_research_version, observed_computation
+            run = await asyncio.to_thread(
+                research_service.latest_owned_by_turn, turn_id, observed=observed_research_version,
+            )
+            if run is None or observed_research_version == (run.id, run.version):
+                return []
+            observed_research_version = (run.id, run.version)
+            frames = [sse_event("research", _research_progress(run))]
+            computation = _latest_computation(run)
+            if computation and computation["tool_run_id"] != observed_computation:
+                observed_computation = str(computation["tool_run_id"])
+                frames.append(sse_event("computation", computation))
+            return frames
 
         try:
+            ticks = 1
+            remaining = 0
             while not prepare_task.done():
-                if chat_request.turn_id and await http_request.is_disconnected():
+                if not finish_on_disconnect and chat_request.turn_id and await http_request.is_disconnected():
                     raise _ClientDisconnected
-                run = await asyncio.to_thread(
-                    research_service.latest_owned_by_turn,
-                    effective_turn_id,
-                )
-                if run is not None and observed_research_version != (run.id, run.version):
-                    observed_research_version = (run.id, run.version)
-                    yield sse_event("research", _research_progress(run))
-                    computation = _latest_computation(run)
-                    if computation and computation["tool_run_id"] != observed_computation:
-                        observed_computation = str(computation["tool_run_id"])
-                        yield sse_event("computation", computation)
+                if not remaining:
+                    frames = await progress(effective_turn_id)
+                    for frame in frames:
+                        yield frame
+                    ticks = 1 if frames else min(ticks * 2, 8)
+                    remaining = ticks
+                remaining -= 1
                 await asyncio.wait({prepare_task}, timeout=0.05)
 
             try:
@@ -198,16 +250,9 @@ async def chat_stream_endpoint(
                 )
                 return
 
-            run = await asyncio.to_thread(
-                research_service.latest_owned_by_turn,
-                prepared.turn.id,
-            )
-            if run is not None and observed_research_version != (run.id, run.version):
-                yield sse_event("research", _research_progress(run))
-                computation = _latest_computation(run)
-                if computation and computation["tool_run_id"] != observed_computation:
-                    observed_computation = str(computation["tool_run_id"])
-                    yield sse_event("computation", computation)
+            # Never wait for the next polling tick to flush the last checkpoint.
+            for frame in await progress(prepared.turn.id):
+                yield frame
         except (_ClientDisconnected, asyncio.CancelledError, GeneratorExit) as disconnect:
             # ASGI can close the stream between polls. The worker thread still
             # owns the turn, so settle it when preparation finishes.
@@ -271,7 +316,7 @@ async def chat_stream_endpoint(
                     yield sse_event("token", {"text": preview})
             async for token in _tokens_until_disconnected(
                 stream,
-                http_request,
+                None if finish_on_disconnect else http_request,
                 cancel_poll=cancel_poll,
             ):
                 reply_parts.append(token)
@@ -288,7 +333,7 @@ async def chat_stream_endpoint(
                     cancel_poll.turn_id,
                     cancel_poll.operation_id,
                 )
-            if await http_request.is_disconnected():
+            if not finish_on_disconnect and await http_request.is_disconnected():
                 raise _ClientDisconnected
 
             suffix = "".join(reply_parts)
@@ -396,7 +441,7 @@ async def chat_stream_endpoint(
             _drain_queued_archive(session_service, prepared.thread.id)
 
     return StreamingResponse(
-        events(),
+        _observe_research_writer(events()) if finish_on_disconnect else events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -526,6 +571,8 @@ def _research_progress(run: Any) -> dict[str, Any]:
             stage = "searching"
     progress = {
         "run_id": run.id,
+        # Preparation may outlive the connection, before the session event.
+        "owner_thread_id": getattr(run, "owner_thread_id", None),
         "status": run.status,
         "stage": stage,
         "provider_status": run.provider_status,
@@ -666,7 +713,7 @@ def _settle_disconnected_preparation(
 
 async def _tokens_until_disconnected(
     stream: AsyncIterator[str],
-    request: Request,
+    request: Request | None,
     *,
     poll_interval: float = 0.05,
     cancel_poll: Any = None,
@@ -687,7 +734,7 @@ async def _tokens_until_disconnected(
                     with suppress(asyncio.CancelledError):
                         await next_token
                     raise _TurnCancelled(cancel_poll.turn_id, cancel_poll.operation_id)
-                if await request.is_disconnected():
+                if request is not None and await request.is_disconnected():
                     next_token.cancel()
                     with suppress(asyncio.CancelledError):
                         await next_token
@@ -769,21 +816,16 @@ def turn_status_endpoint(
     session_service: SessionServiceDependency,
 ) -> TurnStatusResponse:
     """Poll the durable terminal state of a turn (G12 decision 20)."""
-    turn = service.repository.get_chat_turn(turn_id)
+    turn = service.repository.turn_status(turn_id)
     if turn is None:
         raise HTTPException(status_code=404, detail="Chat turn not found")
-    # G12 decision 15: the status poll doubles as a queue drain trigger, so a
-    # persisted archive intent executes even without a live stream finally.
-    _drain_queued_archive(session_service, turn.thread_id)
-    return TurnStatusResponse(
-        turn_id=turn_id,
-        status=turn.status,
-        operation_id=turn.operation_id,
-        cancel_requested_at=turn.cancel_requested_at,
-        cancel_stage=turn.cancel_stage,
-        cancel_reason=turn.cancel_reason,
-        assistant_message=turn.assistant_message,
-    )
+    thread_id = turn.pop("thread_id")
+    # The archive service still owns the atomic due check and execution.
+    if turn.pop("archive_pending"):
+        _drain_queued_archive(session_service, thread_id)
+    if turn["status"] in {"superseded", "failed", "cancelled", "interrupted"}:
+        turn["completed_retry_turn_id"] = service.repository.completed_answer_id(thread_id, turn_id)
+    return TurnStatusResponse(turn_id=turn_id, **turn)
 
 
 @router.post(
@@ -890,32 +932,43 @@ def _chat_command(
     web_context_run_id = request.web_context_run_id
     research_sources: dict[str, Any] | None = None
     answer_validation: dict[str, Any] | None = None
+    saved_research = None
     if web_context_run_id:
         if research_service is None:
             raise ValueError("ResearchRun validation service is required")
-        run = research_service.get(web_context_run_id)
-        if run.status not in {"completed", "partial"} or not run.source_block.strip():
-            raise ValueError(f"ResearchRun is not usable as chat evidence: {run.id}")
-        if web_context.strip() != run.source_block.strip():
-            raise ValueError(f"ResearchRun source block does not match: {run.id}")
-        web_context = run.source_block
-        web_context_run_id = run.id
-        research_sources = research_sources_snapshot(run)
-        # The validation plan is constructed only from the server-resolved
-        # ResearchRun object.  Provenance requires the claim-engine runtime
-        # traces on that object; rows may legitimately be empty (old or
-        # gated-out runs), in which case the gate fails closed instead of
-        # treating the turn as non-research.
-        if research_run_provenance(run):
-            answer_validation = {
-                "evidence_rows": research_binding_rows(run),
-                "allowed_attempts": 1,
-            }
+        if request.answer_only and request.continuation_of_turn_id and not web_context.strip():
+            from src.application.research_continuity import saved_answer_trace
+
+            run = research_service.latest_owned_by_turn(request.continuation_of_turn_id)
+            if run is None or run.id != web_context_run_id:
+                raise ValueError("未找到原问题最新的研究资料")
+            if (
+                request.partial_reply or request.attachment_ids or request.interactive_restore
+                or request.interactive_repair or request.retry_of_turn_id or request.review_prompt_turn_id
+            ):
+                raise ValueError("恢复回答时不能添加草稿、附件或修改任务")
+            saved_research = saved_answer_trace(
+                run, question=request.user_input, thread_id=request.session_id,
+                turn_id=request.continuation_of_turn_id,
+            )
+        else:
+            run = research_service.get(web_context_run_id)
+            if run.status not in {"completed", "partial"} or not run.source_block.strip():
+                raise ValueError(f"ResearchRun is not usable as chat evidence: {run.id}")
+            if web_context.strip() != run.source_block.strip():
+                raise ValueError(f"ResearchRun source block does not match: {run.id}")
+            web_context = run.source_block
+            web_context_run_id = run.id
+            research_sources = research_sources_snapshot(run)
+            # An empty server-side claim plan still gates publication.
+            if research_run_provenance(run):
+                answer_validation = {
+                    "evidence_rows": research_binding_rows(run),
+                    "allowed_attempts": 1,
+                }
     answer_only = bool(request.answer_only)
     if answer_only and not web_context_run_id:
         raise ValueError("answer_only requires web_context_run_id")
-    if answer_only and not web_context.strip():
-        raise ValueError("answer_only requires a ResearchRun with evidence")
     return PolicyChatCommand(
         user_input=request.user_input,
         review_prompt_turn_id=request.review_prompt_turn_id,
@@ -941,8 +994,10 @@ def _chat_command(
         web_context=web_context,
         web_context_run_id=web_context_run_id,
         answer_only=answer_only,
+        saved_research=saved_research,
         web_policy=request.web_policy,
         web_consent=request.web_consent,
+        memory_consent=request.memory_consent,
         cloud_context_policy=request.cloud_context_policy,
         task_intent=request.task_intent,
         research_sources=research_sources,

@@ -11,6 +11,7 @@ import math
 import time
 from typing import Any
 
+from src.constants import FLASH_MODEL_ID
 from src.application.conversation_answer_runner import ModelAnswerRequest
 from src.application.conversation_decision_runner import ModelDecisionRequest
 from src.llm_usage import record_usage
@@ -24,8 +25,7 @@ class DeepSeekConversationTransport:
     def __post_init__(self) -> None:
         if (
             not isinstance(self.model, str)
-            or not self.model.strip()
-            or len(self.model) > 200
+            or self.model != FLASH_MODEL_ID
             or not callable(getattr(self.client, "with_options", None))
         ):
             raise ValueError("invalid DeepSeek transport")

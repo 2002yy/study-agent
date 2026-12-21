@@ -36,7 +36,9 @@ VIDEO_FRAMES_TOOL: dict[str, Any] = {
             "timestamps anywhere in the video, or scan a range evenly with start_seconds, "
             "end_seconds and sample_count. Distant timestamps use separate short clips. "
             "Start with overview; zoom into a few seconds with closer timestamps, or "
-            "use detail and an optional normalized crop for small UI or code. "
+            "use detail and an optional normalized crop for small UI or code. For a tiny "
+            "control, focus on roughly 15–25% of each axis around the pointer and include "
+            "the moments just before it moves or vanishes. "
             "Images are discrete samples, source times approximate, not continuous motion. "
             "Use one batch per model turn. Do not infer unseen inputs or actions."
         ),

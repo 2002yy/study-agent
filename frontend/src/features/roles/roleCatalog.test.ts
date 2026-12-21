@@ -8,13 +8,14 @@ import {
 } from "./roleCatalog";
 
 describe("roleCatalog", () => {
-  it("exposes auto plus the four named roles in order", () => {
+  it("exposes auto plus the five named roles in order", () => {
     expect(roleOptions.map(([value]) => value)).toEqual([
       "auto",
       "march7",
       "keqing",
       "nahida",
       "firefly",
+      "dafeiyu",
     ]);
     expect(roleOptions[1][1]).toBe("三月七");
   });
@@ -22,6 +23,7 @@ describe("roleCatalog", () => {
   it("resolves avatar urls for known roles only", () => {
     expect(roleAvatarUrl("march7")).toBe("/assets/avatars/march7.png");
     expect(roleAvatarUrl("keqing")).toBe("/assets/avatars/keqing.png");
+    expect(roleAvatarUrl("dafeiyu")).toBe("/assets/avatars/dafeiyu.png");
     expect(roleAvatarUrl("unknown")).toBe("");
     expect(roleAvatarUrl(undefined)).toBe("");
   });

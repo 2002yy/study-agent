@@ -3,6 +3,7 @@ import type { ChatResearchProgress } from "../../types";
 import type { ResearchLookupResponse } from "./researchApi";
 import { researchStopReasonDisplay } from "./researchStopReason";
 import { researchStepLabel, labelFor } from "../../utils/uiLabels";
+import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
 
 const stageLabels: Record<string, string> = {
   planned: "正在规划研究",
@@ -92,23 +93,62 @@ export function ResearchReadPreview({ run }: { run: ResearchLookupResponse | nul
   );
 }
 
+function ResearchWarnings({ warnings }: { warnings: string[] }) {
+  const technical = warnings.filter(w => /^(web_search|web_read|github_\w+):/.test(w));
+  return <>
+    {warnings.filter(w => !technical.includes(w)).map((warning, index) =>
+      <span className="research-warning-line" key={index}>{warning}</span>)}
+    {technical.length > 0 && <details>
+      <summary>部分来源未能读取 · 查看 {technical.length} 条诊断</summary>
+      {technical.map((warning, index) => <span className="research-warning-line" key={index}>{warning}</span>)}
+    </details>}
+  </>;
+}
+
+function RestoredReads({ run }: { run: ResearchLookupResponse }) {
+  const links = new Map<string, string>();
+  for (const source of run.selected_sources) {
+    if (source?.read_status !== "read") continue;
+    const item = source.item as Record<string, unknown> | undefined;
+    const url = safeLinkUrl(item?.url ?? item?.link);
+    if (url && !links.has(url)) {
+      links.set(url, typeof item?.title === "string" && item.title.trim() ? item.title : new URL(url).hostname);
+    }
+  }
+  if (!links.size) return null;
+  return (
+    <details>
+      <summary>已读 {links.size} 个来源</summary>
+      {Array.from(links, ([url, title]) => (
+        <a key={url} href={url} target="_blank" rel="noreferrer noopener">{title}</a>
+      ))}
+    </details>
+  );
+}
+
 export function ChatResearchRecovery({
   run,
+  reconnecting = false,
   progress = null,
   isBusy,
   canRetry,
   canResume,
   useInChat,
+  onRecoverAnswer,
+  onSelect,
   onRetry,
   onResume,
   inlineStatusShown = false,
 }: {
   run: ResearchLookupResponse | null;
+  reconnecting?: boolean;
   progress?: ChatResearchProgress | null;
   isBusy: boolean;
   canRetry: boolean;
   canResume: boolean;
   useInChat: boolean;
+  onRecoverAnswer?: (runId: string) => void;
+  onSelect?: (selected: boolean) => void;
   onRetry: () => void;
   onResume: () => void;
   /**
@@ -170,22 +210,44 @@ export function ChatResearchRecovery({
       </div>
     );
   }
+  if (reconnecting && !inlineStatusShown) {
+    return <div className="memory-note research-recovery" role="status">正在重新连接研究任务，已保留当前进度。</div>;
+  }
   const runWarnings = (run?.warnings ?? []).filter(Boolean);
-  if (!inlineStatusShown && !progress && runWarnings.length) {
-    const technical = runWarnings.filter(w => /^(web_search|web_read|github_\w+):/.test(w));
+  const following = run && ["pending", "running"].includes(run.status) && !canResume && !inlineStatusShown && !progress;
+  if (following) {
+    return (
+      <div className="memory-note research-recovery" role="status">
+        <Loader2 className="spin" size={16} />
+        <div>
+          <strong>{labelFor(stageLabels, run.stage, "正在研究")}</strong>
+          <span>{run.query_text}</span>
+          <RestoredReads run={run} />
+        </div>
+      </div>
+    );
+  }
+  if (!inlineStatusShown && !progress && runWarnings.length && !onSelect && !canRetry && !canResume) {
     return (
       <div className="memory-note warn" role="status">
+        <div><ResearchWarnings warnings={runWarnings} /></div>
+      </div>
+    );
+  }
+  if (onRecoverAnswer && run?.status === "completed" && run.provider_status === "found" &&
+      run.research_context.run_kind === "autonomous_research" &&
+      run.research_context.research_mode === "deep" &&
+      (run.research_context.tool_trace as { evidence_status?: string } | undefined)?.evidence_status === "read_backed") {
+    return (
+      <div className="memory-note research-recovery" role="status">
         <div>
-          {runWarnings.filter(w => !technical.includes(w)).map(warning => (
-            <span className="research-warning-line" key={warning}>
-              {warning}
-            </span>
-          ))}
-          {technical.length > 0 && <details>
-            <summary>部分来源未能读取 · 查看 {technical.length} 条诊断</summary>
-            {technical.map((warning, index) => <span className="research-warning-line" key={index}>{warning}</span>)}
-          </details>}
+          <strong>回答中断，已保留研究资料</strong>
+          <span>不会重新搜索，生成回答会使用模型额度。</span>
+          <RestoredReads run={run} />
         </div>
+        <button className="ghost-action compact" disabled={isBusy} onClick={() => onRecoverAnswer(run.run_id)} type="button">
+          用已读资料生成回答
+        </button>
       </div>
     );
   }
@@ -238,7 +300,7 @@ export function ChatResearchRecovery({
   const recovered =
     run.status === "completed" &&
     (run.provider_status === "found" || traceCalls.length > 0);
-  if (!canRetry && !canResume && !isBusy && !(recovered && useInChat)) return null;
+  if (!canRetry && !canResume && !isBusy && !(recovered && (useInChat || onSelect))) return null;
   const detail = runDetail(run);
   const heading =
     run.status === "cancelled"
@@ -248,15 +310,22 @@ export function ChatResearchRecovery({
         : labelFor(stageLabels, run.stage, "联网研究可恢复");
 
   return (
-    <div className={`memory-note ${recovered ? "" : "warn"}`} role="status">
+    <div className={`memory-note research-recovery ${recovered ? "" : "warn"}`} role="status">
       <div>
-        <strong>{recovered ? "联网研究已恢复" : heading}</strong>
+        <strong>{recovered ? (useInChat ? "联网研究已恢复" : "已找回研究资料") : heading}</strong>
         <span>
-          {recovered && useInChat
-            ? "恢复结果已设为下一轮聊天资料。"
-            : `${detail}；已保留 ${run.query_attempts.length} 次查询和 ${run.selected_sources.length} 个来源。`}
+          {recovered
+            ? (useInChat ? "恢复结果已设为下一轮聊天资料。" : run.query_text)
+            : `${detail === heading ? "" : detail + "；"}已保留 ${run.query_attempts.length} 次查询和 ${run.selected_sources.length} 个来源。`}
         </span>
+        {!inlineStatusShown && <RestoredReads run={run} />}
+        {!inlineStatusShown && !progress && <ResearchWarnings warnings={runWarnings} />}
       </div>
+      {recovered && onSelect && (
+        <button className="ghost-action compact" disabled={isBusy} onClick={() => onSelect(!useInChat)} type="button">
+          {useInChat ? "取消使用" : "下次提问使用"}
+        </button>
+      )}
       {canResume ? (
         <button className="ghost-action compact" disabled={isBusy} onClick={onResume} type="button">
           {isBusy ? <Loader2 className="spin" size={14} /> : <RotateCcw size={14} />}

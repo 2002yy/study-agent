@@ -26,13 +26,12 @@ export default function WorkspaceRuntime() {
   const webPolicy = String(
     snapshot.runtimeSettings?.settings?.web_policy ?? "auto",
   );
-  // G16 decision 1: memory ask policy from runtime settings; availability
-  // from the memory status file list. Consent state is resolved per-send
-  // by the controller against the backend (authoritative source).
+  // An unopened memory panel leaves availability unknown, not empty.
   const memoryPolicy = String(
     snapshot.runtimeSettings?.settings?.memory_policy ?? "auto",
   );
-  const memoryAvailable = (snapshot.memoryStatus?.files ?? []).length > 0;
+  const memoryAvailable = snapshot.runtimeSettings?.settings?.cloud_context_policy === "allow_local_evidence"
+    ? undefined : false;
   const learning = useLearningSessionRuntime({
     refresh,
     sessions: snapshot.sessions,

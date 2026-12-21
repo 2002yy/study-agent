@@ -49,14 +49,19 @@ def test_timeline_aligns_modalities_and_preserves_discrete_scope():
 
 
 def test_timeline_seed_and_navigation_do_not_perform_new_reads():
+    from tests.test_research_visual_acceptance import _note, _reader, _sample, F1
+    from src.tools.research_visual import VisualWorkspace
+
     budget = AutonomousBudget(4, 4, 4, 4, 12, 60)
     gate = AutonomousToolBudget(
         lambda *_: (_ for _ in ()).throw(AssertionError("unexpected external tool")),
         budget, time.monotonic() + 60,
     )
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
     gate.seed_catalog([
         {"name": "web_read", "arguments": {"url": URL}, "result": READ},
-        {"name": "research_visual_note", "arguments": {}, "result": NOTE},
+        _sample(workspace, 10),
+        _note(workspace, F1, "A sampled view."),
     ], same_question=True)
     result = gate("video_timeline", {"url": URL, "start_seconds": 10, "end_seconds": 12})
     assert result["total"] == 3
@@ -75,3 +80,17 @@ def test_unusable_reads_and_wrong_task_are_not_indexed():
         {"name": "web_read", "arguments": {"url": URL}, "result": READ},
     ], same_question=False)
     assert gate("video_timeline", {"url": URL})["total"] == 0
+
+
+def test_excerpt_limit_keeps_both_ends_and_does_not_invent_visual_coverage():
+    timeline = VideoTimeline()
+    rows = [{"start": n, "end": n + .5, "text": "line\n" + "x"*250} for n in range(40)]
+    timeline.record("web_read", dict(READ, transcript=rows, ocr={"ok": True, "segments": rows}))
+    timeline.record("research_visual_note", NOTE)
+    selected = timeline.excerpts()
+    assert len(selected) == 12
+    for kind in ("subtitle", "ocr"):
+        times = [r["times"][0] for r in selected if r["kind"] == kind]
+        assert times[0] == 0 and times[-1] == 39
+    assert all(len(r["text"]) <= 180 and "\n" not in r["text"] for r in selected)
+    assert next(r for r in selected if r["kind"] == "visual")["times"] == [10, 40]

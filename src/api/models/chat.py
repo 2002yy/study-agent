@@ -61,8 +61,12 @@ class ChatRequest(BaseModel):
     web_context_run_id: str | None = None
     # Answer from the supplied ResearchRun without running research again.
     answer_only: bool = False
+    # Explicit deep research may outlive this stream. Other clients retain
+    # cooperative disconnect cancellation by default.
+    finish_on_disconnect: bool = Field(default=False, strict=True)
     web_policy: str | None = None
     web_consent: bool = False
+    memory_consent: bool = Field(default=False, strict=True)
     cloud_context_policy: str | None = None
     task_intent: TaskIntent | None = None
     continuation_of_turn_id: str | None = None
@@ -108,6 +112,7 @@ class CancelTurnResponse(BaseModel):
 
 class TurnStatusResponse(BaseModel):
     turn_id: str
+    completed_retry_turn_id: str | None = None
     status: str
     operation_id: str | None = None
     cancel_requested_at: str | None = None

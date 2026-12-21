@@ -5,16 +5,20 @@ from __future__ import annotations
 import logging
 
 import builtins
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import sqlite3
 import time
 from typing import Any
 
 from src.domain.runtime_entities import WebLookupRun, new_id, parse_utc_timestamp as _parse_timestamp, utc_now
 from src.infrastructure.sqlite.database import RuntimeDatabase
+from src.repositories.runtime_repository import completed_turns_by_root
 from src.web.research.failure_contracts import require_research_stop_reason
+from src.web.research_contract import ResearchOperationConflict
 from src.web.research.steering import (
     append_active_steering,
     is_active_claim_engine_context,
@@ -26,6 +30,7 @@ from src.web.source_assessment import assess_sources
 
 
 _LOGGER = logging.getLogger(__name__)
+OPERATION_TIMEOUT_SECONDS = 120
 
 
 def _dump(value: Any) -> str:
@@ -170,6 +175,7 @@ def _terminal_operation_context(
         context,
         active_operation_id=None,
         active_operation_started_at=None,
+        heartbeat_at=None,
         stage_started_at=None,
         cancel_requested_at=None,
         max_items=max_items,
@@ -177,11 +183,12 @@ def _terminal_operation_context(
 
 
 def _operation_is_stale(context: dict[str, Any], seconds: int) -> bool:
-    started = _parse_timestamp(_operation_state(context).get("active_operation_started_at"))
-    if started is None:
+    op = _operation_state(context)
+    last_seen = _parse_timestamp(op.get("heartbeat_at")) or _parse_timestamp(op.get("active_operation_started_at"))
+    if last_seen is None:
         return True
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(1, seconds))
-    return started < cutoff
+    return last_seen < cutoff
 
 
 class WebLookupRepository:
@@ -372,7 +379,9 @@ class WebLookupRepository:
                 connection.commit()
         return self._required(created_id)
 
-    def operation_is_stale(self, run_id: str, *, stale_after_seconds: int = 120) -> bool:
+    def operation_is_stale(
+        self, run_id: str | WebLookupRun, *, stale_after_seconds: int = OPERATION_TIMEOUT_SECONDS,
+    ) -> bool:
         """Whether a running run's operation owner has gone stale.
 
         A read-only view of the same authority ``begin_operation`` uses for stale recovery, so a
@@ -380,10 +389,41 @@ class WebLookupRepository:
         Taking the lease to probe would make the subsequent real acquisition fail.
         """
 
-        run = self._required(run_id)
+        run = self._required(run_id) if isinstance(run_id, str) else run_id
         if run.status != "running":
             return False
         return _operation_is_stale(run.research_context, stale_after_seconds)
+
+    def renew_operation(self, run_id: str, *, operation_id: str) -> bool:
+        """Renew only the live owner. Version fences stale context writes.
+
+        Leave updated_at, stage and progress alone. An observer or a queued
+        message cannot prolong a lease. Serialize with begin_operation.
+        """
+        if not operation_id:
+            return False
+        # SQLite's connection context only commits or rolls back. Close each
+        # timer connection explicitly instead of waiting for cyclic GC.
+        with closing(self.database.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT json_extract(research_context, '$.operation') AS operation
+                   FROM web_lookup_runs WHERE id = ? AND status = 'running'""",
+                (run_id,),
+            ).fetchone()
+            if not row or not row["operation"]:
+                return False
+            op = json.loads(row["operation"])
+            if (op.get("active_operation_id") != operation_id or op.get("cancel_requested_at")
+                    or _operation_is_stale({"operation": op}, OPERATION_TIMEOUT_SECONDS)):
+                return False
+            connection.execute(
+                """UPDATE web_lookup_runs SET version = version + 1,
+                          research_context = json_set(research_context, '$.operation.heartbeat_at', ?)
+                   WHERE id = ?""",
+                (utc_now(), run_id),
+            )
+            return True
 
     def attach_pending_context(
         self,
@@ -414,59 +454,44 @@ class WebLookupRepository:
                 return None
         return self.get(run_id)
 
+    def _select_runs(
+        self, sql: str, parameters: tuple[Any, ...], *, include_lineage: bool = True,
+    ) -> list[WebLookupRun]:
+        with closing(self.database.connect()) as connection, connection:
+            if include_lineage:
+                # Page membership and its totals must describe the same snapshot.
+                connection.execute("BEGIN")
+            rows = connection.execute(sql, parameters).fetchall()
+            roots = {row["root_run_id"] or row["id"] for row in rows} if include_lineage else set()
+            summaries = self._lineage_summaries(connection, roots)
+        return [_from_row(row, summaries=summaries) for row in rows]
+
     def get(self, run_id: str) -> WebLookupRun | None:
-        with self.database.connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM web_lookup_runs WHERE id = ?", (run_id,)
-            ).fetchone()
-        if row is None:
-            return None
-        run = _from_row(row)
-        return replace(run, lineage_summary=self.lineage_summary(run.root_run_id or run.id))
+        runs = self._select_runs("SELECT * FROM web_lookup_runs WHERE id = ?", (run_id,))
+        return runs[0] if runs else None
 
     def list(self, *, limit: int = 20) -> list[WebLookupRun]:
-        safe_limit = max(1, min(limit, 100))
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                ORDER BY updated_at DESC, id DESC LIMIT ?
-                """,
-                (safe_limit,),
-            ).fetchall()
-        return [
-            replace(
-                run,
-                lineage_summary=self.lineage_summary(run.root_run_id or run.id),
-            )
-            for row in rows
-            for run in (_from_row(row),)
-        ]
+        return self._select_runs(
+            "SELECT * FROM web_lookup_runs ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (max(1, min(limit, 100)),),
+        )
 
     def list_by_owner_thread(
         self,
         thread_id: str,
         *,
         limit: int = 20,
+        include_lineage: bool = True,
     ) -> builtins.list[WebLookupRun]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                WHERE owner_thread_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT ?
-                """,
-                (thread_id, max(1, min(int(limit), 100))),
-            ).fetchall()
-        return [
-            replace(
-                run,
-                lineage_summary=self.lineage_summary(run.root_run_id or run.id),
-            )
-            for row in rows
-            for run in (_from_row(row),)
-        ]
+        return self._select_runs(
+            """
+            SELECT * FROM web_lookup_runs
+            WHERE owner_thread_id = ?
+            ORDER BY created_at DESC, id DESC LIMIT ?
+            """,
+            (thread_id, max(1, min(int(limit), 100))),
+            include_lineage=include_lineage,
+        )
 
     def thread_status(self, thread_id: str) -> str | None:
         with self.database.connect() as connection:
@@ -477,54 +502,99 @@ class WebLookupRepository:
         return str(row["status"]) if row is not None else None
 
     def lineage_summary(self, root_run_id: str) -> dict[str, int]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT query_attempts, research_context, created_at, completed_at,
-                       parent_run_id
-                FROM web_lookup_runs
-                WHERE root_run_id = ?
-                """,
-                (root_run_id,),
-            ).fetchall()
-        search_count = read_count = elapsed_ms = child_count = 0
+        with closing(self.database.connect()) as connection:
+            return self._lineage_summaries(connection, {root_run_id})[root_run_id]
+
+    @staticmethod
+    def _lineage_summaries(
+        connection: sqlite3.Connection, roots: set[str],
+    ) -> dict[str, dict[str, int]]:
+        if not roots:
+            return {}
+        totals = {
+            root: {"search_count": 0, "read_count": 0, "elapsed_ms": 0, "child_count": 0}
+            for root in roots
+        }
+        # Include relatives outside the page. Keep timestamps in Python for
+        # identical timezone handling and per-run millisecond truncation.
+        rows = connection.execute(
+            """
+            SELECT root_run_id, created_at, completed_at, parent_run_id,
+                   json_array_length(NULLIF(query_attempts, '')) AS searches,
+                   json_extract(NULLIF(research_context, ''), '$.read_summary.attempted') AS reads
+            FROM web_lookup_runs
+            WHERE root_run_id IN (SELECT value FROM json_each(?))
+            """,
+            (_dump(sorted(roots)),),
+        )
         for row in rows:
-            attempts = json.loads(row["query_attempts"] or "[]")
-            search_count += len(attempts) if isinstance(attempts, list) else 0
-            context = json.loads(row["research_context"] or "{}")
-            summary = context.get("read_summary") if isinstance(context, dict) else {}
-            if isinstance(summary, dict):
-                read_count += int(summary.get("attempted") or 0)
+            summary = totals[row["root_run_id"]]
+            summary["search_count"] += row["searches"] or 0
+            summary["read_count"] += int(row["reads"] or 0)
             started = _parse_timestamp(row["created_at"])
             ended = _parse_timestamp(row["completed_at"])
             if started is not None and ended is not None:
-                elapsed_ms += max(0, int((ended - started).total_seconds() * 1000))
+                summary["elapsed_ms"] += max(0, int((ended - started).total_seconds() * 1000))
             if row["parent_run_id"]:
-                child_count += 1
-        return {
-            "search_count": search_count,
-            "read_count": read_count,
-            "elapsed_ms": elapsed_ms,
-            "child_count": child_count,
-        }
+                summary["child_count"] += 1
+        return totals
+
+    def unchanged_active_run(self, run_id: str, version: int) -> bool:
+        """Only a live operation can reuse a snapshot. Queue receipts may lag chat commits."""
+        with closing(self.database.connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT json_extract(research_context, '$.operation') AS operation
+                FROM web_lookup_runs WHERE id = ? AND version = ? AND status = 'running'
+                  AND json_type(research_context, '$.conversation_queue') IS NULL
+                  AND json_type(research_context, '$.operation') = 'object'
+                """, (run_id, version),
+            ).fetchone()
+        if not row:
+            return False
+        return not _operation_is_stale({"operation": json.loads(row["operation"])}, OPERATION_TIMEOUT_SECONDS)
+
+    def step_log(
+        self, run_id: str, known_version: int | None = None,
+    ) -> tuple[str, int, builtins.list[dict]] | None:
+        """Read only the SSE log, leaving unchanged steps in SQLite."""
+        with closing(self.database.connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT status, version,
+                       CASE WHEN version IS NOT ? THEN
+                           CASE WHEN json_type(research_context, '$.deep.steps') = 'array'
+                                THEN json_extract(research_context, '$.deep.steps') END
+                       END AS steps
+                FROM web_lookup_runs WHERE id = ?
+                """, (known_version, run_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return row["status"], row["version"], json.loads(row["steps"]) if row["steps"] else []
 
     def list_by_owner_turn(
         self,
         turn_id: str,
         *,
         limit: int = 20,
+        observed: tuple[str, int] | None = None,
     ) -> builtins.list[WebLookupRun]:
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM web_lookup_runs
-                WHERE json_extract(research_context, '$.owner.turn_id') = ?
-                ORDER BY created_at DESC
-                LIMIT ?
-                """,
-                (turn_id, max(1, min(int(limit), 100))),
-            ).fetchall()
-        return [_from_row(row) for row in rows]
+        # Choose the latest IDs before filtering the observed version. Otherwise
+        # an unchanged run could make an older attempt look like new progress.
+        return self._select_runs(
+            """
+            SELECT * FROM web_lookup_runs WHERE id IN (
+                SELECT id FROM web_lookup_runs
+                WHERE json_valid(research_context)
+                  AND json_extract(research_context, '$.owner.turn_id') = ?
+                ORDER BY created_at DESC LIMIT ?
+            ) AND (id IS NOT ? OR version IS NOT ?)
+            ORDER BY created_at DESC
+            """,
+            (turn_id, max(1, min(int(limit), 100)), *(observed or (None, None))),
+            include_lineage=False,
+        )
 
     def begin_operation(
         self,
@@ -532,13 +602,12 @@ class WebLookupRepository:
         *,
         operation_id: str,
         stage: str,
-        stale_after_seconds: int = 120,
+        stale_after_seconds: int = OPERATION_TIMEOUT_SECONDS,
     ) -> WebLookupRun:
         """Acquire one run operation without allowing stale-owner writeback."""
 
         if not operation_id.strip() or not stage.strip():
             raise ValueError("Research operation and stage must be non-empty")
-        now = utc_now()
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -563,11 +632,13 @@ class WebLookupRepository:
                 or recoverable_running
             ):
                 connection.rollback()
-                raise ValueError(f"WebLookupRun is not resumable: {run_id}")
+                raise ResearchOperationConflict(f"WebLookupRun is not resumable: {run_id}")
+            now = utc_now()
             context = _with_operation(
                 run.research_context,
                 active_operation_id=operation_id,
                 active_operation_started_at=now,
+                heartbeat_at=None,
                 stage_started_at=now,
                 cancel_requested_at=None,
                 max_items=run.max_items,
@@ -662,6 +733,7 @@ class WebLookupRepository:
         run_id: str,
         *,
         content: str,
+        operation_id: str | None = None,
         request_id: str | None = None,
         attachment_refs: builtins.list[dict[str, Any]] | None = None,
         attachment_material: builtins.list[dict[str, Any]] | None = None,
@@ -686,12 +758,15 @@ class WebLookupRepository:
                 if row is None or row["status"] not in {"running", "pending"}:
                     return None
                 current = _from_row(row)
+                if operation_id and current.active_operation_id != operation_id:
+                    raise ValueError("研究已重新启动，请刷新后再追加要求。")
                 context = dict(current.research_context)
                 if request_id:
                     entries = context.get("claim_engine_steering", []) if is_active_claim_engine_context(context) else (context.get("deep") or {}).get("steering", [])
                     prior = next((entry for entry in entries if entry.get("request_id") == request_id), None)
                     if prior:
-                        if prior.get("content") != normalized[:2000]:
+                        if (prior.get("content") != normalized[:2000]
+                                or prior.get("attachment_refs", []) != (attachment_refs or [])):
                             raise ValueError("Steering request identity already belongs to another message")
                         return current
                 # Do not acknowledge a queue that the owning executor cannot consume.
@@ -699,6 +774,16 @@ class WebLookupRepository:
 
                 if not steering_supported(context):
                     raise ValueError("This research executor does not support mid-run steering")
+                if context.get("autonomous_supplements"):
+                    if current.status != "running" or _operation_is_stale(context, OPERATION_TIMEOUT_SECONDS):
+                        raise ValueError("研究已暂停，请先继续研究。")
+                    if attachment_refs or attachment_material:
+                        raise ValueError("含附件的补充请暂存到下一轮。")
+                    # These instructions accompany every subsequent request.
+                    # Bound the repeated text, not the number of short corrections.
+                    instructions = [item["content"] for item in context["deep"]["steering"]]
+                    if len(_dump([*instructions, normalized])) > 16_000:
+                        raise ValueError("本轮补充内容过长，请暂存到下一轮。")
                 from src.web.research.steering_plan import steering_intent
 
                 intent = steering_intent(normalized)
@@ -783,41 +868,64 @@ class WebLookupRepository:
             "Steering write conflicted with a concurrent checkpoint; retry with the same request_id"
         )
 
+    @staticmethod
+    def _matches_delivery(entry: dict[str, Any], turn: sqlite3.Row | None) -> bool:
+        if turn is None or turn["user_message"].strip() != entry["content"]:
+            return False
+
+        def binding(refs: builtins.list[dict[str, Any]]) -> builtins.list[tuple[str, str]]:
+            return sorted((ref["attachment_id"], ref["content_hash"]) for ref in refs)
+
+        return binding(entry.get("attachment_refs", [])) == binding(json.loads(turn["attachment_refs"] or "[]"))
+
+    def project_followups(
+        self, entries: builtins.list[tuple[str, dict[str, Any]]],
+        *, connection: sqlite3.Connection | None = None,
+    ) -> None:
+        """Annotate detached queue entries only. A read is never a durable receipt."""
+        pending = [
+            ((thread, "turn_" + entry["id"]), entry) for thread, entry in entries
+            if thread and entry.get("status") == "pending" and entry.get("id")
+        ]
+        if not pending:
+            return
+        roots = [root for root, _ in pending]
+        if connection is None:
+            with self.database.connect() as reader:
+                answers = completed_turns_by_root(reader, roots)
+        else:
+            answers = completed_turns_by_root(connection, roots)
+        for root, entry in pending:
+            turn = answers.get(root)
+            if turn is not None and self._matches_delivery(entry, turn):
+                entry.update(status="completed", turn_id=turn["id"])
+
     def pending_followups(self, thread_id: str) -> builtins.list[dict[str, Any]]:
         with self.database.connect() as connection:
+            connection.execute("BEGIN")
             rows = connection.execute(
                 """
                 SELECT r.id AS run_id, j.value AS entry
                 FROM web_lookup_runs r, json_each(r.research_context, '$.conversation_queue') j
                 WHERE r.owner_thread_id = ? AND json_extract(j.value, '$.status') = 'pending'
-                AND NOT EXISTS (
-                    SELECT 1 FROM chat_turns t WHERE t.thread_id = r.owner_thread_id
-                    AND t.status = 'completed'
-                    AND (t.id = 'turn_' || json_extract(j.value, '$.id') OR t.parent_turn_id = 'turn_' || json_extract(j.value, '$.id'))
-                    AND trim(t.user_message) = json_extract(j.value, '$.content')
-                    AND json_array_length(t.attachment_refs) = json_array_length(COALESCE(json_extract(j.value, '$.attachment_refs'), '[]'))
-                    AND NOT EXISTS (
-                        SELECT 1 FROM json_each(t.attachment_refs) a
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM json_each(j.value, '$.attachment_refs') q
-                            WHERE json_extract(a.value, '$.attachment_id') = json_extract(q.value, '$.attachment_id')
-                            AND json_extract(a.value, '$.content_hash') = json_extract(q.value, '$.content_hash')
-                        )
-                    )
-                )
                 ORDER BY r.created_at, r.id, j.key
                 """, (thread_id,),
-            ).fetchall()
-        return [{**json.loads(row["entry"]), "run_id": row["run_id"]} for row in rows]
+            )
+            entries = [{**json.loads(row["entry"]), "run_id": row["run_id"]} for row in rows]
+            self.project_followups([(thread_id, entry) for entry in entries], connection=connection)
+        return [entry for entry in entries if entry["status"] == "pending"]
 
     def queue_followup(
         self, run_id: str, *, content: str, request_id: str,
         attachment_refs: builtins.list[dict[str, Any]] | None = None,
+        operation_id: str | None = None,
     ) -> WebLookupRun:
         if not content.strip():
             raise ValueError("Follow-up content is required")
         for _attempt in range(4):
             run = self._required(run_id)
+            if operation_id and run.active_operation_id != operation_id:
+                raise ValueError("研究执行状态已改变，请刷新后再排队。")
             if run.cancel_requested_at or run.status in {"failed", "cancelled"}:
                 raise ValueError("Research is stopping; follow-up was not queued")
             context = dict(run.research_context)
@@ -852,13 +960,16 @@ class WebLookupRepository:
             if entry is None:
                 raise ValueError("Queued follow-up not found")
             with self.database.connect() as connection:
-                turn = connection.execute("SELECT * FROM chat_turns WHERE id = ?", (turn_id,)).fetchone()
-                if turn is None or turn["status"] != "completed" or turn["thread_id"] != run.owner_thread_id or turn["user_message"].strip() != entry["content"]:
+                root = (run.owner_thread_id or "", "turn_" + request_id)
+                turn = completed_turns_by_root(connection, [root]).get(root)
+                if turn is None or turn["id"] != turn_id or turn["user_message"].strip() != entry["content"]:
                     raise ValueError("Follow-up delivery requires a completed matching turn")
-                expected_refs = {(ref["attachment_id"], ref["content_hash"]) for ref in entry.get("attachment_refs", [])}
-                actual_refs = {(ref["attachment_id"], ref["content_hash"]) for ref in json.loads(turn["attachment_refs"] or "[]")}
-                if expected_refs != actual_refs:
+                if not self._matches_delivery(entry, turn):
                     raise ValueError("Follow-up delivery requires matching attachments")
+                if entry.get("status") == "completed":
+                    if entry.get("turn_id") != turn_id:
+                        raise ValueError("Follow-up already delivered to another turn")
+                    return run
                 entry["status"] = "completed"
                 entry["turn_id"] = turn_id
                 context["conversation_queue"] = queue
@@ -1077,10 +1188,27 @@ class WebLookupRepository:
             checkpoint_context = context
         raise ValueError(f"WebLookupRun checkpoint conflicted: {run_id}")
 
-    def request_cancel(self, run_id: str) -> WebLookupRun:
+    def request_cancel(self, run_id: str, *, operation_id: str | None = None) -> WebLookupRun:
         run = self._required(run_id)
-        if run.status == "cancelled":
-            return run
+        # A concurrent heartbeat can advance the version between read and write.
+        # Retry against the same owner only, even for callers without an ID.
+        for _ in range(3):
+            if self._try_cancel(run, operation_id):
+                return self._required(run_id)
+            latest = self._required(run_id)
+            if latest.status == "cancelled" or (latest.status == "running" and latest.cancel_requested_at):
+                return latest
+            if latest.active_operation_id != run.active_operation_id:
+                break
+            run = latest
+        raise ValueError(f"WebLookupRun cancellation conflicted: {run_id}")
+
+    def _try_cancel(self, run: WebLookupRun, operation_id: str | None) -> bool:
+        run_id = run.id
+        if operation_id and run.active_operation_id != operation_id and run.status != "cancelled":
+            raise ValueError("研究执行状态已改变，请刷新后再停止。")
+        if run.status == "cancelled" or (run.status == "running" and run.cancel_requested_at):
+            return True
         if run.status not in {"pending", "running", "failed", "partial"}:
             raise ValueError(f"WebLookupRun is not cancellable: {run_id}")
         now = utc_now()
@@ -1112,9 +1240,7 @@ class WebLookupRepository:
                     run.version,
                 ),
             )
-        if cursor.rowcount != 1:
-            raise ValueError(f"WebLookupRun cancellation conflicted: {run_id}")
-        return self._required(run_id)
+        return cursor.rowcount == 1
 
     def cancel_requested(self, run_id: str, *, operation_id: str) -> bool:
         run = self._required(run_id)
@@ -1129,6 +1255,7 @@ class WebLookupRepository:
             run.research_context,
             active_operation_id=None,
             active_operation_started_at=None,
+            heartbeat_at=None,
             stage_started_at=None,
         )
         # A cancelled run is terminal: provisional replies are frozen in the same
@@ -1376,9 +1503,15 @@ class WebLookupRepository:
     @staticmethod
     def _assert_running_owner(run: WebLookupRun, operation_id: str | None) -> None:
         if run.status != "running":
-            raise ValueError(f"WebLookupRun is not running: {run.id}")
+            raise ResearchOperationConflict(f"WebLookupRun is not running: {run.id}")
         if operation_id is not None and run.active_operation_id != operation_id:
-            raise ValueError(f"WebLookupRun operation lost ownership: {run.id}")
+            raise ResearchOperationConflict(f"WebLookupRun operation lost ownership: {run.id}")
+        if (
+            operation_id and not run.cancel_requested_at
+            and run.research_context.get("run_kind") == "autonomous_research"
+            and _operation_is_stale(run.research_context, OPERATION_TIMEOUT_SECONDS)
+        ):
+            raise ResearchOperationConflict(f"WebLookupRun operation expired: {run.id}")
 
     def _required(self, run_id: str) -> WebLookupRun:
         run = self.get(run_id)
@@ -1406,7 +1539,8 @@ def _normalized_source_records(row) -> tuple[list[dict[str, Any]], list[dict[str
     return normalized_selected, normalized_rejected
 
 
-def _from_row(row) -> WebLookupRun:
+def _from_row(row, *, summaries: dict[str, dict[str, int]] | None = None) -> WebLookupRun:
+    root = row["root_run_id"] or row["id"]
     selected_sources, rejected_sources = _normalized_source_records(row)
     context = json.loads(row["research_context"] or "{}")
     operation = _operation_state(context)
@@ -1433,7 +1567,8 @@ def _from_row(row) -> WebLookupRun:
         cancel_requested_at=operation.get("cancel_requested_at"),
         owner_thread_id=row["owner_thread_id"],
         parent_run_id=row["parent_run_id"],
-        root_run_id=row["root_run_id"] or row["id"],
+        root_run_id=root,
+        lineage_summary=summaries[root].copy() if summaries else {},
         lineage_depth=int(row["lineage_depth"] or 0),
         create_request_id=row["create_request_id"],
         version=row["version"],

@@ -12,6 +12,7 @@ from types import TracebackType
 from typing import Any, Awaitable, Callable
 
 from src.application.conversation_answer_generator import BoundedAnswerGenerator
+from src.constants import FLASH_MODEL_ID
 from src.application.conversation_answer_runner import AnswerLimits, ModelAnswerRequest
 from src.application.conversation_decision_runner import (
     DecisionAdmission,
@@ -34,8 +35,7 @@ class DeepSeekConversationSettings:
             or not self.api_key.strip()
             or len(self.api_key) > 4096
             or not isinstance(self.model, str)
-            or not self.model.strip()
-            or len(self.model) > 200
+            or self.model != FLASH_MODEL_ID
             or not isinstance(self.base_url, str)
             or self.base_url.rstrip("/")
             not in {
@@ -61,7 +61,7 @@ class DeepSeekConversationSettings:
 
         return cls(
             required("DEEPSEEK_API_KEY"),
-            required(f"DEEPSEEK_MODEL_{model_profile.upper()}_NAME"),
+            required("DEEPSEEK_MODEL_FLASH_NAME"),
             values.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1").strip(),
         )
 

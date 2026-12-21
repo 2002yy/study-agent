@@ -47,7 +47,7 @@ def _install_fake_openai(monkeypatch, captured: dict) -> None:
     monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
 
 
-def test_volcengine_replay_uses_ark_alias_default_endpoint_and_exact_model(
+def test_volcengine_replay_keeps_ark_configuration_but_cannot_send(
     monkeypatch,
 ):
     captured: dict = {}
@@ -62,17 +62,14 @@ def test_volcengine_replay_uses_ark_alias_default_endpoint_and_exact_model(
         max_tokens=700,
         timeout=60.0,
     )
-    completion = provider.complete([{"role": "user", "content": "test"}])
+    with pytest.raises(RuntimeError, match="Live replay requires DeepSeek Flash"):
+        provider.complete([{"role": "user", "content": "test"}])
 
     assert provider.provider_profile == "volcengine"
     assert provider.model_name == "ep-20260729-study-agent"
     assert captured["client"]["api_key"] == "ark-secret"
     assert captured["client"]["base_url"] == VOLCENGINE_ARK_BASE_URL
-    assert captured["request"]["model"] == "ep-20260729-study-agent"
-    assert captured["request"]["response_format"] == {"type": "json_object"}
-    assert completion.provider_profile == "volcengine"
-    assert completion.usage.total_tokens == 18
-    assert len(completion.endpoint_fingerprint) == 16
+    assert "request" not in captured
 
 
 def test_volcengine_specific_key_wins_over_ark_alias(monkeypatch):
@@ -110,32 +107,11 @@ def test_volcengine_replay_rejects_missing_key_and_invalid_identity(monkeypatch)
         )
 
 
-def test_runner_routes_only_volcengine_to_replay_specific_adapter(monkeypatch):
-    captured: dict = {}
-
-    class FakeVolcengine:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-    monkeypatch.setattr(
-        run_rag_provider_replay,
-        "VolcengineArkReplayProvider",
-        FakeVolcengine,
-    )
-    args = argparse.Namespace(
-        model_profile="pro",
-        temperature=0.0,
-        max_tokens=700,
-        timeout=60.0,
-        model_name="ep-model",
-        base_url=VOLCENGINE_ARK_BASE_URL,
-    )
-
-    provider = run_rag_provider_replay._build_provider(args, "volcengine")
-
-    assert isinstance(provider, FakeVolcengine)
-    assert captured["model_name"] == "ep-model"
-    assert captured["base_url"] == VOLCENGINE_ARK_BASE_URL
+@pytest.mark.parametrize("provider, profile", [("volcengine", "flash"), ("deepseek", "pro")])
+def test_runner_rejects_other_models_before_creating_clients(provider, profile):
+    args = argparse.Namespace(model_profile=profile, temperature=0, max_tokens=700, timeout=60)
+    with pytest.raises(ValueError, match="DeepSeek Flash"):
+        run_rag_provider_replay._build_provider(args, provider)
 
 
 def test_manual_workflow_has_bounded_smoke_and_full_modes():
@@ -153,14 +129,15 @@ def test_manual_workflow_has_bounded_smoke_and_full_modes():
     assert "Smoke replay must execute exactly one case." in workflow
 
 
-def test_manual_workflow_supports_volcengine_without_exposing_plan_endpoint():
-    workflow = Path(".github/workflows/rag-provider-replay.yml").read_text(
-        encoding="utf-8"
-    )
+def test_manual_workflow_only_accepts_deepseek_flash():
+    import yaml
 
-    assert "- volcengine" in workflow
-    assert "secrets.VOLCENGINE_API_KEY" in workflow
-    assert "secrets.ARK_API_KEY" in workflow
-    assert VOLCENGINE_ARK_BASE_URL in workflow
-    assert "/api/plan/v3" not in workflow
-    assert "/api/coding/v3" not in workflow
+    workflow = Path(".github/workflows/rag-provider-replay.yml").read_text(encoding="utf-8")
+    replay = yaml.safe_load(workflow)["jobs"]["replay"]
+    assert replay["env"]["SELECTED_PROVIDER"] == "deepseek"
+    assert "secrets.DEEPSEEK_API_KEY" in workflow
+    assert "secrets.VOLCENGINE_API_KEY" not in workflow
+    assert "secrets.ARK_API_KEY" not in workflow
+    assert "inputs.base_url" not in workflow
+    assert "--model-profile flash" in workflow
+    assert 'provider.get("model_name") != "deepseek-flash"' in workflow

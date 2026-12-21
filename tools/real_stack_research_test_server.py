@@ -20,6 +20,7 @@ from src.tools.web_agent import WebToolTrace
 RESEARCH_PREFIX = "请联网研究："
 DEEP_RESEARCH_PREFIX = "请深度研究："
 DEEP_OBSERVATION_MARKER = "DEEP-OBSERVATION-42"
+VIDEO_FIXTURE = "https://www.bilibili.com/video/BV1Va4y167wd?p=2"
 
 
 class SlowDeterministicResearchGateway:
@@ -99,6 +100,14 @@ class DeterministicDeepGateway:
         self, url: str, *, max_chars: int = 6000, **_kwargs: Any
     ) -> dict[str, Any]:
         time.sleep(0.08)
+        if url == VIDEO_FIXTURE:
+            text = "起跳前先确认落脚点。"
+            return {
+                "ok": True, "kind": "video", "url": url, "title": "动作教学测试样例",
+                "content": ("[19.80–20.52] " + text + "这是模拟字幕，不能据此断言实际按键或人物位移。") * 6,
+                "method": "subtitle", "transcript": [{"start": 19.8, "end": 20.52, "text": text}],
+                "ocr": {"ok": True, "segments": [{"start": 20, "end": 20.4, "text": "第七关"}]},
+            }
         if "baseline" in url:
             content = (
                 f"{DEEP_OBSERVATION_MARKER} appears only in the page this round read. "
@@ -128,6 +137,8 @@ def _deterministic_deep_run_loop(
     *,
     execute_tool: Any = None,
     should_cancel: Any = None,
+    request_context_provider: Any = None,
+    on_round: Any = None,
     **_kwargs: Any,
 ) -> list[dict[str, Any]]:
     """A real autonomous loop shape with no model: search, read, follow up, read."""
@@ -137,11 +148,19 @@ def _deterministic_deep_run_loop(
     def step(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
         if should_cancel is not None and should_cancel():
             return None
+        context = request_context_provider(list(calls)) if request_context_provider else ""
+        if name == "web_search" and "LATENCY-95" in context:
+            arguments = {**arguments, "query": arguments["query"] + " LATENCY-95"}
         time.sleep(1.5)
         result = execute_tool(name, arguments) if execute_tool is not None else {}
         calls.append({"name": name, "arguments": dict(arguments), "result": result})
+        if on_round and context:
+            on_round(list(calls))
         return result
 
+    if any(VIDEO_FIXTURE in str(row.get("content")) for row in messages):
+        step("web_read", {"url": VIDEO_FIXTURE, "mode": "video", "start_seconds": 18, "video_seconds": 15})
+        return calls
     if step("web_search", {"query": "OMEGA protocol latency baseline"}) is None:
         return calls
     if step("web_read", {"url": "https://example.test/deep-baseline", "max_chars": 4000}) is None:
@@ -272,9 +291,21 @@ def _resolve_deterministic_research(
     )
 
 
+class _ResearchChatService(ExternalDataPolicyChatService):
+    async def stream_async(self, prepared):
+        # Stand in for losing the writer after durable reads, before the first
+        # token. The restart test separately terminates an actual subprocess.
+        if prepared.turn.user_message.endswith(" [interrupt-answer]") and not prepared.is_continuation:
+            from src.api.routes.chat_routes import _ClientDisconnected
+
+            raise _ClientDisconnected()
+        async for token in super().stream_async(prepared):
+            yield token
+
+
 def _real_stack_research_chat_service() -> ExternalDataPolicyChatService:
     base = _real_stack_chat_service()
-    return ExternalDataPolicyChatService(
+    return _ResearchChatService(
         base.repository,
         replace(
             base.dependencies,

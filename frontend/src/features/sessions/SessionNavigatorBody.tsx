@@ -1,4 +1,7 @@
-import { Archive, Check, Pencil, Search, X } from "lucide-react";
+import {
+  Archive, BookOpen, Check, CircleHelp, Files, FolderKanban, GraduationCap,
+  MessageCircle, Pencil, Search, Telescope, X, type LucideIcon,
+} from "lucide-react";
 
 import {
   displaySessionTitle,
@@ -18,6 +21,11 @@ const GROUP_LABELS: Record<SessionGroupMode, string> = {
   task: "按任务类型",
 };
 
+const taskIcons = new Map<string, LucideIcon>([
+  ["learn", BookOpen], ["explain_back", GraduationCap], ["research", Telescope],
+  ["project_execution", FolderKanban], ["organize", Files], ["quick_answer", CircleHelp],
+]);
+
 type Navigator = ReturnType<typeof useSessionNavigator>;
 
 function SessionRowView({
@@ -36,6 +44,7 @@ function SessionRowView({
   const sessionId = sessionIdFromRow(session);
   const isActive = sessionId === navigator.activeSessionId;
   const isEditing = sessionId === navigator.editingId;
+  const Icon = taskIcons.get(session.task_intent ?? "") ?? MessageCircle;
 
   return (
     <article
@@ -80,6 +89,7 @@ function SessionRowView({
           onClick={() => navigator.restore(sessionId)}
           type="button"
         >
+          <Icon className="session-intent-icon" aria-hidden="true" size={15} strokeWidth={1.75}/>
           <strong>{displaySessionTitle(session)}</strong>
           {repeated && session.preview?.trim() && (
             <span className="session-repeat-preview">{session.preview.trim()}</span>
@@ -100,6 +110,7 @@ function SessionRowView({
         {!isEditing ? (
           <button
             aria-label="重命名会话"
+            title="重命名会话"
             className="icon-button session-sidebar-rename"
             disabled={isSending}
             onClick={() => navigator.beginRename(session)}
@@ -111,6 +122,7 @@ function SessionRowView({
         {isActive && canArchive ? (
           <button
             aria-label="归档当前会话"
+            title="归档当前会话"
             className="icon-button session-sidebar-archive"
             onClick={() => navigator.requestArchive(sessionId)}
             type="button"
@@ -143,9 +155,12 @@ export function SessionNavigatorBody({
   }
   return (
     <>
-      <div className="session-history-heading"><span>最近对话</span>{navigator.semanticSessions.length > 0 ? <small>{navigator.semanticSessions.length}</small> : null}</div>
       <details className="session-history-filter">
-        <summary><Search aria-hidden="true" size={16}/><span>查找会话</span></summary>
+        <summary>
+          <Search aria-hidden="true" size={16}/><span>查找会话</span>
+          {!isPanel && navigator.semanticSessions.length > 0 &&
+            <small aria-hidden="true">{navigator.semanticSessions.length}</small>}
+        </summary>
       <div className={`session-navigation-controls${isPanel ? " wide" : ""}`}>
         <label className="session-search-box">
           <Search aria-hidden="true" size={14} />
@@ -171,6 +186,10 @@ export function SessionNavigatorBody({
         </select>
       </div>
       </details>
+      {isPanel && <div className="session-history-heading">
+        <span>最近对话</span>
+        {navigator.semanticSessions.length > 0 && <small>{navigator.semanticSessions.length}</small>}
+      </div>}
       {navigator.renameError ? (
         <div className="session-navigation-error" role="alert">
           {navigator.renameError}

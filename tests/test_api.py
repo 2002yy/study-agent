@@ -142,7 +142,7 @@ def test_runtime_settings_endpoint_reads_and_persists_frontend_defaults(monkeypa
         json={
             "selected_role": "keqing",
             "selected_mode": "项目",
-            "selected_model": "flash",
+            "selected_model": "pro",
             "rag_retrieval_mode": "lexical",
             "rag_search_top_k": 6,
             "rag_chat_top_k": 4,
@@ -156,6 +156,8 @@ def test_runtime_settings_endpoint_reads_and_persists_frontend_defaults(monkeypa
     assert patched.status_code == 200
     assert patched.json()["settings"]["selected_role"] == "keqing"
     assert patched.json()["settings"]["selected_mode"] == "项目"
+    assert patched.json()["settings"]["selected_model"] == "flash"
+    assert loaded.json()["settings"]["selected_model"] == "flash"
     assert patched.json()["settings"]["rag_retrieval_mode"] == "lexical"
     assert loaded.json()["settings"]["rag_search_top_k"] == 6
     assert loaded.json()["settings"]["rag_chat_top_k"] == 4
@@ -208,6 +210,10 @@ def test_roles_endpoints_expose_labels_and_prompt():
     client = TestClient(app)
 
     roles = client.get("/roles")
+    fish = client.get("/roles/dafeiyu")
+    assert fish.status_code == 200
+    assert fish.json()["label"] == "大肥鱼"
+    assert any(item["id"] == "dafeiyu" for item in roles.json()["roles"])
     role = client.get("/roles/keqing")
     missing = client.get("/roles/not-a-role")
 

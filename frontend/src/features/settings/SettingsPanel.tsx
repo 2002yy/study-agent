@@ -23,7 +23,7 @@ import { ExternalDataPolicySettings } from "./ExternalDataPolicySettings";
 export const CHAT_SETTINGS_DEFAULTS: ChatSettings = {
   selectedRole: "auto",
   selectedMode: "auto",
-  selectedModel: "auto",
+  selectedModel: "flash",
   relationshipMode: "standard",
   contextMode: "",
 };
@@ -109,18 +109,6 @@ const modeDescriptions: Record<string, string> = {
   苏格拉底: "从你的认识出发，通过追问、反例与对话，引导你自主发现。",
   费曼: "用直观语言讲透复杂原理，讲清因果与边界；复述按需要邀请。",
   项目: "围绕当前项目阶段给出最小修改、实施顺序、验证方式和主要风险。",
-};
-
-const modelOptions = [
-  ["auto", "自动"],
-  ["flash", "快速档"],
-  ["pro", "高质量档"],
-] as const;
-
-const modelDescriptions: Record<string, string> = {
-  auto: "按当前任务自动选择模型。",
-  flash: "响应更快，适合日常问答和轻量检索。",
-  pro: "质量更高，适合复杂分析和长上下文。",
 };
 
 const contextModeOptions = [
@@ -423,6 +411,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
           ) : null}
           {roleDetail && roleDetail.id === chatSettings.selectedRole ? (
             <div className="role-preview">
+              {roleDetail.id === "dafeiyu" && <img className="fish-settings-art" alt="大肥鱼立绘"
+                src="/assets/avatars/dafeiyu_standing.png" width="148" height="222" />}
               <strong>{roleDetail.label}</strong>
               <p>{roleDetail.description || roleDetail.summary}</p>
               <details>
@@ -434,17 +424,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
           <label className="field-row">
             <span>模型档位</span>
-            <select
-              disabled={isSending}
-              value={chatSettings.selectedModel}
-              onChange={(event) => updateChatSetting("selectedModel", event.target.value)}
-            >
-              {modelOptions.map(([value, label]) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
+            <select disabled value="flash">
+              <option value="flash">DeepSeek Flash</option>
             </select>
           </label>
-          <small className="field-hint">{modelDescriptions[chatSettings.selectedModel]}</small>
+          <small className="field-hint">对话和后台任务均固定使用此模型。</small>
 
           <label className="field-row">
             <span>个人记忆读取范围</span>

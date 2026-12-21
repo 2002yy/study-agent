@@ -9,7 +9,7 @@ from src.role_manager import build_role_prompt
 from src.router import RoutingConfig, route_request
 
 
-def test_route_request_maps_code_error_to_keqing_project_pro(monkeypatch):
+def test_route_request_maps_code_error_to_keqing_project_flash(monkeypatch):
     from src import router
 
     monkeypatch.setattr(
@@ -36,7 +36,7 @@ def test_route_request_maps_code_error_to_keqing_project_pro(monkeypatch):
 
     assert result["role"] == "keqing"
     assert result["mode"] == "项目"
-    assert result["model_profile"] == "pro"
+    assert result["model_profile"] == "flash"
 
 
 def test_route_request_maps_mechanism_question_to_nahida(monkeypatch):
@@ -66,7 +66,7 @@ def test_route_request_maps_mechanism_question_to_nahida(monkeypatch):
 
     assert result["role"] == "nahida"
     assert result["mode"] == "普通"
-    assert result["model_profile"] == "pro"
+    assert result["model_profile"] == "flash"
 
 
 def test_route_request_keeps_previous_role_for_medium_confidence(monkeypatch):
@@ -218,7 +218,7 @@ def test_llm_router_requests_json_mode(monkeypatch):
     def fake_chat(messages, **kwargs):
         captured["kwargs"] = kwargs
         return (
-            '{"role":"nahida","mode":"普通","model_profile":"flash",'
+            '{"role":"nahida","mode":"普通","model_profile":"pro",'
             '"confidence":"medium","reason":"ok"}'
         )
 
@@ -226,9 +226,10 @@ def test_llm_router_requests_json_mode(monkeypatch):
     monkeypatch.setattr(llm_router, "record_llm_router_call", lambda *args, **kwargs: None)
     monkeypatch.setattr(llm_router, "estimate_tokens", lambda text: 10)
 
-    result = llm_router.route_by_llm("解释一下底层机制")
+    result = llm_router.route_by_llm("解释一下底层机制", model_profile="pro")
 
     assert result is not None
+    assert result["model_profile"] == captured["kwargs"]["model_profile"] == "flash"
     assert captured["kwargs"]["task_name"] == "llm_router"
     assert captured["kwargs"]["temperature"] is None
 

@@ -91,6 +91,8 @@ type ChatRequestOptions = {
   keepCurrentRole?: boolean;
   webContext?: string;
   webContextRunId?: string;
+  answerOnly?: boolean;
+  webConsent?: boolean;
   conversationInstruction?: string;
   previousMode?: string;
   scene?: "single" | "group";
@@ -137,14 +139,14 @@ type SseMessage = {
 function buildChatPayload(userInput: string, history: ChatMessage[], options: ChatRequestOptions): Record<string, unknown> {
   // Identity only: the server resolves the source from saved turns, and the
   // choice belongs to this one message.
-  const restore = consumePendingRestoreTarget();
-  const repair = consumePendingRepairTarget(userInput, options.sessionId);
+  const restore = options.answerOnly ? undefined : consumePendingRestoreTarget();
+  const repair = options.answerOnly ? undefined : consumePendingRepairTarget(userInput, options.sessionId);
   return {
     user_input: userInput,
-    selected_skill_ids: options.scene && options.scene !== "single" ? [] : consumePendingSkillSelection(),
+    selected_skill_ids: options.answerOnly || (options.scene && options.scene !== "single") ? [] : consumePendingSkillSelection(),
     selected_role: options.chatSettings.selectedRole,
     selected_mode: options.chatSettings.selectedMode,
-    selected_model: options.chatSettings.selectedModel,
+    selected_model: "flash",
     relationship_mode: options.chatSettings.relationshipMode,
     scene: options.scene ?? "single",
     conversation_instruction: options.conversationInstruction ?? "",
@@ -166,6 +168,7 @@ function buildChatPayload(userInput: string, history: ChatMessage[], options: Ch
     rag_min_score: options.ragSettings.minScore,
     web_context: options.webContext ?? "",
     web_context_run_id: options.webContextRunId ?? null,
+    ...(options.answerOnly ? { answer_only: true, web_consent: !!options.webConsent } : {}),
     memory_consent: options.memoryConsent ?? false,
     continuation_of_turn_id: options.continuationOfTurnId ?? null,
     retry_of_turn_id: options.retryOfTurnId ?? null,
@@ -335,7 +338,7 @@ export async function createWechatOpening(chatSettings: ChatSettings, groupThrea
     method: "POST",
     body: JSON.stringify({
       selected_role: chatSettings.selectedRole,
-      selected_model: chatSettings.selectedModel,
+      selected_model: "flash",
       relationship_mode: chatSettings.relationshipMode,
       performance_mode: null,
       group_thread_id: groupThreadId
@@ -370,7 +373,7 @@ function buildWechatPayload(
   return {
     message,
     group_thread_id: options.groupThreadId,
-    selected_model: options.chatSettings.selectedModel,
+    selected_model: "flash",
     relationship_mode: options.chatSettings.relationshipMode,
     performance_mode: null,
     rag_enabled: options.ragEnabled,
@@ -738,23 +741,23 @@ export async function cancelChatResearchRuns(turnId: string): Promise<WebLookupR
 export async function steerResearchRun(
   runId: string,
   content: string,
-  requestOptions: { signal?: AbortSignal; requestId?: string; attachmentIds?: string[] } = {}
+  requestOptions: { signal?: AbortSignal; requestId?: string; attachmentIds?: string[]; operationId?: string } = {}
 ): Promise<WebLookupRunResponse> {
   return requestJson<WebLookupRunResponse>(
     `/research-runs/${encodeURIComponent(runId)}/steer`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, request_id: requestOptions.requestId, attachment_ids: requestOptions.attachmentIds ?? [] }),
+      body: JSON.stringify({ content, operation_id: requestOptions.operationId, request_id: requestOptions.requestId, attachment_ids: requestOptions.attachmentIds ?? [] }),
       signal: requestOptions.signal
     }
   );
 }
 
-export async function queueResearchFollowup(runId: string, content: string, requestId: string, attachmentIds: string[] = []): Promise<WebLookupRunResponse> {
+export async function queueResearchFollowup(runId: string, content: string, requestId: string, attachmentIds: string[] = [], operationId?: string): Promise<WebLookupRunResponse> {
   return requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content, request_id: requestId, attachment_ids: attachmentIds }),
+    body: JSON.stringify({ content, request_id: requestId, attachment_ids: attachmentIds, operation_id: operationId }),
   });
 }
 
@@ -763,9 +766,26 @@ export async function loadResearchQueue(threadId: string): Promise<{ messages: A
 }
 
 export async function completeResearchFollowup(runId: string, requestId: string, turnId: string): Promise<WebLookupRunResponse> {
-  return requestJson<WebLookupRunResponse>(`/research-runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(requestId)}/complete`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ turn_id: turnId }),
-  });
+  const path = `/research-runs/${encodeURIComponent(runId)}`;
+  const receipt = `${path}/queue/${encodeURIComponent(requestId)}/complete`;
+  let lastFailure: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await requestJson<WebLookupRunResponse>(receipt, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ turn_id: turnId }),
+      });
+    } catch (error) {
+      if (!(error instanceof TypeError || (error instanceof Error && /^5\d\d\b/.test(error.message)))) throw error;
+      lastFailure = error;
+    }
+  }
+  // A saved answer can outlive both lost receipts. Check once without another write.
+  const run = await requestJson<WebLookupRunResponse>(path, { cache: "no-store" });
+  const queue = run.research_context?.conversation_queue;
+  if (run.id === runId && Array.isArray(queue) && queue.some(item =>
+    item?.id === requestId && item.status === "completed" && item.turn_id === turnId
+  )) return run;
+  throw lastFailure;
 }
 
 export type ChatTurnCancelOutcome =
@@ -784,6 +804,7 @@ export type ChatTurnCancelResponse = {
 
 export type ChatTurnStatusResponse = {
   turn_id: string;
+  completed_retry_turn_id?: string | null;
   status: string;
   operation_id?: string | null;
   cancel_requested_at?: string | null;
@@ -825,6 +846,9 @@ export async function sendChatStream(
   requestOptions: { signal?: AbortSignal } = {}
 ): Promise<ChatResponse> {
   const payload = buildChatPayload(userInput, history, options);
+  if (userInput.trimStart().startsWith("请深度研究：") && options.turnId) {
+    payload.finish_on_disconnect = true;
+  }
   const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: "POST",
     signal: requestOptions.signal,
@@ -1049,4 +1073,22 @@ export async function commitTurn(sessionId: string, payload: {
       operation_id: payload.operationId
     })
   });
+}
+
+export type PersonalNote = { topic: string; text: string };
+export type PersonalNotes = { association_enabled: boolean; preview_only: boolean; writable: boolean; revision: string; notes: PersonalNote[] };
+
+export function personalNotes(change?: {
+  revision: string; original: string | null; replacement: PersonalNote | null;
+}) {
+  return requestJson<PersonalNotes>("/memory/personal", {
+    cache: "no-store",
+    ...(change && {method: "POST", body: JSON.stringify(change)}),
+  });
+}
+
+export async function hasMemoryInScope(scope: string) {
+  const result = await requestJson<{available: boolean}>(
+    "/memory/availability?context_mode=" + encodeURIComponent(scope), {cache:"no-store"});
+  return result.available === true;
 }

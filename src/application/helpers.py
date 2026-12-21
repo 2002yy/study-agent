@@ -19,8 +19,6 @@ from src.constants import (
     ENTRY_OPTIONS,
     MODE_LABELS,
     MODE_OPTIONS,
-    MODEL_LABELS,
-    MODEL_OPTIONS,
     PERFORMANCE_OPTIONS,
     PERF_LABELS,
     ROLE_LABELS,
@@ -39,7 +37,7 @@ DEFAULT_FRONTEND_SETTINGS = {
     "context_mode": "",
     "selected_role": "auto",
     "selected_mode": "auto",
-    "selected_model": "auto",
+    "selected_model": "flash",
     "rag_enabled": True,
     "rag_retrieval_mode": "hybrid",
     "rag_search_top_k": 5,
@@ -50,6 +48,7 @@ DEFAULT_FRONTEND_SETTINGS = {
     "cloud_context_policy": "allow_local_evidence",
     # G16 decision 1: independent read gate for cross-session memory.
     "memory_policy": "auto",
+    "memory_association": False,
     "deep_research_sensitivity": "balanced",
     # G14 gate 6: independent image-understanding switch (default off;
     # image bytes never leave the machine until explicitly enabled).
@@ -63,6 +62,7 @@ ROLE_DESCRIPTIONS = {
     "march7": "轻快、鼓励式的学习伙伴，适合入门启动、卡住时破冰和用问题带你往前走。",
     "keqing": "偏执行、判断和推进，适合代码、项目计划、风险拆解、验收标准和下一步行动。",
     "nahida": "偏概念解释和知识连接，适合机制、原理、概念边界、知识结构和深入理解。",
+    "dafeiyu": "喜欢游戏、电影和互联网里的小细节。可以一起翻讨论摘记，接着上次的疑问往下聊。",
     "firefly": "偏陪伴、复盘和收束，适合整理感受、回顾学习过程、缓和压力并形成温和结论。",
 }
 
@@ -91,9 +91,6 @@ def _normalize_frontend_settings(settings: dict[str, Any]) -> dict[str, Any]:
     selected_mode = settings.get("selected_mode")
     if selected_mode in MODE_OPTIONS:
         normalized["selected_mode"] = selected_mode
-    selected_model = settings.get("selected_model")
-    if selected_model in MODEL_OPTIONS:
-        normalized["selected_model"] = selected_model
     normalized["rag_enabled"] = bool(settings.get("rag_enabled", normalized["rag_enabled"]))
     retrieval_mode = settings.get("rag_retrieval_mode")
     if retrieval_mode in {"lexical", "vector", "hybrid", "backend_vector"}:
@@ -132,6 +129,8 @@ def _normalize_frontend_settings(settings: dict[str, Any]) -> dict[str, Any]:
     memory_policy = settings.get("memory_policy")
     if memory_policy in {"off", "ask", "auto"}:
         normalized["memory_policy"] = memory_policy
+    # Never infer permission from nonempty strings such as "false".
+    normalized["memory_association"] = settings.get("memory_association") is True
     # G18 decision 4: user-tunable deep-research auto-escalation gate.
     sensitivity = settings.get("deep_research_sensitivity")
     if sensitivity in {"conservative", "balanced", "eager"}:
@@ -209,14 +208,6 @@ def request_performance_mode(requested: str | None) -> str:
 
 
 def request_model_profile(selected_model: str, performance_mode: str) -> str:
-    if selected_model == "pro":
-        return "pro"
-    if selected_model == "flash":
-        return "flash"
-    if performance_mode == "deep":
-        return "pro"
-    if performance_mode == "fast":
-        return "flash"
     return "flash"
 
 
@@ -463,7 +454,7 @@ def runtime_settings_options() -> dict[str, Any]:
     return {
         "roles": [{"id": role_id, "label": ROLE_LABELS.get(role_id, role_id)} for role_id in ROLE_OPTIONS],
         "modes": [{"id": mode, "label": MODE_LABELS.get(mode, mode)} for mode in MODE_OPTIONS],
-        "models": [{"id": model, "label": MODEL_LABELS.get(model, model)} for model in MODEL_OPTIONS],
+        "models": [{"id": "flash", "label": "DeepSeek Flash"}],
         "performance_modes": [
             {"id": mode, "label": PERF_LABELS.get(mode, mode)} for mode in PERFORMANCE_OPTIONS
         ],
@@ -536,11 +527,12 @@ def wechat_state_payload() -> Any:
 # ── Chat context helpers ───────────────────────────────────────────────
 
 def previous_assistant_role(chat_history: list[Any]) -> str | None:
-    valid_roles = {"march7", "keqing", "nahida", "firefly"}
+    from src.role_manager import ROLE_IDS
+
     for message in reversed(chat_history):
         if message.role != "assistant":
             continue
-        if message.avatarRole in valid_roles:
+        if message.avatarRole in ROLE_IDS:
             return message.avatarRole
     return None
 
@@ -551,7 +543,7 @@ def session_settings_from_request(request: Any, context_mode: str) -> dict[str, 
     return {
         "selectedRole": request.selected_role,
         "selectedMode": request.selected_mode,
-        "selectedModel": request.selected_model,
+        "selectedModel": "flash",
         "relationshipMode": request.relationship_mode,
         "contextMode": context_mode,
         "ragEnabled": request.rag_enabled,
@@ -589,7 +581,7 @@ def prepare_chat_context(request: Any) -> dict[str, Any]:
         user_input=request.user_input,
         selected_role=request.selected_role,
         selected_mode=request.selected_mode,
-        selected_model=request.selected_model,
+        selected_model="flash",
         runtime_modes=runtime_modes,
         previous_role=previous_assistant_role(request.chat_history),
         previous_mode=request.previous_mode,

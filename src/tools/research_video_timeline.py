@@ -123,6 +123,40 @@ class VideoTimeline:
         if rows:
             self._records[(url, ident)] = rows
 
+    def excerpts(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Offer a small choice across videos and modalities, without raw tool payloads."""
+        streams: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for (url, _), rows in self._records.items():
+            for row in rows:
+                if row["text"].strip() and row["end_seconds"] < 86400:
+                    streams.setdefault((url, row["kind"]), []).append(row)
+        # Allocate before sampling so competing streams still reach the end of a clip.
+        keys = sorted(streams, key=lambda key: key[1] != "visual")[:limit]
+        counts = dict.fromkeys(keys, 0)
+        remaining = limit
+        for _ in range(limit):
+            for key in keys:
+                if remaining and counts[key] < len(streams[key]):
+                    counts[key] += 1
+                    remaining -= 1
+            if not remaining:
+                break
+        result = []
+        for (url, kind), count in counts.items():
+            rows = sorted(streams[url, kind], key=lambda row: row["start_seconds"])
+            for i in range(count):
+                row = rows[round(i * (len(rows) - 1) / max(1, count - 1))]
+                source = kind
+                if kind == "transcript":
+                    source = {"subtitle": "subtitle", "sensevoice": "asr"}.get(row["method"], kind)
+                result.append({
+                    "url": url, "kind": source,
+                    "times": row.get("sampled_times") or sorted({row["start_seconds"], row["end_seconds"]}),
+                    "text": _excerpt_text(row["text"]),
+                    "uncertainty": _excerpt_text(row.get("uncertainty", "")),
+                })
+        return sorted(result, key=lambda item: (item["url"], item["times"][0]))
+
     def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             url = _url(arguments.get("url"))
@@ -158,3 +192,8 @@ class VideoTimeline:
             "note": "Approximate timing; sampled visual observations do not establish events between frames. "
                     "Use original evidence IDs; absence from this index is not evidence of absence.",
         }
+
+
+def _excerpt_text(text: str) -> str:
+    clean = " ".join(text.split())
+    return clean if len(clean) <= 180 else clean[:179] + "…"

@@ -61,7 +61,7 @@ function markTransientWelcome(message: ChatMessage): ChatMessage {
 
 const WORKSPACE_STATE_DEFAULTS: WorkspaceState = {
   singleChatMessages: seedMessages,
-  chatSettings: { selectedRole: "auto", selectedMode: "auto", selectedModel: "auto", relationshipMode: "standard", contextMode: "light" },
+  chatSettings: { selectedRole: "auto", selectedMode: "auto", selectedModel: "flash", relationshipMode: "standard", contextMode: "light" },
   ragSettings: { retrievalMode: "hybrid", topK: 5, minScore: 0.01, chatTopK: 3 },
   ragEnabled: true,
   keepCurrentRole: false,

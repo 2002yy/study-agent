@@ -21,7 +21,7 @@ export function useSettingsController(options: {
       const response = await saveRuntimeSettings({
         selected_role: options.chatSettings.selectedRole,
         selected_mode: options.chatSettings.selectedMode,
-        selected_model: options.chatSettings.selectedModel,
+        selected_model: "flash",
         relationship_mode: options.chatSettings.relationshipMode,
         context_mode: options.chatSettings.contextMode,
         rag_enabled: options.ragEnabled,

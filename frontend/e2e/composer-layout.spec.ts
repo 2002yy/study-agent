@@ -33,9 +33,10 @@ test("compact composer grows with text and sources launcher preserves the draft 
   const controls = tools.locator(".end-session-button, .sidebar-upload-button, .workspace-menu-trigger");
   await expect(controls).toHaveCount(3);
   for (const control of await controls.all()) {
-    expect((await control.boundingBox())!.height).toBe(44);
-    await expect(control).toHaveCSS("font-size", "13px");
-    await expect(control.locator(":scope > svg")).toHaveCSS("width", "16px");
+    const profile = await control.locator(".workspace-service").isVisible();
+    expect((await control.boundingBox())!.height).toBe(profile ? 52 : 44);
+    await expect(control).toHaveCSS("font-size", "14px");
+    await expect(control.locator(":scope > svg")).toHaveCSS("width", profile ? "32px" : "16px");
   }
   await page.keyboard.press("Escape");
   if (page.viewportSize()!.width <= 900) await page.setViewportSize({ width: 320, height: 568 });

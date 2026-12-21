@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import TypeVar
 
 from src.infrastructure.sqlite.database import RuntimeDatabase
 from src.repositories.github_snapshot_repository import GitHubSnapshotRepository
@@ -33,6 +35,17 @@ DEFAULT_GROUP_STATE_FILE = ROOT / "chat" / "wechat_state.md"
 DEFAULT_GROUP_ARCHIVE_DIR = ROOT / "chat" / "archive"
 
 
+_T = TypeVar("_T")
+_cache_resets: list[Callable[[], None]] = []
+
+
+def _runtime_factory(factory: Callable[[], _T]) -> Callable[[], _T]:
+    # Bind the original cache, even if a test later substitutes the public factory.
+    cached = lru_cache(maxsize=1)(factory)
+    _cache_resets.append(cached.cache_clear)
+    return cached
+
+
 def runtime_database_path() -> Path:
     configured = os.getenv("STUDY_AGENT_RUNTIME_DB", "").strip()
     return Path(configured).expanduser() if configured else DEFAULT_RUNTIME_DB
@@ -48,27 +61,27 @@ def runtime_archive_dir() -> Path:
     return Path(configured).expanduser() if configured else DEFAULT_ARCHIVE_DIR
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_runtime_repository() -> RuntimeRepository:
     return RuntimeRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_rag_repository() -> RagRepository:
     return RagRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_github_snapshot_repository() -> GitHubSnapshotRepository:
     return GitHubSnapshotRepository(get_rag_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_provider_cache_repository() -> ProviderCacheRepository:
     return ProviderCacheRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_github_work_item_service():
     from src.web.github_history import GitHubHistoryService
     from src.web.github_paginated_work_items import PaginatedGitHubWorkItemService
@@ -79,7 +92,7 @@ def get_github_work_item_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_github_change_impact_service():
     from src.web.github_change_impact import GitHubChangeImpactService
     from src.web.github_history import GitHubHistoryService
@@ -91,69 +104,69 @@ def get_github_change_impact_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_group_repository() -> GroupRepository:
     return GroupRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_news_repository() -> NewsRepository:
     return NewsRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_memory_repository() -> MemoryRepository:
     return MemoryRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_closure_repository() -> LearningClosureRepository:
     return LearningClosureRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_truth_repository() -> LearningTruthRepository:
     return LearningTruthRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_thread_summary_repository() -> ThreadSummaryRepository:
     return ThreadSummaryRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_session_navigation_repository() -> SessionNavigationRepository:
     return SessionNavigationRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_interactive_state_repository() -> InteractiveStateRepository:
     return InteractiveStateRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_tool_repository() -> ToolRepository:
     return ToolRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_web_lookup_repository() -> WebLookupRepository:
     return WebLookupRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_pedagogy_eval_repository() -> PedagogyEvalRepository:
     return PedagogyEvalRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_github_snapshot_service():
     from src.application.github_snapshot_service import GitHubSnapshotService
 
     return GitHubSnapshotService(get_github_snapshot_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_source_evidence_service():
     from src.application.github_graph_service import graph_service_for
     from src.application.learning_source_evidence import LearningSourceEvidenceService
@@ -165,7 +178,7 @@ def get_learning_source_evidence_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_web_tool_agent():
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from src.tools.web_agent import run_tool_loop
@@ -182,10 +195,11 @@ def get_web_tool_agent():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_chat_service():
     from src.application.chat_service import ChatDependencies
     from src.application.policy_chat_service import ExternalDataPolicyChatService
+    from src.personal_memory import recall_notes
     from src.pedagogy.evaluation import LLMSemanticEvaluator
     from src.task_contract import (
         TaskAwarePedagogyEngine,
@@ -208,18 +222,19 @@ def get_chat_service():
                 LLMSemanticEvaluator()
             ),
             resolve_web_tools=web_agent.resolve,
+            recall_personal=recall_notes,
         ),
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_rag_run_service():
     from src.application.rag_run_service import RagRunService
 
     return RagRunService(get_rag_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_session_attachment_repository():
     from src.repositories.session_attachment_repository import (
         SessionAttachmentRepository,
@@ -228,7 +243,7 @@ def get_session_attachment_repository():
     return SessionAttachmentRepository(RuntimeDatabase(runtime_database_path()))
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_session_attachment_service():
     """G14 temporary attachment service with gated vision description."""
     from src.application.session_attachment_service import (
@@ -254,7 +269,7 @@ def get_session_attachment_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_session_service():
     from src.application.session_service import SessionService
 
@@ -281,7 +296,7 @@ def get_session_service():
     return service
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_group_service():
     from src.application.group_chat_service import GroupChatService
     from src.application.group_chat_service import GroupDependencies
@@ -298,21 +313,21 @@ def get_group_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_news_service():
     from src.application.news_service import NewsService
 
     return NewsService(get_news_repository(), get_group_service())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_memory_service():
     from src.application.memory_service import MemoryService
 
     return MemoryService(get_memory_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_closure_truth_service():
     from src.application.learning_closure_truth import LearningClosureTruthService
 
@@ -323,7 +338,7 @@ def get_learning_closure_truth_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_closure_service():
     from src.application.learning_closure_service import LearningClosureService
 
@@ -336,21 +351,21 @@ def get_learning_closure_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_outcome_commit_service():
     from src.application.learning_outcome_commit import LearningOutcomeCommitService
 
     return LearningOutcomeCommitService(get_learning_truth_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_semantic_closure_service():
     from src.application.learning_semantic_closure import LearningSemanticClosureService
 
     return LearningSemanticClosureService(get_learning_truth_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_revalidation_service():
     from src.application.learning_freshness import LearningFreshnessService
     from src.application.learning_outcome_commit import LearningOutcomeCommitService
@@ -375,7 +390,7 @@ def get_learning_revalidation_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_resume_service():
     from src.application.learning_freshness import LearningFreshnessService
     from src.application.learning_resume import LearningResumeService
@@ -393,7 +408,7 @@ def get_learning_resume_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learner_model_service():
     from src.application.learner_model import LearnerModelService
     from src.memory import read_memory_file
@@ -405,21 +420,21 @@ def get_learner_model_service():
     )
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_learning_review_service():
     from src.application.learning_review import LearningReviewService
 
     return LearningReviewService(get_learning_truth_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_web_lookup_service():
     from src.application.web_lookup_service import WebLookupService
 
     return WebLookupService(get_web_lookup_repository())
 
 
-@lru_cache(maxsize=1)
+@_runtime_factory
 def get_tool_service():
     from src.api.app import TOOL_REGISTRY
     from src.application.tool_service import ToolService
@@ -433,37 +448,5 @@ def get_tool_service():
 
 
 def reset_runtime_repository_cache() -> None:
-    get_web_tool_agent.cache_clear()
-    get_github_work_item_service.cache_clear()
-    get_github_change_impact_service.cache_clear()
-    get_provider_cache_repository.cache_clear()
-    get_learning_source_evidence_service.cache_clear()
-    get_github_snapshot_service.cache_clear()
-    get_github_snapshot_repository.cache_clear()
-    get_learner_model_service.cache_clear()
-    get_learning_review_service.cache_clear()
-    get_learning_resume_service.cache_clear()
-    get_learning_semantic_closure_service.cache_clear()
-    get_learning_outcome_commit_service.cache_clear()
-    get_learning_closure_truth_service.cache_clear()
-    get_learning_truth_repository.cache_clear()
-    get_learning_closure_service.cache_clear()
-    get_learning_closure_repository.cache_clear()
-    get_thread_summary_repository.cache_clear()
-    get_session_navigation_repository.cache_clear()
-    get_web_lookup_service.cache_clear()
-    get_tool_service.cache_clear()
-    get_news_service.cache_clear()
-    get_memory_service.cache_clear()
-    get_group_service.cache_clear()
-    get_chat_service.cache_clear()
-    get_rag_run_service.cache_clear()
-    get_session_service.cache_clear()
-    get_group_repository.cache_clear()
-    get_news_repository.cache_clear()
-    get_memory_repository.cache_clear()
-    get_tool_repository.cache_clear()
-    get_web_lookup_repository.cache_clear()
-    get_pedagogy_eval_repository.cache_clear()
-    get_runtime_repository.cache_clear()
-    get_rag_repository.cache_clear()
+    for clear in reversed(_cache_resets):
+        clear()

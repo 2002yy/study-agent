@@ -50,10 +50,12 @@ from fastapi import HTTPException  # noqa: E402
 from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
 
 from src import memory as memory_module  # noqa: E402
+from src import safe_writer as safe_writer_module  # noqa: E402
+from src.personal_memory import recall_notes  # noqa: E402
 from src import memory_writer as memory_writer_module  # noqa: E402
 from src import mode_manager as mode_manager_module  # noqa: E402
 from src.api.app import app  # noqa: E402
-from src.api.routes import memory_routes  # noqa: E402
+from src.api.routes import memory_routes, settings_routes  # noqa: E402
 from src.application import helpers as helpers_module  # noqa: E402
 from src.application import memory_service as memory_service_module  # noqa: E402
 from src.application.chat_service import ChatDependencies  # noqa: E402
@@ -191,9 +193,17 @@ _failure_attempts: dict[str, int] = {}
 _retrieval_delay: dict[str, float] = {"seconds": 0.0}
 
 
+_test_memory_mode = "confirm_write"
+
+
+def _set_test_memory_mode(mode: str) -> None:
+    global _test_memory_mode
+    _test_memory_mode = mode
+
+
 def _test_runtime_modes() -> RuntimeModes:
     return RuntimeModes(
-        memory_mode="confirm_write",
+        memory_mode=_test_memory_mode,
         safe_mode=False,
         performance_mode="fast",
         entry_mode="single",
@@ -206,13 +216,12 @@ helpers_module.MEMORY_DIR_DEFAULT = MEMORY_DIR
 helpers_module.FRONTEND_SETTINGS_PATH_DEFAULT = FRONTEND_SETTINGS_PATH
 mode_manager_module.load_runtime_modes = _test_runtime_modes
 memory_routes.load_runtime_modes = _test_runtime_modes
-memory_routes.is_memory_write_allowed = lambda _modes: True
+settings_routes.set_memory_mode = _set_test_memory_mode
 memory_module.MEMORY_DIR = MEMORY_DIR
+safe_writer_module.BACKUP_DIR = E2E_ROOT / "memory_backups"
 rag_index_module.DEFAULT_RAG_INDEX_PATH = RAG_INDEX_PATH
 memory_service_module.load_runtime_modes = _test_runtime_modes
-memory_service_module.is_memory_write_allowed = lambda _modes: True
 memory_writer_module.load_runtime_modes = _test_runtime_modes
-memory_writer_module.is_memory_write_allowed = lambda _modes: True
 memory_writer_module.MEMORY_TARGETS = {
     "index": MEMORY_DIR / "index.md",
     "summary": MEMORY_DIR / "summary.md",
@@ -271,11 +280,20 @@ def _last_user_message(messages: list[dict[str, Any]]) -> str:
 
 def _continuation_partial(messages: list[dict[str, Any]]) -> str:
     marker = "已输出内容：\n"
+    # The system message can contain other instructions after this block.
+    # Match the interrupted assistant text against the instruction, keeping
+    # the browser test sensitive to either half of the contract going missing.
+    partial = next((
+        str(message.get("content") or "").strip()
+        for message in reversed(messages) if message.get("role") == "assistant"
+    ), "")
     for message in reversed(messages):
         content = str(message.get("content", ""))
-        if "[继续生成指令]" not in content or marker not in content:
+        if message.get("role") != "system" or "[继续生成指令]" not in content:
             continue
-        return content.split(marker, 1)[1].strip()
+        _, found, remainder = content.partition(marker)
+        if found and partial and (remainder == partial or remainder.startswith(partial + "\n")):
+            return partial
     return ""
 
 
@@ -289,6 +307,15 @@ def _reply_for(messages: list[dict[str, Any]]) -> str:
         return ATTACHMENT_DELIVERY_REPLY
     if DEEP_OBSERVATION_MARKER in joined:
         return DEEP_ANSWER_REPLY
+    if user_input in {"自动化脚本还值得吗？", "还记得那个亏本的小工具吗？", "别再提自动化脚本。"}:
+        for item in messages:
+            context = str(item.get("content") or "")
+            if context.startswith("【过去确认的背景】"):
+                if "脚本每天省五秒" in context:
+                    return "已读到修正后的五秒。"
+                if "脚本每天省两秒" in context:
+                    return "已读到最初的两秒。"
+        return "本轮没有脚本记忆。"
     if user_input.startswith(DEEP_QUESTION_PREFIX):
         return DEEP_REPLY
     if user_input == INTERRUPT_QUESTION:
@@ -400,6 +427,7 @@ def _real_stack_chat_service() -> ExternalDataPolicyChatService:
     dependencies = ChatDependencies(
         load_runtime_modes=_test_runtime_modes,
         read_memory_bundle=lambda _context_mode: {},
+        recall_personal=recall_notes,
         build_role_prompt=lambda role, **_kwargs: f"role:{role}",
         route_request=route_request_with_task_contract,
         retrieve_local_knowledge=_real_stack_retrieve,
@@ -467,6 +495,7 @@ def _reset_filesystem_state() -> None:
 def reset_real_stack_state() -> dict[str, Any]:
     """Reset all durable test state between isolated browser journeys."""
 
+    _set_test_memory_mode("confirm_write")
     _failure_attempts.clear()
     _retrieval_delay["seconds"] = 0.0
     _real_stack_chat_service.cache_clear()

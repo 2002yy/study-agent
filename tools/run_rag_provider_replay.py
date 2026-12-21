@@ -16,7 +16,6 @@ from src.rag.provider_replay import (
     run_provider_answer_replay,
 )
 from src.rag.eval import load_eval_cases
-from src.rag.volcengine_replay import VolcengineArkReplayProvider
 from src.tools.local_knowledge import retrieve_local_knowledge
 from tools.run_rag_quality_baseline import (
     FIXTURE_DOCS,
@@ -42,29 +41,8 @@ def _parser() -> argparse.ArgumentParser:
         default="output/rag-provider-replay.json",
         help="JSON report path. Defaults to the gitignored output directory.",
     )
-    parser.add_argument(
-        "--provider-profile",
-        default=None,
-        help=(
-            "Study Agent provider profile. Defaults to LLM_PROVIDER_PROFILE/openai; "
-            "volcengine is available only in this replay command."
-        ),
-    )
-    parser.add_argument(
-        "--model-profile",
-        choices=("flash", "pro"),
-        default="pro",
-    )
-    parser.add_argument(
-        "--model-name",
-        default=None,
-        help="Exact model or endpoint ID. Used directly by the Volcengine replay adapter.",
-    )
-    parser.add_argument(
-        "--base-url",
-        default=None,
-        help="Optional OpenAI-compatible base URL override for replay-only adapters.",
-    )
+    parser.add_argument("--provider-profile", choices=("deepseek",), default=None)
+    parser.add_argument("--model-profile", choices=("flash",), default="flash")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-tokens", type=int, default=700)
     parser.add_argument("--timeout", type=float, default=60.0)
@@ -106,12 +84,8 @@ def _build_provider(args: argparse.Namespace, provider_profile: str):
         "max_tokens": args.max_tokens,
         "timeout": args.timeout,
     }
-    if provider_profile == "volcengine":
-        return VolcengineArkReplayProvider(
-            **common,
-            model_name=args.model_name,
-            base_url=args.base_url,
-        )
+    if provider_profile != "deepseek" or args.model_profile != "flash":
+        raise ValueError("Live replay requires DeepSeek Flash.")
     return OpenAICompatibleReplayProvider(
         provider_profile=provider_profile,
         **common,

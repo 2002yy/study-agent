@@ -47,11 +47,11 @@ def request(kind=ModelAnswerRequest):
 @pytest.mark.parametrize("kind", [ModelAnswerRequest, ModelDecisionRequest])
 def test_exact_single_attempt_wire_contract(kind):
     client = Client()
-    transport = DeepSeekConversationTransport(client, "configured-deepseek-model")
+    transport = DeepSeekConversationTransport(client, "deepseek-flash")
     assert asyncio.run(transport(request(kind))) == "回答"
     assert client.options == [{"max_retries": 0, "timeout": 1}]
     wire = client.calls[0]
-    assert wire["model"] == "configured-deepseek-model"
+    assert wire["model"] == "deepseek-flash"
     assert wire["messages"] == [
         {"role": "system", "content": "规则"},
         {"role": "user", "content": "问题"},
@@ -86,7 +86,7 @@ def test_invalid_requests_never_touch_sdk(change):
     client = Client()
     with pytest.raises(ValueError):
         asyncio.run(
-            DeepSeekConversationTransport(client, "model")(replace(request(), **change))
+            DeepSeekConversationTransport(client, "deepseek-flash")(replace(request(), **change))
         )
     assert not client.options and not client.calls
 
@@ -106,7 +106,7 @@ def test_invalid_requests_never_touch_sdk(change):
 def test_incomplete_or_unexpected_response_is_rejected_without_retry(change):
     client = Client(reply(**change))
     with pytest.raises(ValueError):
-        asyncio.run(DeepSeekConversationTransport(client, "model")(request()))
+        asyncio.run(DeepSeekConversationTransport(client, "deepseek-flash")(request()))
     assert len(client.calls) == 1
 
 
@@ -114,19 +114,24 @@ def test_nonconforming_client_cannot_restore_hidden_retries():
     client = Client()
     client.max_retries = 2
     with pytest.raises(ValueError, match="hidden retries"):
-        asyncio.run(DeepSeekConversationTransport(client, "model")(request()))
+        asyncio.run(DeepSeekConversationTransport(client, "deepseek-flash")(request()))
     assert not client.calls
 
 
 def test_cancellation_propagates_without_provider_retry():
     client = Client(failure=asyncio.CancelledError())
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(DeepSeekConversationTransport(client, "model")(request()))
+        asyncio.run(DeepSeekConversationTransport(client, "deepseek-flash")(request()))
     assert len(client.calls) == 1
 
 
 def test_transport_errors_propagate_to_existing_sanitizing_runner():
     client = Client(failure=RuntimeError("provider detail"))
     with pytest.raises(RuntimeError):
-        asyncio.run(DeepSeekConversationTransport(client, "model")(request()))
+        asyncio.run(DeepSeekConversationTransport(client, "deepseek-flash")(request()))
     assert len(client.calls) == 1
+
+
+def test_direct_transport_refuses_pro():
+    with pytest.raises(ValueError, match="invalid DeepSeek transport"):
+        DeepSeekConversationTransport(Client(), "deepseek-v4-pro")

@@ -85,7 +85,8 @@ def create_wechat_opening(
     try:
         thread = service.create_opening(
             thread_id=request.group_thread_id,
-            role_hint=request.selected_role,
+            # The group still has its four original speakers.
+            role_hint="auto" if request.selected_role == "dafeiyu" else request.selected_role,
             relationship_mode=request.relationship_mode,
             performance_mode=request_performance_mode(request.performance_mode),
             selected_model=request.selected_model,

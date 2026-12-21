@@ -21,6 +21,8 @@ type RenderOptions = {
   input?: string;
   sessionId?: string;
   selectedRole?: string;
+  allowOpenerContext?: boolean;
+  attachmentSelection?: string[];
   onSelectRole?: ReturnType<typeof vi.fn>;
   isSending?: boolean;
   canSteer?: boolean;
@@ -55,6 +57,8 @@ function panelElement(options: RenderOptions = {}) {
       input={options.input ?? ""}
       setInput={options.setInput ?? vi.fn()}
       selectedRole={options.selectedRole}
+      allowOpenerContext={options.allowOpenerContext}
+      attachmentSelection={options.attachmentSelection}
       onSelectRole={options.onSelectRole}
       isSending={options.isSending ?? false}
       canSteer={options.canSteer}
@@ -123,6 +127,63 @@ function findByRoleAndText(container: HTMLElement, role: string, text: string) {
     (el.textContent ?? "").includes(text),
   );
 }
+
+it("keeps the fish research expression on the pending reply across supplements and restores the final face", () => {
+  const messages: ChatMessage[] = [
+    { role: "assistant", avatarRole: "dafeiyu", content: "终于跑通了！", turnStatus: "completed" },
+    { role: "assistant", avatarRole: "nahida", content: "搞定了！" },
+    { role: "assistant", avatarRole: "auto", content: "", turnStatus: "streaming" },
+    { role: "user", content: "也看看旧版本" },
+  ];
+  const { container, rerender } = renderPanel({
+    selectedRole: "dafeiyu", messages, isSending: true,
+    researchProgress: { run_id: "r", status: "running", stage: "reading", provider_status: "ok", error: "",
+      stop_reason: "", query_attempt_count: 1, selected_source_count: 2, version: 2 },
+  });
+  const faces = () => Array.from(container.querySelectorAll(".message .fish-face"), el => el.getAttribute("data-mood"));
+  expect(faces()).toEqual(["proud", "studying"]);
+  rerender(panelElement({ selectedRole: "nahida", messages: [...messages.slice(0, 2),
+    { role: "assistant", avatarRole: "dafeiyu", turnStatus: "completed", content: "有个细节很有意思，旧版也有这个按钮。" }] }));
+  expect(faces()).toEqual(["proud", "discovery"]);
+  rerender(panelElement({ messages: [
+    { role: "user", content: "帮我写一句回复", turnId: "one" },
+    { role: "assistant", avatarRole: "dafeiyu", content: "我看岔了。", turnId: "one" },
+    { role: "user", content: "说中了，真是旧地图的灯。", turnId: "two" },
+    { role: "assistant", avatarRole: "dafeiyu", content: "灯是你关的。嘿，这回算我猜中了。", turnId: "two" },
+  ] }));
+  expect(faces()).toEqual(["proud"]);
+});
+
+describe("direct replies to a welcome line", () => {
+  const replying = { selectedRole: "dafeiyu", allowOpenerContext: true, input: "哈哈哈我就是" };
+  it("lets the user opt out for the draft without altering their words", () => {
+    const submit = vi.fn();
+    const { container } = renderPanel({ ...replying, onSubmit: submit });
+    fireEvent.click(screen.getByRole("button", { name: "移除开场白" }));
+    expect(screen.getByLabelText("输入学习问题")).toHaveFocus();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(submit).toHaveBeenCalledWith(expect.anything(), replying.input);
+  });
+  it("never retargets a draft when the visible topic changes", () => {
+    const {rerender} = renderPanel(replying);
+    expect(screen.getByText("回复大肥鱼 · 速通玩家")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "换个话题" }));
+    expect(screen.queryByText(/回复大肥鱼/)).toBeNull();
+    rerender(panelElement({ ...replying, input: "" }));
+    rerender(panelElement(replying));
+    expect(screen.getByText("回复大肥鱼 · 恐怖片里的静音")).toBeVisible();
+  });
+  it.each([{allowOpenerContext:false}, {attachmentSelection:["one"]}, {selectedRole:"nahida"},
+    {input:"帮我写一行 Java"}, {messages:[{role:"user" as const,content:"旧消息"}]}])(
+    "does not send the opener in an unrelated context %o", overrides => {
+      const submit = vi.fn();
+      const options = {...replying, ...overrides, onSubmit:submit};
+      const {container} = renderPanel(options);
+      expect(screen.queryByText(/回复大肥鱼/)).toBeNull();
+      fireEvent.submit(container.querySelector("form")!);
+      expect(submit).toHaveBeenCalledWith(expect.anything(), options.input);
+    });
+});
 
 describe("continuous conversation input", () => {
   it("accepts an in-flight supplement while keeping stop independently available", () => {
@@ -478,7 +539,7 @@ describe("ChatPanel learning product boundary", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps four role choices inside a collapsed conversation setting",()=>{
+  it("keeps five role choices inside a collapsed conversation setting",()=>{
     const select=vi.fn();const {container}=renderPanel({selectedRole:"nahida",onSelectRole:select});
     const toggle=container.querySelector('[aria-label="对话设置"]')!;
     expect(toggle).toHaveAttribute("aria-expanded","false");
@@ -486,7 +547,7 @@ describe("ChatPanel learning product boundary", () => {
     expect(container.querySelector('.chat-role-settings')).toBeNull();
     fireEvent.click(toggle);
     const choices=Array.from(container.querySelectorAll('.chat-role-options button'));
-    expect(choices.map(button=>button.getAttribute("aria-label"))).toEqual(["三月七","刻晴","纳西妲","流萤"]);
+    expect(choices.map(button=>button.getAttribute("aria-label"))).toEqual(["三月七","刻晴","纳西妲","流萤","大肥鱼"]);
     expect(choices[2]).toHaveAttribute("aria-pressed","true");
     fireEvent.click(choices[3]);expect(select).toHaveBeenCalledWith("firefly");
     expect(container.querySelector('.chat-role-settings')).toBeNull();
@@ -709,6 +770,7 @@ describe("continuing from an older generated version", () => {
       panelElement({ setInput, messages: [{ role: "assistant", content }] })
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "更多交互操作" }));
     fireEvent.click(screen.getByRole("button", { name: "以此版本为基础继续" }));
 
     expect(setInput).toHaveBeenCalledWith(expect.stringContaining("版本 2"));
@@ -723,6 +785,7 @@ describe("continuing from an older generated version", () => {
     const { container } = renderPanel({ isSending: true, canSteer: true, canQueue: true,
       input: "repair draft", onQueue: queue, onSubmit: submit,
       messages: [{ role: "assistant", content }, { role: "assistant", content: "Working" }] });
+    fireEvent.click(screen.getByRole("button", { name: "更多交互操作" }));
     fireEvent.click(screen.getByRole("button", { name: "以此版本为基础继续" }));
     expect(screen.getByRole("button", { name: "追加要求" })).toBeDisabled();
     fireEvent.change(screen.getByRole("combobox", { name: "追加方式" }), { target: { value: "queue" } });
@@ -775,6 +838,13 @@ it("labels the budget as reservations and never substitutes a balance for missin
   fireEvent.click(screen.getByText("个人工作区",{selector:"summary span"}));
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("剩余 ¥3.97");
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("28 次调用预留");
+  view.rerender(<WorkspaceActions {...props} budget={{scope:"experiment",cap_micros:2000000,
+    gross_reserved_micros:1950554,reserved_micros:122921,remaining_micros:1877079,calls:13}}/>);
+  const budget = screen.getByLabelText("用量与预算");
+  expect(budget).toHaveTextContent("已占用 ¥0.12");
+  expect(budget).toHaveTextContent("预算剩余 ¥1.88");
+  expect(budget).toHaveTextContent("累计释放 ¥1.83");
+  expect(budget).not.toHaveTextContent("未按实际用量扣减");
   view.rerender(<WorkspaceActions {...props}/>);
   expect(screen.getByLabelText("用量与预算")).toHaveTextContent("预算数据暂不可用");
   expect(view.container.textContent).not.toContain("¥");

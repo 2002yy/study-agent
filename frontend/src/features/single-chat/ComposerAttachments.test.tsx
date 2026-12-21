@@ -37,6 +37,29 @@ function selectFiles(input: HTMLInputElement, files: File[]) {
   fireEvent.change(input);
 }
 
+it("keeps an uploaded image preview local and releases it on session change", async () => {
+  const image = attachment({ filename:"photo.png", mime_type:"image/png" });
+  let uploaded = false;
+  uploadSessionAttachment.mockImplementation(async () => { uploaded = true; return image; });
+  listSessionAttachments.mockImplementation(async () => ({
+    attachments: uploaded ? [image] : [], max_files_per_thread:5, total_bytes:42,
+  }));
+  const create = vi.fn(() => "blob:preview");
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {createObjectURL:create, revokeObjectURL:revoke}));
+  try {
+    const {container,rerender}=render(<ComposerAttachments sessionId="s1"/>);
+    const file = new File(["image"],"photo.png",{type:"image/png"});
+    selectFiles(container.querySelector("input")!,[file]);
+    await waitFor(()=>expect(container.querySelector("img")).toHaveAttribute("src","blob:preview"));
+    expect(create).toHaveBeenCalledWith(file);
+    rerender(<ComposerAttachments sessionId="s2"/>);
+    await screen.findByText("photo.png");
+    expect(container.querySelector("img")).toBeNull();
+    expect(revoke).toHaveBeenCalledWith("blob:preview");
+  } finally { vi.unstubAllGlobals(); }
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });

@@ -15,6 +15,7 @@ import {
   sendChatStream,
   steerResearchRun,
   queueResearchFollowup,
+  completeResearchFollowup,
   sendWechatMessage,
   sendWechatMessageStream,
   saveInteractiveState,
@@ -221,6 +222,28 @@ describe("sendChatStream", () => {
     await steerResearchRun("run-live", "use the diagram", { requestId: "steer-1", attachmentIds: ["att-1"] });
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ content: "use the diagram", request_id: "steer-1", attachment_ids: ["att-1"] });
+  });
+
+  it.each([409, 503])("replays only a transient queue receipt failure (%s)", async status => {
+    const fetchMock = vi.fn(async () => new Response("failure", { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(completeResearchFollowup("run", "queued", "saved")).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(status === 503 ? 3 : 1);
+  });
+
+  it.each(["saved", "wrong"])("checks the exact saved queue turn after two missing receipts (%s)", async turn => {
+    const snapshot = { id: "run", research_context: { conversation_queue: [
+      { id: "queued", status: "completed", turn_id: turn },
+      { id: "other", status: "completed", turn_id: "saved" },
+    ] } };
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new TypeError("lost"))
+      .mockResolvedValueOnce(Response.json(snapshot));
+    vi.stubGlobal("fetch", fetchMock);
+    const receipt = completeResearchFollowup("run", "queued", "saved");
+    if (turn === "saved") await expect(receipt).resolves.toEqual(snapshot);
+    else await expect(receipt).rejects.toThrow("lost");
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["POST", "POST", "GET"]);
+    expect(fetchMock.mock.calls[2][0]).toMatch(/\/research-runs\/run$/);
   });
 
   it("saves attachments with the queued question identity", async () => {

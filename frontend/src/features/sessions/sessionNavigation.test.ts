@@ -103,6 +103,15 @@ describe("semantic session navigation", () => {
     expect(taskGroups.map((group) => group.label)).toEqual(["学习", "研究"]);
   });
 
+  it("groups by local calendar day across the last seven dates", () => {
+    const list = [15,14,13,9,8].map(day => ({...base, session_id:String(day),
+      updated_at:new Date(2026, 6, day, 0, 0).toISOString()}));
+    const groups = groupSessions(list, "time", new Date(2026, 6, 15, 1));
+    expect(groups.map(group => [group.label, group.sessions.length])).toEqual([
+      ["今天",1], ["昨天",1], ["最近 7 天",2], ["更早",1],
+    ]);
+  });
+
   it("groups current-day and older sessions by time", () => {
     const older: SemanticSessionRow = {
       ...base,

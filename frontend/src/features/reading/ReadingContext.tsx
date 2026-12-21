@@ -1,9 +1,12 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type RefObject } from "react";
 import type { KnowledgeDocument, RagResult, TurnEvidence } from "../../types";
 import type { DocumentReading, ReadingTarget } from "./readingApi";
 
+export type Passage = { text: string; title: string; source: string; start: number; end: number };
+
 export type ReadingContextValue = {
   documents: KnowledgeDocument[];
+  refreshDocuments?: () => Promise<boolean>;
   sessionId?: string;
   webCitation: (url:string, evidence:TurnEvidence) => ReadingTarget | null;
   target: ReadingTarget | null;
@@ -13,6 +16,12 @@ export type ReadingContextValue = {
   mode: "read" | "chat";
   focused: boolean;
   canAsk: boolean;
+  passage: Passage | null;
+  bodyRef: RefObject<HTMLDivElement | null>;
+  following: boolean;
+  setFollowing: (enabled: boolean) => void;
+  currentScreen: () => Passage | null;
+  clearPassage: () => void;
   open: (target: ReadingTarget) => void;
   browse: () => void;
   close: () => void;
@@ -22,7 +31,8 @@ export type ReadingContextValue = {
   goToLine: (line: number) => void;
   retry: () => void;
   shrinkWindow: () => void;
-  ask: (quote: string, startLine: number, endLine: number) => void;
+  reviewClip?: (line: number) => void;
+  ask: (quote: string, startLine: number, endLine: number, question?: string) => void;
   citation: (id: string, source: string, results: RagResult[]) => ReadingTarget | null;
 };
 

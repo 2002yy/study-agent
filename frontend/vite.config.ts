@@ -25,6 +25,7 @@ export default defineConfig({
       "/news": API_TARGET,
       "/research-runs": API_TARGET,
       "/learning-closure-runs": API_TARGET,
+      "/attachments/": API_TARGET,
       "/sessions": API_TARGET
     }
   }

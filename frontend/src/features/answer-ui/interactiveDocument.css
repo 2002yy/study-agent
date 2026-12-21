@@ -1,29 +1,61 @@
-.answer-card-interactive { padding: 0; background: var(--surface, #fff); border-color: var(--border, #e5e5e5); border-radius: 16px; overflow: hidden; }
-.answer-card-interactive > h3 { padding: 20px 22px 0; margin-bottom: 6px; font-size: 18px; }
-.interactive-summary { margin: 0; padding: 0 22px 18px; color: var(--muted, #666); font-size: 14px; line-height: 1.7; }
-.interactive-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-block: 1px solid var(--border, #e5e5e5); background: #fafafa; }
-.interactive-version { font-size: 12px; color: #555; }
-.interactive-version > span { margin-left: 10px; color: #666; }
-.interactive-tools { display: flex; gap: 4px; flex-shrink: 0; }
-.answer-card .interactive-tools button { border: 0; background: transparent; min-height: 40px; padding: 8px; color: #444; }
-.answer-card .interactive-tools button:hover { background: #eee; }
-.answer-card .interactive-document > iframe { display: block; width: 100%; max-width: 100%; border: 0; border-radius: 0; background: #fff; }
-.interactive-footer { padding: 14px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border-top: 1px solid var(--border, #e5e5e5); }
-.answer-card .interactive-continue { font-size: 14px; min-height: 40px; border-color: #ddd; border-radius: 10px; }
-.answer-card .interactive-restore { font-size: 13px; min-height: 40px; border-color: #ddd; border-radius: 10px; background: transparent; color: #444; }
-.interactive-footer > span { font-size: 12px; color: #666; }
-.answer-card .interactive-restore-note { font-size: 12px; color: #7a5a12; }
-.interactive-source { padding: 0 20px 14px; color: #666; font-size: 12px; }
-.interactive-source summary { min-height: 32px; padding: 5px 0; cursor: pointer; }
-.interactive-source pre { max-height: 240px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
-.interactive-error, .interactive-stopped { padding: 14px 20px; font-size: 14px; }
-.interactive-error { color: #943b30; background: #fff6f3; margin: 0; }
-@media(max-width: 520px) {
-  .answer-card-interactive > h3 { padding: 16px 14px 0; font-size: 17px; }
-  .interactive-summary { padding: 0 14px 14px; }
-  .interactive-toolbar { align-items: flex-start; flex-wrap: wrap; padding: 6px 10px; }
-  .interactive-version { padding: 8px 0 0; }
-  .interactive-tools { margin-left: auto; }
-  .interactive-footer { padding: 12px; }
-  .interactive-source { padding-inline: 12px; }
+.answer-card.answer-card-interactive {
+  container-type:inline-size; padding:0; overflow:hidden;
+  background:var(--surface, #fff); border:1px solid #dbe3e1; border-radius:20px;
+  box-shadow:0 2px 5px #243d3506, 0 6px 20px #1e433706;
+  font-family:var(--font-interface);
+}
+.interactive-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:12px 12px 0 21px; }
+.answer-card .interactive-toolbar h3 {
+  display:flex; align-items:center; gap:10px; min-width:0;
+  margin:0; font-size:18px; line-height:1.45; font-weight:600; color:#1b302c;
+}
+.interactive-toolbar h3 svg { flex:none; color:#26775e; stroke-width:1.8; }
+.interactive-summary { margin:2px 0 0; padding:0 21px; color:#586962; font-size:14px; line-height:1.65; }
+.interactive-status { margin:6px 20px 0; font-size:14px; color:#78582a; }
+.interactive-status[data-ready=true] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.interactive-tools { display:flex; flex:none; }
+.answer-card .interactive-tools button, .answer-card .interactive-more {
+  background:transparent; color:#50645e; border:0; width:40px; min-height:40px; padding:0; border-radius:10px;
+}
+.answer-card .interactive-more[aria-expanded=true] { color:#175d47; background:#eaf4ef; }
+.answer-card .interactive-document > iframe { display:block; width:100%; max-width:100%; border:0; border-radius:0; background:#fff; }
+.interactive-footer {
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px;
+  margin:0 20px; padding:7px 0; border-top:1px solid #e6ece9;
+}
+.answer-card .interactive-continue, .answer-card .interactive-restore {
+  font:500 14px/1.5 var(--font-interface); min-height:40px; background:transparent; border:0; color:#1b6b52;
+}
+.answer-card .interactive-continue { margin-left:-9px; }
+.answer-card .interactive-restore { color:#536478; font-size:13px; padding:4px; }
+.interactive-footer > .interactive-hint { margin-left:auto; font-size:12px; color:#64736f; font-weight:400; }
+.answer-card .interactive-more { margin-right:-10px; }
+.answer-card .interactive-restore-note { font-size:13px; color:#7a5a12; }
+.interactive-source pre { max-height:240px; overflow:auto; white-space:pre-wrap; font-size:13px; }
+.interactive-error, .interactive-stopped, .interactive-document > h3 { padding:14px 20px; font-size:14px; }
+.interactive-error { color:#943b30; background:#fff6f3; margin:0; }
+.interactive-meta:not([hidden]) { padding:2px 20px 8px; display:flex; align-items:center; flex-wrap:wrap; gap:0 20px; font-size:14px; }
+.interactive-version { font-size:13px; color:#536478; font-weight:400; }
+.interactive-meta details { min-width:0; max-width:100%; padding:0; color:#536478; }
+.interactive-meta details[open] { width:100%; }
+.interactive-meta summary { display:flex; align-items:center; gap:6px; min-height:40px; padding:0; font-size:13px; cursor:pointer; }
+.interactive-meta summary::-webkit-details-marker { display:none; }
+.interactive-meta summary::after {
+  content:""; width:6px; height:6px; margin:0 3px 3px; border:solid currentColor;
+  border-width:0 1.5px 1.5px 0; transform:rotate(45deg);
+}
+.interactive-meta details[open] > summary::after { transform:rotate(225deg); margin-block:3px 0; }
+.interactive-meta .interactive-inspector pre { max-height:180px; overflow:auto; }
+.interactive-meta .interactive-inspector > section { margin-block:12px; }
+@container (max-width:540px) {
+  .interactive-toolbar { padding:10px 4px 2px 13px; gap:2px; }
+  .answer-card .interactive-toolbar h3 { font-size:17px; gap:6px; }
+  .interactive-summary { padding:0 13px; }
+  .interactive-footer { margin:0 13px; padding:4px 0; gap:0 4px; }
+  .interactive-meta:not([hidden]) { padding-inline:12px; gap:0 14px; }
+}
+@container (max-width:335px) {
+  .interactive-toolbar h3 svg { display:none; }
+  .interactive-footer .interactive-hint { order:1; flex-basis:100%; padding-bottom:5px; }
+  .answer-card .interactive-more { margin-left:auto; }
 }

@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -162,6 +163,8 @@ export function EvidenceTrail({ evidence }: { evidence: TurnEvidence }) {
   };
   const citedRefs = verifiedCitations(evidenceRefs);
   const uncitedRefs = uncitedReadSources(evidenceRefs);
+  const firstPage = [...citedRefs, ...uncitedRefs].find(ref =>
+    (ref.type === "web_read" || ref.type === "research") && readAction(ref));
   const webError = rag?.web_tools?.error;
   const recoveredResearchUsed = Boolean(rag?.web_context?.used && rag.web_context.run_id);
   const hasExternalDataPolicy = Boolean(
@@ -211,20 +214,21 @@ export function EvidenceTrail({ evidence }: { evidence: TurnEvidence }) {
         type="button"
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        证据轨迹
-        {pedagogy ? (
-          <span className="move-badge">
-            {protocolLabel(pedagogy.mode)} · {moveLabel(pedagogy.move)}
-          </span>
-        ) : null}
+        <FileText size={15} aria-hidden/>
+        <span className="visually-hidden">证据轨迹</span>
         {citedRefs.length ? (
           <span className="evidence-summary-flag">已核验引用 {citedRefs.length}</span>
-        ) : null}
+        ) : <span>{uncitedRefs.length ? "相关资料" : "详情"}</span>}
+        {open ? <ChevronDown size={13} aria-hidden/> : <ChevronRight size={13} aria-hidden/>}
       </button>
 
+      {firstPage && <button type="button" className="read-along" title={firstPage.title || firstPage.url}
+        onClick={readAction(firstPage)}><BookOpen size={15} aria-hidden/>边读边聊</button>}
       {open ? (
         <div className="evidence-detail">
+          {pedagogy && <span className="move-badge">
+            {protocolLabel(pedagogy.mode)} · {moveLabel(pedagogy.move)}
+          </span>}
           {citedRefs.length ? (
             <section className="evidence-primary" aria-label={CITATION_LABEL}>
               <div className="evidence-unified-header">

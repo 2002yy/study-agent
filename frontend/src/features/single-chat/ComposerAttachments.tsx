@@ -12,6 +12,16 @@ import {
   formatBytes, isAttachmentReadable,
 } from "../rag/attachmentRules";
 
+function LocalThumbnail({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    const source = URL.createObjectURL(file);
+    setUrl(source);
+    return () => URL.revokeObjectURL(source);
+  }, [file]);
+  return url ? <img alt="" src={url} onError={() => setUrl("")} /> : null;
+}
+
 /**
  * Unified multimodal input: the chat composer owns attaching files to the
  * current session instead of sending the learner to a separate panel.
@@ -52,10 +62,13 @@ export function ComposerAttachments({
 
   // Explicit navigation wins over the session created by an earlier upload.
   const activeSession = sessionId || resolvedSession || "";
+  // Keep local upload previews out of chat history and never re-fetch originals.
+  const [previews, setPreviews] = useState<Map<string, File>>(() => new Map());
   const sessionRef = useRef({id: activeSession, generation: 0});
   useLayoutEffect(() => {
     if (sessionRef.current.id !== activeSession) {
       sessionRef.current = {id: activeSession, generation: sessionRef.current.generation + 1};
+      setPreviews(new Map());
     }
   }, [activeSession]);
   const isCurrent = (session: string, generation: number) =>
@@ -135,6 +148,9 @@ export function ComposerAttachments({
         }
         const created = await uploadSessionAttachment(session, file);
         if (!isCurrent(session, generation)) return;
+        if (created.thread_id === session && /^image\/(jpeg|png|gif|webp)$/.test(file.type) && typeof URL.createObjectURL === "function") {
+          setPreviews(previous => new Map(previous).set(created.id, file));
+        }
         if (isAttachmentReadable(created)) uploaded.push(created.id);
         else notReadable.push(created);
       }
@@ -182,6 +198,11 @@ export function ComposerAttachments({
     try {
       await deleteSessionAttachment(attachmentId);
       if (!isCurrent(session, generation)) return;
+      setPreviews(previous => {
+        const remaining = new Map(previous);
+        remaining.delete(attachmentId);
+        return remaining;
+      });
       // A deleted attachment must not remain in this message's selection.
       const currentSelection = selectedIdsRef.current;
       if (onSelectionChange && currentSelection.includes(attachmentId)) {
@@ -240,6 +261,7 @@ export function ComposerAttachments({
           {attachments.map((attachment) => {
             const selected = selectedIds.includes(attachment.id);
             const readable = isAttachmentReadable(attachment);
+            const preview = previews.get(attachment.id);
             return (
               <li key={attachment.id} className={selected ? "is-selected" : undefined}>
                 <button
@@ -252,6 +274,7 @@ export function ComposerAttachments({
                   title={readable && selected ? "取消本次选择" : attachmentSelectionHint(attachment)}
                   type="button"
                 >
+                  {preview && <LocalThumbnail file={preview}/>}
                   <span className="composer-attachment-name">{attachment.filename}</span>
                   <span className={`attachment-status attachment-status-${attachment.status === "ready" && !readable ? "unreadable" : attachment.status}`}>
                     {attachmentStatusLabel(attachment)}
@@ -266,7 +289,7 @@ export function ComposerAttachments({
                   onClick={() => void handleRemove(attachment.id)}
                   type="button"
                 >
-                  <X size={12} />
+                  <X size={15} />
                 </button>
               </li>
             );

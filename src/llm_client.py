@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import json
@@ -13,8 +14,11 @@ from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
 from dotenv import load_dotenv
 
+from src.constants import FLASH_MODEL_ID
+from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
+from src.llm_flash_receipt import FlashReceipt
 from src.llm_vision import has_image_parts, request_prompt_upper
 
 
@@ -213,6 +217,10 @@ def get_provider_settings(provider_profile: str | None = None) -> ProviderSettin
         "DEFAULT_MODEL_PROFILE",
         default="flash",
     ).lower()
+    if profile_name == "deepseek":
+        # Never interpret a stale .env profile or a model alias as permission to switch.
+        flash_model = pro_model = FLASH_MODEL_ID
+        default_profile = "flash"
     timeout_seconds = _env_float(
         _provider_env_name(profile_name, "TIMEOUT_SECONDS"),
         "LLM_TIMEOUT_SECONDS",
@@ -254,12 +262,18 @@ def get_provider_settings(provider_profile: str | None = None) -> ProviderSettin
     )
 
 
+def _generation_settings(provider_profile: str | None) -> ProviderSettings:
+    if _normalize_provider_profile(provider_profile) != "deepseek":
+        raise SpendConfigurationError("Study Agent requires DeepSeek Flash.")
+    return get_provider_settings(provider_profile)
+
+
 def get_client(provider_profile: str | None = None):
     global _client, _client_signature
 
     from openai import OpenAI
 
-    settings = get_provider_settings(provider_profile)
+    settings = _generation_settings(provider_profile)
     signature = (
         settings.api_key,
         settings.base_url,
@@ -284,7 +298,7 @@ def get_async_client(provider_profile: str | None = None):
 
     from openai import AsyncOpenAI
 
-    settings = get_provider_settings(provider_profile)
+    settings = _generation_settings(provider_profile)
     signature = (
         settings.api_key,
         settings.base_url,
@@ -311,7 +325,9 @@ def get_model_name(
     settings = get_provider_settings(provider_profile)
     profile = (model_profile or settings.default_profile).strip().lower()
     if profile == "pro":
-        return settings.pro_model
+        # App-level legacy selections are normalized earlier. Reject direct
+        # attempts here, before reserving or sending a request.
+        raise SpendConfigurationError("Pro is disabled. Use DeepSeek Flash.")
     if profile == "flash":
         return settings.flash_model
     raise RuntimeError(f"Unsupported model profile: {profile}")
@@ -430,6 +446,7 @@ def _build_request_kwargs(
     tools: list[dict] | None = None,
     request_key: str | None = None,
     request_max_retries: int | None = None,
+    receipt: FlashReceipt | None = None,
 ) -> dict[str, Any]:
     resolved_model_profile = model_profile or None
     kwargs: dict[str, Any] = {
@@ -459,6 +476,9 @@ def _build_request_kwargs(
         kwargs["response_format"] = resolved_response_format
     # Include the full wire payload in the reservation before sending.
     if extra_body is not None:
+        # The SDK merges extra_body after named parameters.
+        if "model" in extra_body:
+            raise SpendConfigurationError("A request cannot override the model.")
         kwargs["extra_body"] = dict(extra_body)
     if tools is not None:
         kwargs["tools"] = tools
@@ -473,6 +493,7 @@ def _build_request_kwargs(
         purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
     )
     reserve_call(
+        receipt=receipt,
         prompt_chars=_request_prompt_upper(kwargs, provider_profile=provider_profile),
         max_tokens=resolved_max_tokens,
         attempts=_effective_attempts(provider_profile, request_max_retries),
@@ -571,6 +592,7 @@ def stream_chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -584,6 +606,7 @@ def stream_chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
@@ -596,6 +619,7 @@ def stream_chat(
     usage_obj = None
     try:
         for chunk in response:
+            receipt.observe(chunk)
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
                 usage_obj = chunk_usage
@@ -612,6 +636,7 @@ def stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        receipt.complete(request_client)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -657,6 +682,7 @@ async def async_stream_chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -670,6 +696,7 @@ async def async_stream_chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
@@ -682,6 +709,7 @@ async def async_stream_chat(
     usage_obj = None
     try:
         async for chunk in response:
+            receipt.observe(chunk)
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
                 usage_obj = chunk_usage
@@ -696,6 +724,8 @@ async def async_stream_chat(
                     if on_first_token is not None:
                         on_first_token()
                 yield delta.content
+        if receipt.commit is not None:
+            await asyncio.to_thread(receipt.complete, request_client)
         if on_completion is not None:
             on_completion(finish_reason)
     except Exception as e:
@@ -745,6 +775,7 @@ def chat(
         if request_max_retries is not None
         else client
     )
+    receipt = FlashReceipt()
     request_kwargs = _build_request_kwargs(
         messages=messages,
         temperature=temperature,
@@ -758,10 +789,13 @@ def chat(
         extra_body=extra_body,
         request_key=request_key,
         request_max_retries=request_max_retries,
+        receipt=receipt,
     )
     try:
         started = time.monotonic()
         response = request_client.chat.completions.create(**request_kwargs)
+        receipt.observe(response)
+        receipt.complete(request_client)
         record_usage(
             getattr(response, "usage", None),
             task_name=task_name or "",
@@ -986,6 +1020,7 @@ def run_tool_loop(
     round_stop_check: Callable[[], str | None] | None = None,
     request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
     request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
+    media_tool_name: str | None = None,
     on_media_delivered: Callable[[], None] | None = None,
     round_max_tokens: Callable[[], int] | None = None,
     completion_check: (
@@ -1101,6 +1136,7 @@ def run_tool_loop(
         # writer's evidence projection must be regenerated after new reads;
         # retaining every old projection in the transcript wastes context.
         wire_messages = list(transcript)
+        wire_tools = tools
         output_tokens = 4096
         media_messages: list[dict[str, Any]] = []
         try:
@@ -1111,6 +1147,15 @@ def run_tool_loop(
             if request_media_provider is not None:
                 media_messages = request_media_provider()
                 wire_messages.extend(media_messages)
+                # Pixels are transient. Offer the observation tool on this
+                # request, then restore normal planning on the next round.
+                if media_messages and media_tool_name:
+                    wire_tools = [
+                        tool for tool in tools
+                        if tool.get("function", {}).get("name") == media_tool_name
+                    ]
+                    if not wire_tools:
+                        raise ValueError("media observation tool unavailable")
             if round_max_tokens is not None:
                 output_tokens = max(1, min(16384, int(round_max_tokens())))
         except Exception as exc:
@@ -1132,7 +1177,7 @@ def run_tool_loop(
                 if remaining is not None:
                     request_shape: dict[str, Any] = {
                         "messages": wire_messages,
-                        "tools": tools,
+                        "tools": wire_tools,
                         "model": get_model_name(model_profile, provider_profile=provider_profile),
                         "extra_body": thinking_off,
                     }
@@ -1158,6 +1203,7 @@ def run_tool_loop(
                 else min(float(timeout), remaining)
             )
         try:
+            receipt = FlashReceipt()
             request_kwargs = _build_request_kwargs(
                 messages=wire_messages,
                 temperature=0.0,
@@ -1173,12 +1219,13 @@ def run_tool_loop(
                 timeout=round_timeout,
                 response_format=None,
                 stream=False,
-                tools=tools,
+                tools=wire_tools,
                 # Every round is its own paid send, so it gets its own key.
                 request_key=(
                     f"{request_key}#round{_round}" if request_key else None
                 ),
                 request_max_retries=request_max_retries,
+                receipt=receipt,
                 extra_body=thinking_off,
             )
         except Exception as exc:
@@ -1193,6 +1240,8 @@ def run_tool_loop(
         try:
             request_started = time.monotonic()
             response = request_client.chat.completions.create(**request_kwargs)
+            receipt.observe(response)
+            receipt.complete(request_client)
             record_usage(
                 getattr(response, "usage", None),
                 task_name=task_name or "",

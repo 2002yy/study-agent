@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, renderHook } from "@testing-library/react";
-import { type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { operationRegistry } from "../../app/operationRegistry";
@@ -51,13 +51,15 @@ function controllerHarness(
     use: false,
   },
   initialState?: Record<string, unknown>,
+  selectedRole = "auto",
+  restoreOnMount = false,
 ) {
   const onResearchRunDiscovered = vi.fn();
   const setUseWebLookup = setter<boolean>();
   const { result } = renderHook(
-    () =>
-      useChatController({
-        chatSettings,
+    () => {
+      const controller = useChatController({
+        chatSettings: { ...chatSettings, selectedRole },
         chatSettingsDefaults: chatSettings,
         setChatSettings: setter<ChatSettings>(),
         ragSettings,
@@ -67,7 +69,7 @@ function controllerHarness(
         setRagEnabled: setter<boolean>(),
         keepCurrentRole: false,
         setKeepCurrentRole: setter<boolean>(),
-        conversationInstruction: "",
+        conversationInstruction: () => "",
         setConversationInstruction: setter<string>(),
         webLookupSource: recoveredResearch.source,
         webLookupRunId: recoveredResearch.runId || undefined,
@@ -78,8 +80,18 @@ function controllerHarness(
         clearChatArtifacts: vi.fn(),
         refresh: vi.fn().mockResolvedValue(undefined),
         onResearchRunDiscovered,
-      }),
+      });
+      const started = useRef(false);
+      useEffect(() => {
+        if (restoreOnMount && !started.current) {
+          started.current = true;
+          void controller.hydrateSession("chat-live");
+        }
+      }, [controller]);
+      return controller;
+    },
     {
+      reactStrictMode: restoreOnMount,
       wrapper: ({ children }) =>
         initialState ? (
           <WorkspaceProvider initialState={initialState}>{children}</WorkspaceProvider>
@@ -89,6 +101,12 @@ function controllerHarness(
     },
   );
   return { result, onResearchRunDiscovered, setUseWebLookup };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
 }
 
 describe("continuous research conversation", () => {
@@ -118,6 +136,108 @@ describe("continuous research conversation", () => {
         id: "steer-1", request_id: request.requestId, content: "add omega", status: "pending",
       }] },
     }));
+  });
+
+  it("restores once when StrictMode replays setup without navigating", async () => {
+    const initial = deferred<unknown>();
+    apiMocks.loadSessionDetail.mockReturnValueOnce(initial.promise);
+    const { result } = controllerHarness(undefined, undefined, "auto", true);
+    await act(async () => { initial.resolve({
+      session_id: "chat-live", messages: [{ role: "user", content: "saved" }], turns: [],
+    }); });
+    expect(apiMocks.loadSessionDetail).toHaveBeenCalledOnce();
+    expect(result.current.messages[0]?.content).toBe("saved");
+  });
+
+  it.each(["restoreSession", "hydrateSession"] as const)("ignores an older %s response after navigation", async method => {
+    const first = deferred<unknown>();
+    apiMocks.loadSessionDetail.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ session_id: "current", messages: [], turns: [] });
+    const { result, onResearchRunDiscovered } = controllerHarness();
+    let pending!: Promise<void>;
+    await act(async () => { pending = result.current[method]("old"); });
+    await act(async () => { await result.current.restoreSession("current"); });
+    await act(async () => {
+      first.resolve({ session_id: "old", messages: [], turns: [], rag: { web_tools: { run_id: "old-run" } } });
+      await pending;
+    });
+    expect(result.current.threadId).toBe("current");
+    expect(onResearchRunDiscovered).not.toHaveBeenCalled();
+    expect(apiMocks.loadResearchQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not abort the next stream when a previous stop is acknowledged late", async () => {
+    const delayed = deferred<unknown>();
+    apiMocks.cancelChatTurn.mockReturnValueOnce(delayed.promise);
+    apiMocks.cancelChatResearchRuns.mockResolvedValue([]);
+    const { result } = controllerHarness();
+    await act(async () => { void result.current.send("first"); });
+    const finishOld = finish;
+    act(() => result.current.stop());
+    act(() => result.current.transitionSession("other", [], null));
+    await act(async () => { void result.current.send("second"); });
+    await act(async () => {
+      delayed.resolve({ turn_id: "turn-live", outcome: "already_completed" });
+      finishOld();
+    });
+    expect(signal?.aborted).toBe(false);
+    expect(result.current.messages[0].turnStatus).toBe("streaming");
+    await act(async () => { finish(); });
+  });
+
+  it.each(["failed", "superseded", "completed"])("recovers a saved answer for a %s queue root without sending", async status => {
+    const saved = status === "completed" ? "turn_queued" : "retry2";
+    const { result } = controllerHarness(undefined, { activeChatThreadId: "chat-live" });
+    apiMocks.loadSessionDetail.mockResolvedValueOnce({ session_id: "chat-live", messages: [], turns: [] })
+      .mockResolvedValueOnce({
+        session_id: "chat-live",
+        messages: [{ role: "user", content: "follow up", turnId: saved }, { role: "assistant", content: "saved answer", turnId: saved }],
+        turns: [{ turn_id: saved, status: "completed", user_message: "follow up", assistant_message: "saved answer" }],
+      });
+    apiMocks.loadResearchQueue.mockResolvedValueOnce({ messages: [
+      { run_id: "run", id: "queued", content: "follow up", status: "pending" },
+    ] });
+    apiMocks.getChatTurnStatus.mockResolvedValue({
+      turn_id: "turn_queued", status, completed_retry_turn_id: status === "completed" ? null : saved,
+    });
+    await act(async () => { await result.current.hydrateSession("chat-live"); });
+    await act(async () => { await result.current.sendQueued("queued"); });
+    expect(apiMocks.completeResearchFollowup).toHaveBeenCalledExactlyOnceWith("run", "queued", saved);
+    expect(apiMocks.sendChatStream).not.toHaveBeenCalled();
+    expect(result.current.messages.some(m => m.role === "assistant" && m.content === "saved answer")).toBe(true);
+    expect(result.current.messages.some(m => m.researchQueued)).toBe(false);
+  });
+
+  it("keeps the queued question when the status belongs to another turn", async () => {
+    apiMocks.loadSessionDetail.mockResolvedValue({ session_id: "chat-live", messages: [], turns: [] });
+    apiMocks.loadResearchQueue.mockResolvedValue({ messages: [
+      { run_id: "run", id: "queued", content: "follow up", status: "pending" },
+    ] });
+    apiMocks.getChatTurnStatus.mockResolvedValue({ turn_id: "other", status: "completed" });
+    const { result } = controllerHarness();
+    await act(async () => { await result.current.hydrateSession("chat-live"); });
+    await act(async () => { await result.current.sendQueued("queued"); });
+    expect(apiMocks.completeResearchFollowup).not.toHaveBeenCalled();
+    expect(apiMocks.sendChatStream).not.toHaveBeenCalled();
+    expect(result.current.messages.some(m => m.researchQueued?.id === "queued")).toBe(true);
+  });
+
+  it("keeps the selected opener only for the interrupted request and its explicit retry", async () => {
+    const { result } = controllerHarness(undefined, undefined, "dafeiyu");
+    apiMocks.sendChatStream.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      reply:"那瓶药水都快成传家宝了。",session_id:"chat-fish",route:{role:"dafeiyu"},rag:{},
+    });
+    await act(async () => { await result.current.send("哈哈哈", undefined, {openerIndex:3}); });
+    expect(result.current.streamRecovery?.openerIndex).toBe(3);
+    await act(async () => { await result.current.retry(true); });
+    for (const [question, history] of apiMocks.sendChatStream.mock.calls) {
+      expect(question).toBe("哈哈哈");
+      expect(history).toEqual([{role:"assistant",avatarRole:"dafeiyu",content:expect.stringContaining("背包里最珍贵")}]);
+    }
+    expect(apiMocks.sendChatStream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(result.current.messages)).not.toContain("背包里最珍贵");
+    await act(async () => { await result.current.send("聊点别的"); });
+    expect(JSON.stringify(apiMocks.sendChatStream.mock.calls[2][1])).not.toContain("背包里最珍贵");
   });
 
   it("renders the final published answer instead of an earlier streamed draft", async () => {
@@ -392,6 +512,34 @@ describe("useChatController stop behavior", () => {
     });
   });
 
+  it.each([
+    ["interrupted", "persisted partial"], ["cancelled", ""], ["completed", "persisted answer"],
+  ])("uses the durable %s result if the stop event never arrives", async (status, text) => {
+    vi.useFakeTimers();
+    try {
+      apiMocks.getChatTurnStatus.mockResolvedValue({
+        turn_id: "turn-stop", operation_id: "server-op", status, assistant_message: text,
+      });
+      apiMocks.sendChatStream.mockImplementation(async (_q, _h, _o, cb, request) => {
+        cb.onSession("chat-stop", { turnId: "turn-stop", operationId: "server-op" });
+        cb.onToken("unverified draft");
+        return new Promise((_resolve, reject) => request.signal.addEventListener("abort",
+          () => reject(new DOMException("closed", "AbortError"))));
+      });
+      const { result } = controllerHarness();
+      await act(async () => { void result.current.send("question"); });
+      await act(async () => { result.current.stop(); });
+      expect(apiMocks.cancelChatTurn).toHaveBeenCalledWith("turn-stop", "server-op");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(result.current.messages[1]).toMatchObject({ content: text, turnStatus: status });
+      expect(result.current.isSending).toBe(false);
+      expect(result.current.streamRecovery?.reply).toBe(status === "completed" ? undefined : text);
+      expect(operationRegistry.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("registers a cooperative cancel, polls the durable state, and never commits partials", async () => {
     apiMocks.cancelChatResearchRuns.mockResolvedValue([{ id: "research-stop" }]);
     apiMocks.sendChatStream.mockImplementation(
@@ -547,6 +695,21 @@ describe("useChatController stop behavior", () => {
     const messages = result.current.messages;
     const assistant = messages[messages.length - 1];
     expect(assistant?.evidence?.rag?.web_context?.run_id).toBe("research-recovered-1");
+  });
+
+  it("does not attach the previous source block to a fresh research command", async () => {
+    apiMocks.sendChatStream.mockResolvedValue({
+      session_id: "chat-new-topic", route: {}, rag: {}, reply: "new topic",
+    });
+    const { result, setUseWebLookup } = controllerHarness(
+      { source: "OLD SOURCE", runId: "old", use: true },
+      { activeChatThreadId: "chat-new-topic" },
+    );
+    await act(async () => { await result.current.send("请深度研究：another subject"); });
+    expect(apiMocks.sendChatStream.mock.calls[0]?.[2]).toMatchObject({
+      webContext: "", webContextRunId: undefined,
+    });
+    expect(setUseWebLookup).toHaveBeenCalledWith(false);
   });
 
   it("restores committed learning state instead of interrupted attempted state", async () => {

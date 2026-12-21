@@ -186,3 +186,16 @@ def test_long_research_retains_ledger_linked_body_instead_of_only_headers():
     assert "Critical measured result: 20 ms." in block
     assert "[R01]" in block
     assert "完整读取仍保留在研究记录" in block
+
+
+def test_manual_and_live_research_only_share_an_identical_evidence_block():
+    from src.application.chat_service import ChatService
+
+    url = "https://a.example/guide"
+    trace = WebToolTrace(evidence_calls=(_read(url, _page("A")),))
+    block = trace.context_block()
+    assert url in block
+    merge = ChatService._preparation_web_context
+    assert merge(block, trace) == block
+    for other in (block.replace(url, "https://b.example/guide"), block + " updated"):
+        assert merge(other, trace) == other + "\n\n" + block

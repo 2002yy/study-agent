@@ -51,6 +51,8 @@ def _budget_snapshot() -> dict[str, int | str]:
                 return {"scope": "unavailable"}
             return {
                 "scope": "experiment",
+                **({"gross_reserved_micros": totals["gross_reserved_micros"]}
+                   if "gross_reserved_micros" in totals else {}),
                 "cap_micros": totals["cap_micros"],
                 "reserved_micros": totals["reserved_micros"],
                 "remaining_micros": totals["remaining_micros"],
@@ -118,9 +120,8 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
             request.selected_mode, MODE_OPTIONS, "selected_mode"
         )
     if request.selected_model is not None:
-        frontend_settings["selected_model"] = validate_choice(
-            request.selected_model, MODEL_OPTIONS, "selected_model"
-        )
+        validate_choice(request.selected_model, MODEL_OPTIONS, "selected_model")
+        frontend_settings["selected_model"] = "flash"
     if request.rag_enabled is not None:
         frontend_settings["rag_enabled"] = request.rag_enabled
     if request.rag_retrieval_mode is not None:
@@ -138,6 +139,12 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
         frontend_settings["rag_chat_top_k"] = request.rag_chat_top_k
     if request.rag_min_score is not None:
         frontend_settings["rag_min_score"] = request.rag_min_score
+    if request.memory_association is not None:
+        frontend_settings["memory_association"] = request.memory_association
+    if request.memory_policy is not None:
+        frontend_settings["memory_policy"] = validate_choice(
+            request.memory_policy, ("off", "ask", "auto"), "memory_policy"
+        )
     if request.web_policy is not None:
         frontend_settings["web_policy"] = validate_choice(
             request.web_policy, WEB_POLICIES, "web_policy"

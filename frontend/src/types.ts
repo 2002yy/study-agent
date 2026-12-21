@@ -146,6 +146,7 @@ export type ExternalDataPolicySnapshot = {
   history_message_count?: number;
   learning_state_sent_to_model?: boolean;
   memory_context_sent_to_model?: boolean;
+  personal_note_count?: number;
   local_evidence_sent_to_model?: boolean;
   local_evidence_chunk_count?: number;
 };
@@ -183,7 +184,7 @@ export type ChatMessage = {
   researchSteering?: {
     runId: string;
     id: string;
-    status: "pending" | "applied" | "executing" | "late";
+    status: "pending" | "applied" | "executing" | "late" | "delivered";
     // What this supplement actually changed, projected from durable plan facts
     // by the server. `created` is true only for the check this supplement
     // created; a check it merely took part in is never shown as new. Absent
@@ -266,6 +267,7 @@ export type RuntimeSettingsResponse = {
     web_policy?: "off" | "ask" | "auto";
     cloud_context_policy?: "question_only" | "recent_chat" | "allow_local_evidence";
     memory_policy?: "off" | "ask" | "auto";
+    memory_association?: boolean;
     deep_research_sensitivity?: "conservative" | "balanced" | "eager";
     attachment_vision_enabled?: boolean;
     enter_to_send?: boolean;
@@ -652,6 +654,7 @@ export type ChatResearchApproach = {
 
 export type ChatResearchProgress = {
   run_id: string;
+  owner_thread_id?: string | null;
   status: "pending" | "running" | "completed" | "partial" | "failed" | "cancelled";
   stage: "planned" | "searching" | "assessing" | "reading" | "synthesizing" | "gating" | "completed" | "failed" | "cancelled";
   provider_status: string;
@@ -668,7 +671,8 @@ export type ChatResearchProgress = {
   version: number;
   // Research opening ("研究开场"): display-only, optional; legacy servers omit it.
   steering_supported?: boolean;
-  steering?: Array<{ id: string; content: string; status: "pending" | "applied" | "executing" | "late";
+  supplement_operation_id?: string | null;
+  steering?: Array<{ id: string; content: string; status: "pending" | "applied" | "executing" | "late" | "delivered";
     effects?: { questions?: Array<{ text: string; created: boolean }>; sources?: Array<{ title: string; url: string }> } }>;
   // Provisional assistant replies. Display-only: never the turn's answer and
   // never part of the persisted chat history.

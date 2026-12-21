@@ -93,6 +93,9 @@ export function useEvidenceRuntime(options: {
     activeRunId: webLookupRunId,
     setActiveRunId: setWebLookupRunId,
     activeThreadId: options.activeChatThreadId,
+    streaming: state.chatMessages.some(({ researchProgress: progress }) =>
+      progress && progress.run_id === webLookupRunId && ["pending", "running"].includes(progress.status)
+    ),
   });
   const ragController = useRagController({
     settings: ragSettings,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import time
 
 import asyncio
@@ -106,7 +107,9 @@ from src.repositories.runtime_repository import RuntimeRepository
 from src.role_manager import build_role_prompt
 from src.router import route_request
 from src.tools.local_knowledge import retrieve_local_knowledge
+from src.external_data_policy import WebUseDecision, decide_web_use
 from src.tools.web_agent import WebToolTrace, web_tools_disabled
+from src.web.research_contract import DEEP_RESEARCH_PREFIX
 
 PERFORMANCE_MODES = {"fast", "standard", "deep"}
 
@@ -264,6 +267,7 @@ class ChatCommand:
     web_context_run_id: str | None = None
     # The caller supplies a finished ResearchRun and wants only the answer.
     answer_only: bool = False
+    saved_research: WebToolTrace | None = None
     continuation_of_turn_id: str | None = None
     retry_of_turn_id: str | None = None
     partial_reply: str = ""
@@ -304,6 +308,7 @@ class ChatDependencies:
     allow_standard_handoff: bool = True
     # Optional durable learner-model reader for G1 objective adjudication.
     read_learner_model: Callable[[str], Any] | None = None
+    recall_personal: Callable[[str, bool], list[tuple[str, str]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -554,10 +559,18 @@ class ChatService:
         thread = self.repository.acquire_chat_operation(
             thread_id, operation_id, settings_snapshot=settings_snapshot,
         )
-        reserved_existing = self._reserve_chat_turn(
-            command, existing, retry_parent, thread.id, turn_id, operation_id,
-            now=now,
-        )
+        try:
+            # Another tab can finish after validation but before we own the thread.
+            source = existing or retry_parent
+            if source and self.repository.completed_answer_id(thread.id, source.id):
+                raise ValueError("这个问题已经有保存的回答，请刷新会话查看。")
+            reserved_existing = self._reserve_chat_turn(
+                command, existing, retry_parent, thread.id, turn_id, operation_id,
+                now=now,
+            )
+        except Exception:
+            self.repository.release_chat_operation(thread_id, operation_id)
+            raise
         return thread, reserved_existing, self._make_cancel_check(turn_id, operation_id)
 
     def _bind_preparation_skills(self, command: ChatCommand, parent: ChatTurn | None) -> ChatCommand:
@@ -593,6 +606,8 @@ class ChatService:
             previous_mode=command.previous_mode or self._previous_persisted_mode(thread_id),
             keep_current_role=command.keep_current_role, **(route_options or {}),
         )
+        if command.user_input.lstrip().startswith(DEEP_RESEARCH_PREFIX):
+            route = {**route, "research_writer_pid": os.getpid()}
         return material, instruction, record, route
 
     def _preparation_review_inputs(
@@ -643,8 +658,16 @@ class ChatService:
             existing.assistant_message if existing else "", command.partial_reply,
         ) if is_continuation else ""
 
-    def _preparation_web_context(self, authorized_context: str, web_tools: WebToolTrace) -> str:
-        return "\n\n".join(part for part in (authorized_context, web_tools.context_block()) if part.strip())
+    @staticmethod
+    def _preparation_web_context(authorized_context: str, web_tools: WebToolTrace) -> str:
+        # A selected run can be read again on a follow-up. Only collapse an
+        # identical whole block, including URLs, read IDs and evidence labels.
+        live = web_tools.context_block()
+        if not authorized_context.strip():
+            return live
+        if not live.strip() or authorized_context == live:
+            return authorized_context
+        return authorized_context + "\n\n" + live
 
     def _preparation_disclosure(
         self, authorized_rag: dict[str, Any], web_context: str, plan: PedagogyTurnPlan,
@@ -692,7 +715,27 @@ class ChatService:
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "必须说明仍未核实的关键问题及实际停止原因。"
             )
-        return "\n\n".join(part for part in (effective, skill_instruction, stop_instruction) if part)
+        visual_instruction = ""
+        if any(
+            call.get("name") in {"research_visual_note", "video_inspect_local"}
+            and (call.get("result") or {}).get("ok") and not call.get("cross_task")
+            for call in (web_tools.evidence_calls if web_tools.evidence_calls is not None else web_tools.calls)
+        ):
+            visual_instruction = (
+                "视频采样时间只供回看。小数位是工具请求值，不能据此断言事件落在两个时刻之间。"
+                "未采到的事只能说采样画面无法确认，不能断言原视频没拍到、从未发生或发生在两帧之间。"
+                "不要把同色物体当成同一物体。形状改变、轨迹中断或多处同时出现时，不断言去向。"
+                "以下只适用于操作指引。开头直接告诉用户建议怎么做。时间是回看位置，不是要求他卡点。"
+                "只列与目标操作有关的关键变化，区分光标靠近、控件高亮、界面变化和只能推测的按键。"
+                "没有画面支持的按钮或快捷键不要推荐。"
+                "普通操作指引只需给建议、回看线索、局限。把相邻样本合并成两三个节点，"
+                "回看时间最多保留一位小数，不逐帧复述，也不要重复贴同一个链接。"
+                "例如“约 8 秒，光标靠近齿轮，图标随后变亮。约 9 秒，设置面板展开。"
+                "点齿轮是根据画面推测的，采样看不出具体按键。”不要套用示例里的事实。"
+            )
+        return "\n\n".join(
+            part for part in (effective, skill_instruction, visual_instruction, stop_instruction) if part
+        )
 
     @staticmethod
     def _research_work_record(web_tools: WebToolTrace) -> str:
@@ -757,6 +800,40 @@ class ChatService:
         rag = rag_result.to_dict()
         rag["query_plan"] = retrieval_plan.to_dict()
         return rag
+
+    def _prepare_web_evidence(
+        self, command: ChatCommand, existing: ChatTurn | None, thread_id: str,
+        turn_id: str, route: dict[str, Any], rag: dict[str, Any],
+        attachment_material: list[dict[str, Any]], *, is_continuation: bool,
+        history_allowed: bool | None = None,
+    ) -> tuple[WebUseDecision, WebToolTrace, dict[str, Any] | None]:
+        """Use one policy decision and one publication gate for both preparation paths."""
+        policy = route.get("external_data_policy")
+        policy = policy if isinstance(policy, dict) else {}
+        contract = route.get("task_contract") or {}
+        saved = command.saved_research
+        web_use = decide_web_use(
+            contract=contract, user_input=command.user_input,
+            web_allowed=policy.get("web_allowed") is not False,
+            policy_reason=str(policy.get("reason", "allowed")),
+            research_resume=_research_resume_requested(command),
+            answer_only=command.answer_only and bool(command.web_context.strip() or saved),
+        )
+        if saved is not None and web_use.reason != "answer_from_existing_research":
+            raise ValueError("当前联网策略不允许使用已读资料")
+        tools = saved or self._resolve_preparation_web(
+            command, existing, thread_id, turn_id, route=route,
+            attachment_material=attachment_material, run_tools=web_use.run_tools,
+            is_continuation=is_continuation, history_allowed=history_allowed,
+            research_intent=contract.get("task_intent") == "research",
+        )
+        rag["web_tools"] = {**tools.to_dict(), "policy_reason": web_use.reason}
+        validation = inline_research_validation_plan(
+            tools, route, command.user_input, command.answer_validation
+        )
+        if saved is not None and not validation:
+            raise ValueError("无法恢复原问题的引用校验")
+        return web_use, tools, validation
 
     def _resolve_preparation_web(
         self, command: ChatCommand, existing: ChatTurn | None, thread_id: str,
@@ -874,6 +951,8 @@ class ChatService:
                     assistant_message="",
                     status="pending",
                     route_snapshot={
+                        **({"research_writer_pid": os.getpid()}
+                           if command.user_input.lstrip().startswith(DEEP_RESEARCH_PREFIX) else {}),
                         "skills": {"ids": list(command.selected_skill_ids)},
                         **(
                             {"interactive_repair": command.interactive_repair}
@@ -896,7 +975,6 @@ class ChatService:
                 new_operation_id=operation_id,
             )
             if reassign is None:
-                self.repository.release_chat_operation(thread_id, operation_id)
                 raise ValueError(f"Chat turn cannot continue from current state: {turn_id}")
             reserved_existing = reassign
         return reserved_existing
@@ -932,6 +1010,19 @@ class ChatService:
             raise RuntimeError(f"Chat turn was not created: {turn_id}")
         return streaming
 
+    def _settle_preparation_error(
+        self, exc: Exception, thread_id: str, turn_id: str, operation_id: str, base_reply: str,
+    ) -> None:
+        """Both chat paths expose the same cancellation to HTTP and SSE callers."""
+        if not isinstance(exc, (TurnCancelled, RetrievalCancelled)):
+            self._fail_pending_preparation(thread_id, turn_id, operation_id)
+            return
+        self._settle_cancelled_preparation(
+            turn_id=turn_id, operation_id=operation_id, stage=exc.stage, assistant_message=base_reply,
+        )
+        if isinstance(exc, RetrievalCancelled):
+            raise TurnCancelled(stage=exc.stage, turn_id=turn_id, operation_id=operation_id) from exc
+
     def _fail_pending_preparation(
         self, thread_id: str, turn_id: str, operation_id: str,
     ) -> None:
@@ -956,6 +1047,17 @@ class ChatService:
                 )
                 settled_failed = True
         if not settled_failed:
+            # Stop may win the CAS after the last preparation checkpoint.
+            # A failed write is then forbidden. Settle the accepted stop before
+            # releasing its thread, or reconnects see a permanently pending turn.
+            with suppress(ValueError):
+                current = self.repository.get_chat_turn(turn_id)
+                if (current and current.status == "pending" and current.operation_id == operation_id
+                        and current.cancel_requested_at):
+                    self._settle_cancelled_preparation(
+                        turn_id=turn_id, operation_id=operation_id, stage="web_tools",
+                        assistant_message=current.assistant_message,
+                    )
             with suppress(ValueError):
                 self.repository.release_chat_operation(thread_id, operation_id)
 
@@ -1070,33 +1172,9 @@ class ChatService:
                 should_cancel=_poll_cancel(self.repository, turn_id, operation_id),
             )
             cancel_check("web_tools")
-            from src.external_data_policy import decide_web_use
-
-            policy = route.get("external_data_policy")
-            policy = policy if isinstance(policy, dict) else {}
-            web_use = decide_web_use(
-                contract=route.get("task_contract") or {},
-                user_input=command.user_input,
-                web_allowed=policy.get("web_allowed") is not False,
-                policy_reason=str(policy.get("reason", "allowed")),
-                research_resume=_research_resume_requested(command),
-                answer_only=bool(
-                    command.answer_only and command.web_context.strip()
-                ),
-            )
-            web_tools = self._resolve_preparation_web(
-                command, existing, thread.id, turn_id,
-                route=route, attachment_material=selected_attachment_material,
-                run_tools=web_use.run_tools, is_continuation=is_continuation,
-                research_intent=bool((route.get("task_contract") or {}).get("task_intent") == "research"),
-            )
-            rag["web_tools"] = {**web_tools.to_dict(), "policy_reason": web_use.reason}
-            # A research turn that read real pages keeps its publication gate:
-            # the plan is built from those reads instead of being absent (which
-            # used to end the turn without ever calling the model). A plan that
-            # came with the command (a ResearchRun) always wins.
-            answer_validation = inline_research_validation_plan(
-                web_tools, route, command.user_input, command.answer_validation
+            web_use, web_tools, answer_validation = self._prepare_web_evidence(
+                command, existing, thread.id, turn_id, route, rag, selected_attachment_material,
+                is_continuation=is_continuation,
             )
             effective_instruction = self._preparation_instruction(
                 command, web_tools, skill_instruction,
@@ -1156,16 +1234,8 @@ class ChatService:
                 reserved_existing, turn_id, operation_id, base_reply,
                 route, streaming_truth.rag_snapshot, pedagogy_snapshot,
             )
-        except (TurnCancelled, RetrievalCancelled) as exc:
-            self._settle_cancelled_preparation(
-                turn_id=turn_id,
-                operation_id=operation_id,
-                stage=getattr(exc, "stage", "retrieval"),
-                assistant_message=base_reply,
-            )
-            raise
-        except Exception:
-            self._fail_pending_preparation(thread.id, turn_id, operation_id)
+        except Exception as exc:
+            self._settle_preparation_error(exc, thread.id, turn_id, operation_id, base_reply)
             raise
         return PreparedChatTurn(
             research_deadline=web_tools.answer_deadline,
@@ -1484,13 +1554,8 @@ class ChatService:
         # The explicit deep-research prefix selects the deep research path even
         # when the runtime mode stayed at its default; its report gets the same
         # larger ceiling instead of being cut at 8k.
-        try:
-            from src.tools.persistent_web_agent import DEEP_RESEARCH_PREFIX
-
-            if prepared.turn.user_message.strip().startswith(DEEP_RESEARCH_PREFIX):
-                base = max(base, 16384)
-        except Exception:
-            pass
+        if prepared.turn.user_message.lstrip().startswith(DEEP_RESEARCH_PREFIX):
+            base = max(base, 16384)
         budget = interactive_reply_budget(
             base,
             prepared.messages,
@@ -2579,6 +2644,15 @@ class ChatService:
                 raise ValueError(f"Continuation target does not exist: {target_id}")
             if command.thread_id and command.thread_id != existing.thread_id:
                 raise ValueError(f"Chat turn {target_id} belongs to a different thread")
+            if command.saved_research is not None:
+                tools = existing.rag_snapshot.get("web_tools") or {}
+                if (
+                    existing.assistant_message or existing.cancel_requested_at
+                    or existing.user_message != command.saved_research.query
+                    or (tools.get("run_id") and tools["run_id"] != command.saved_research.run_id)
+                    or (command.operation_id and command.operation_id == existing.operation_id)
+                ):
+                    raise ValueError("仅可恢复原问题尚未写入的回答")
             if existing.status != "interrupted":
                 raise ValueError(
                     f"Chat turn cannot be continued from status {existing.status}: {target_id}"
@@ -2797,12 +2871,13 @@ def _requires_mastery_evidence(plan: PedagogyTurnPlan) -> bool:
 
 
 def _previous_assistant_role(history: list[dict[str, Any]]) -> str | None:
-    valid_roles = {"nahida", "march7", "keqing", "firefly"}
+    from src.role_manager import ROLE_IDS
+
     for message in reversed(history):
         if message.get("role") != "assistant":
             continue
         avatar_role = message.get("avatarRole")
-        if avatar_role in valid_roles:
+        if avatar_role in ROLE_IDS:
             return str(avatar_role)
     return None
 
@@ -2860,7 +2935,7 @@ def _session_settings(command: ChatCommand, context_mode: str) -> dict[str, Any]
     return {
         "selectedRole": command.selected_role,
         "selectedMode": command.selected_mode,
-        "selectedModel": command.selected_model,
+        "selectedModel": "flash",
         "relationshipMode": command.relationship_mode,
         "contextMode": context_mode,
         "ragEnabled": command.rag_enabled,

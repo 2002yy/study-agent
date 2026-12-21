@@ -60,10 +60,12 @@ export function useUploadController(options: UploadControllerOptions) {
       setDocuments(
         (await loadKnowledgeDocuments()) as EvidenceKnowledgeDocumentListResponse,
       );
+      return true;
     } catch (error) {
       options.setOperationError(
         `知识库文档读取失败：${error instanceof Error ? error.message : "读取失败"}`,
       );
+      return false;
     }
   };
 
@@ -109,6 +111,26 @@ export function useUploadController(options: UploadControllerOptions) {
       setStatus("资料处理失败，请重试。");
       setDetail(message);
       options.setOperationError(`资料上传失败：${message}`);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  // A discussion is always an additive upload, even after a cancelled rebuild picker.
+  const saveDiscussion = async (file: File) => {
+    if (isUploading) throw new Error("正在处理其他资料，请稍后再试。");
+    const validation = validateRagUploadFiles([file]);
+    if (!validation.valid) throw new Error(validation.message);
+    setIsUploading(true);
+    try {
+      const created = await createRagWriteRun([file], "upload");
+      const result = created.result as unknown as RagIndexResponse;
+      const library = await loadKnowledgeDocuments();
+      setDocuments(library as EvidenceKnowledgeDocumentListResponse);
+      if (created.kind !== "upload" || (created.status !== "completed" && created.status !== "partial_success")
+        || hasFailedStage(result) || !library.documents.some(doc => doc.title === file.name.slice(0, -3) && doc.chunks > 0)) {
+        throw new Error("未能确认完整保存。请先查看“我的资料”，避免重复添加。");
+      }
     } finally {
       setIsUploading(false);
     }
@@ -178,6 +200,7 @@ export function useUploadController(options: UploadControllerOptions) {
     isUploading,
     documents,
     upload,
+    saveDiscussion,
     dismissFlow,
     removeDocument,
     refreshDocuments,

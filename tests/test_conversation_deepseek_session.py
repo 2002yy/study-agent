@@ -23,7 +23,7 @@ from tests.test_conversation_deepseek_transport import Client, request
 
 def settings():
     return DeepSeekConversationSettings(
-        "fake-deepseek-test-credential", "configured-deepseek-model"
+        "fake-deepseek-test-credential", "deepseek-flash"
     )
 
 
@@ -32,7 +32,7 @@ def response(text):
         "id": "fake-response",
         "object": "chat.completion",
         "created": 1,
-        "model": "configured-deepseek-model",
+        "model": "deepseek-flash",
         "choices": [
             {
                 "index": 0,
@@ -69,16 +69,16 @@ def test_configuration_is_deepseek_only_with_no_openai_fallback():
     with pytest.raises(ValueError, match="DEEPSEEK_MODEL_FLASH_NAME"):
         DeepSeekConversationSettings.from_environment(foreign)
     foreign.update(
-        DEEPSEEK_MODEL_FLASH_NAME="flash-model", DEEPSEEK_MODEL_PRO_NAME="pro-model"
+        DEEPSEEK_MODEL_FLASH_NAME="deepseek-flash", DEEPSEEK_MODEL_PRO_NAME="pro-model"
     )
     parsed = DeepSeekConversationSettings.from_environment(foreign)
     assert parsed.base_url == "https://api.deepseek.com/v1"
-    assert parsed.model == "flash-model"
+    assert parsed.model == "deepseek-flash"
     assert (
         DeepSeekConversationSettings.from_environment(
             foreign, model_profile="pro"
         ).model
-        == "pro-model"
+        == "deepseek-flash"
     )
     assert "deepseek-fake" not in repr(parsed)
 
@@ -93,7 +93,7 @@ def test_configuration_is_deepseek_only_with_no_openai_fallback():
     ],
 )
 def test_accepted_base_url_is_canonical_before_sdk_receives_it(base):
-    parsed = DeepSeekConversationSettings("fake", "model", base)
+    parsed = DeepSeekConversationSettings("fake", "deepseek-flash", base)
     assert parsed.base_url == base.rstrip("/")
 
 
@@ -110,7 +110,7 @@ def test_accepted_base_url_is_canonical_before_sdk_receives_it(base):
 )
 def test_other_endpoints_cannot_be_selected(base):
     with pytest.raises(ValueError):
-        DeepSeekConversationSettings("fake", "model", base)
+        DeepSeekConversationSettings("fake", "deepseek-flash", base)
 
 
 @pytest.mark.parametrize(

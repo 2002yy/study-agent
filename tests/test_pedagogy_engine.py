@@ -27,7 +27,7 @@ def route(text: str) -> dict:
 def test_why_question_routes_to_normal_deep_explanation():
     result = route("为什么负负得正？")
     assert result["mode"] == "普通"
-    assert result["model_profile"] == "pro"
+    assert result["model_profile"] == "flash"
 
 
 def test_explicit_rediscovery_intent_routes_to_socratic():

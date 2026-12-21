@@ -283,6 +283,72 @@ def test_single_turn_selects_one_discussion_lens_without_inventing_history(role,
     assert messages[-1] == {"role": "user", "content": question}
 
 
+@pytest.mark.parametrize("role", ["nahida", "keqing", "march7", "firefly"])
+def test_sharing_a_small_win_does_not_load_a_lesson(role):
+    text = "阳台上的薄荷今天冒出一片小叶子。陪我聊两句吧。"
+    plan, state = PedagogyEngine().plan(user_input=text, mode="普通", state=LearningState())
+    messages = build_messages(
+        text, build_role_prompt(role), "普通", {}, runtime_modes=RuntimeModes(),
+        pedagogy_plan=plan, learning_state=state,
+    )
+    system = messages[0]["content"]
+    assert "闲聊｜" in system and "生动教学：场景与问题" not in system
+    assert "[Pedagogy turn plan]" in system
+    assert "[接续对话]" not in system
+    assert messages[-1]["content"] == text
+
+
+@pytest.mark.parametrize("role,cue", [
+    ("dafeiyu", "顺着新信息改判断"),
+    ("nahida", "前一句的意思"), ("keqing", "哪条建议该撤回"),
+    ("march7", "笑点落在事情上"), ("firefly", "从那次尝试的结果往下接"),
+])
+def test_each_role_has_a_distinct_follow_up_only_with_an_actual_reply(role, cue):
+    history = [{"role": "assistant", "content": "试试点保存。"}]
+    for prior in ([], history):
+        turn = build_messages("已经试过了。", build_role_prompt(role), "普通", {},
+                              chat_history=prior, runtime_modes=RuntimeModes())
+        system = turn[0]["content"]
+        assert (cue in system) == bool(prior)
+        assert "接话｜" not in system
+
+
+def test_follow_up_uses_only_retained_dialogue_and_keeps_source_rules():
+    prior = [{"role": "assistant", "content": "把自动保存延后。"}]
+    question = "不是延后，我只剩十分钟，自动保存已经写好了。"
+    evidence = "[Evidence allowed for user disclosure]\n[1] 记录"
+    messages = build_messages(
+        question, build_role_prompt("keqing"), "普通", {},
+        chat_history=prior, rag_context=evidence, runtime_modes=RuntimeModes(),
+    )
+    system = messages[0]["content"]
+    assert "[接续对话]" in system and "研究｜" in system
+    assert "沿用仍然有效的限制" in system and evidence in system
+    assert prior[0]["content"] not in system
+    assert messages[1:] == prior + [{"role": "user", "content": question}]
+    only_user = build_messages(
+        question, build_role_prompt("keqing"), "普通", {}, runtime_modes=RuntimeModes(),
+        chat_history=[{"role":"user","content":question}],
+    )
+    assert "[接续对话]" not in only_user[0]["content"]
+
+
+def test_rhetorical_why_respects_an_explicit_request_to_vent():
+    system = build_messages(
+        "为什么又这样啊，我只是想吐槽两句。", build_role_prompt("march7"), "普通", {},
+        runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "闲聊｜" in system and "生动教学：场景与问题" not in system
+
+
+def test_chatty_wording_does_not_remove_a_requested_explanation():
+    system = build_messages(
+        "今天好累，能给我讲解一下 Java 的引用吗？", build_role_prompt("march7"), "普通", {},
+        runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "教学｜" in system and "生动教学：场景与问题" in system
+
+
 def test_group_and_unrelated_context_do_not_force_research_persona():
     group = build_messages("聊聊", build_role_prompt("march7", scene="group"), "普通", {},
                            scene="group", runtime_modes=RuntimeModes())
@@ -292,3 +358,66 @@ def test_group_and_unrelated_context_do_not_force_research_persona():
                           rag_context="本轮没有执行联网检索", runtime_modes=RuntimeModes())
     assert "项目｜" in turn[0]["content"]
     assert "研究｜" not in turn[0]["content"]
+
+@pytest.mark.parametrize("role, cue", [
+    ("dafeiyu", "主角之外的东西"),
+    ("nahida", "谁比谁多知道了一点"), ("keqing", "算实际差值"),
+    ("march7", "包袱落在事情上"), ("firefly", "具体动作或处境"),
+])
+@pytest.mark.parametrize("question, evidence", [
+    ("你怎么看这一幕？一句话就好。", ""),
+    ("来一句有意思的游戏短评。", ""),
+    ("这条新闻最值得聊的是什么？用一句话说说你的看法。", "[Evidence allowed for user disclosure]\n[1] 只有预告"),
+    ("挑个热点聊两句，别剧透。", "【联网检索结果】\n[1] 只看过海报"),
+])
+def test_role_comment_keeps_evidence_without_turning_into_a_lesson(role, cue, question, evidence):
+    plan, state = PedagogyEngine().plan(user_input=question, mode="普通", state=LearningState())
+    system = build_messages(
+        question, build_role_prompt(role), "普通", {}, runtime_modes=RuntimeModes(),
+        rag_context=evidence, pedagogy_plan=plan, learning_state=state,
+    )[0]["content"]
+    assert "｜" not in system and system.count(cue) == 1
+    assert "像朋友发来的语音" in system
+    assert "生动教学：场景与问题" not in system and "[Pedagogy turn plan]" in system
+    assert "剧透边界" in system and "原意一个也不能改" in system
+    assert "换个名字" in system and "复活币" not in system and "拆卸标签" not in system
+    if evidence:
+        assert system.index(evidence) < system.index("[讨论视角]")
+        assert "保留必要引用" in system
+
+
+@pytest.mark.parametrize("mode, question", [
+    ("普通", "别写短评，帮我详细分析电影原理"),
+    ("普通", "这段代码你怎么看？"),
+    ("普通", "我只想吐槽两句。"),
+    ("普通", "最近的新闻有哪些？"),
+    ("费曼", "我来点评一下这段剧情。"),
+    ("项目", "给这个短评组件加按钮。"),
+])
+def test_comment_does_not_replace_other_intents(mode, question):
+    system = build_messages(
+        question, build_role_prompt("nahida"), mode, {}, runtime_modes=RuntimeModes(),
+    )[0]["content"]
+    assert "像朋友发来的语音" not in system
+    assert "谁比谁多知道了一点" not in system
+
+def test_visible_fish_opener_reaches_only_the_history_of_a_short_reply():
+    opening = "背包里那瓶药水陪你看完了名单。"
+    history = [{"role": "assistant", "content": opening, "avatarRole": "dafeiyu"}]
+    turn = build_messages("哈哈哈我就是", build_role_prompt("dafeiyu"), "普通", {},
+                          chat_history=history, runtime_modes=RuntimeModes())
+    system = turn[0]["content"]
+    assert opening not in system
+    assert "顺他的逻辑多想一步" in system and "别续写情节" in system
+    assert "一句短话收尾" in system and "遇到明确任务马上办事" in system
+    assert turn[1:] == [{"role": "assistant", "content": opening}, {"role": "user", "content": "哈哈哈我就是"}]
+
+
+def test_fish_is_opt_in_and_respects_auto_and_explicit_keep():
+    for selected, keep, fish in [
+        ("dafeiyu", False, True), ("auto", False, False), ("auto", True, True), ("keqing", True, False)
+    ]:
+        route = route_request("继续", selected, "普通", "auto", RuntimeModes(performance_mode="fast"),
+                              previous_role="dafeiyu", keep_current_role=keep)
+        assert (route["role"] == "dafeiyu") is fish
+        assert route["model_profile"] == "flash"

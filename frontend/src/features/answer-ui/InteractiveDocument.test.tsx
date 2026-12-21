@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { answerCopyText, packAnswerUiContext, parseAnswerCard, splitAnswerContent } from "./answerUiProtocol";
-import { makeInteractiveDocument, stateText } from "./interactiveRuntime";
+import { interactiveFollowup, makeInteractiveDocument, stateText } from "./interactiveRuntime";
 
 afterEach(cleanup);
 vi.mock("../../api", () => ({
@@ -14,6 +14,21 @@ vi.mock("../../api", () => ({
 import { loadInteractiveState, saveInteractiveState } from "../../api";
 const card = { type: "interactive", id: "orders", revision: 1, title: "库存探索", summary: "演示库存与锁定数量的关系。", html: "<label>库存<input id='stock' value='37'></label><script>window.studyUI.setState({stock:37})</script>" };
 const block = (value: unknown) => "```study-ui\n" + JSON.stringify(value) + "\n```";
+
+it("quotes short observations as an editable question without dropping other parameters or repair details", () => {
+  const target = { ...card, type: "interactive" as const, revision: 2 };
+  const simple = stateText({ 观察: "库存只剩 2 件" });
+  expect(interactiveFollowup(target, simple)).toBe("「库存探索」第 2 版里显示“库存只剩 2 件”。为什么会这样？");
+  const reading = { 观察: "相位 60°", controls: { 相位: "60" } };
+  expect(interactiveFollowup(target, stateText(reading))).toContain("显示“相位 60°”");
+  for (const snapshot of [{ ...reading, controls: { 相位: "6" } }, { ...reading, controls: { 角度: "60" } }, { 观察: "A", stock: { left: 2 } }, { 观察: "A\nB" }, { 观察: "”" }, { 观察: "A".repeat(161) }]) {
+    const raw = stateText(snapshot)!;
+    expect(interactiveFollowup(target, raw)).toContain(raw);
+  }
+  expect(interactiveFollowup(target, "旧版状态")).toContain("旧版状态");
+  expect(interactiveFollowup(target, simple, "脚本异常")).toContain(simple);
+  expect(interactiveFollowup(target, simple, "脚本异常")).toContain("脚本异常");
+});
 
 function channelOf(container: HTMLElement): string {
   const srcdoc = container.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
@@ -100,6 +115,7 @@ describe("generated interactive documents", () => {
     const onRestoreBase = vi.fn();
     render(<MarkdownMessage interactive content={block({ ...card, revision: 2 })} onRestoreBase={onRestoreBase} />);
 
+    fireEvent.click(screen.getByRole("button", { name: "更多交互操作" }));
     fireEvent.click(screen.getByRole("button", { name: "以此版本为基础继续" }));
 
     expect(onRestoreBase).toHaveBeenCalledWith({ id: "orders", revision: 2, title: "库存探索" });
