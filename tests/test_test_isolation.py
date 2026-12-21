@@ -21,6 +21,24 @@ from tests.support.network_guard import (
 )
 
 
+@pytest.mark.parametrize("scrub", [False, True])
+def test_internal_services_use_test_database(tmp_path: Path, monkeypatch, scrub: bool) -> None:
+    from src.application import runtime_repository as runtime
+
+    expected = tmp_path / "api-runtime" / "runtime.db"
+    if scrub:
+        scrub_ambient_environment()
+    assert runtime.runtime_database_path() == expected
+    assert runtime.runtime_current_dir() == expected.parent / "current"
+    assert runtime.runtime_archive_dir() == expected.parent / "sessions"
+    assert runtime.get_session_attachment_service().repository.database.path == expected
+
+    other = tmp_path / "other.db"
+    monkeypatch.setenv("STUDY_AGENT_RUNTIME_DB", str(other))
+    runtime.reset_runtime_repository_cache()
+    assert runtime.get_session_attachment_service().repository.database.path == other
+
+
 def test_dotenv_loading_is_blocked_before_business_imports() -> None:
     import dotenv
 
