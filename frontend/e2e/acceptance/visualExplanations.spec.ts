@@ -43,7 +43,9 @@ test("static answer SVG zooms, returns focus and copies only its markup", async 
   const open = page.getByRole("button", { name:/放大查看三个相邻/ });
   await expect(open).toBeVisible();
   const heading = page.locator(".markdown-message > h3");
+  await expect(page.locator(".app-shell")).toHaveAttribute("data-typography", "balanced");
   await expect(heading).toHaveCSS("font-family", /Serif|STSong/);
+  await expect(page.locator(".markdown-message > p").first()).toHaveCSS("font-family", /Noto Sans SC/);
   await page.screenshot({path:info.outputPath("inline.png"), animations:"disabled"});
   await open.focus();
   await page.keyboard.press("Enter");
@@ -58,6 +60,13 @@ test("static answer SVG zooms, returns focus and copies only its markup", async 
   await page.getByText("查看 SVG 源码").click();
   await page.getByRole("button", {name:"复制 SVG 源码"}).click();
   expect((await page.locator("html").getAttribute("data-copied"))?.trim()).toBe(diagram);
+  // Simulate changing the reading preference from a second tab.
+  await page.evaluate(() => {
+    const key = "study-agent:typography:v1";
+    localStorage.setItem(key, "sans");
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: "sans" }));
+  });
+  await expect(heading).toHaveCSS("font-family", /Noto Sans SC/);
   expect(await noHorizontalOverflow(page)).toBe(true);
   expect(fixture.chatAttempts).toBe(0);
 });

@@ -8,12 +8,15 @@ const answer: ChatMessage = {
 };
 describe("discussion notes", () => {
   it("uses only the same turn, cited web pages and visible answer", async () => {
+    const privateSource = new URL("https://example.org/private");
+    privateSource.username = "example";
+    privateSource.password = "fixture";
     const rag = { evidence_snapshot: { schema_version: "evidence-snapshot-v1", refs: [
       {id: "1", type: "web_read", citation_status: "cited", url: "https://example.org/read"},
       {id: "2", type: "research", citation_status: "cited", url: "https://example.org/read"},
       {id: "3", type: "web_search", lifecycle_status: "candidate", url: "https://example.org/candidate"},
       {id: "4", type: "web_read", lifecycle_status: "selected", url: "https://example.org/selected"},
-      {id: "5", type: "web_read", citation_status: "cited", url: "https://name:password@example.org/"},
+      {id: "5", type: "web_read", citation_status: "cited", url: privateSource.href},
     ] } } as unknown as ChatResponse["rag"];
     const entry = discussionFrom([
       { role: "user", content: "电影推荐", turnId: "a" },

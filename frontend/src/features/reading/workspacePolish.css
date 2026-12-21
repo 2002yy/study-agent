@@ -153,7 +153,7 @@
   color:#252d36; letter-spacing:.008em; overflow-wrap:anywhere;
 }
 .reading-layout .markdown-message > :is(h1,h2,h3) {
-  font-family:var(--font-reading); font-weight:600; letter-spacing:.005em; text-wrap:balance; color:#19232f;
+  font-family:var(--font-display); font-weight:600; letter-spacing:.005em; text-wrap:balance; color:#19232f;
 }
 .reading-layout .markdown-message :is(p,li) { text-wrap:pretty; }
 .reading-layout .markdown-message strong { font-weight:650; color:#19232f; }
