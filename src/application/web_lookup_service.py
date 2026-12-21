@@ -639,11 +639,13 @@ class WebLookupService:
                 return []
             time.sleep(0.05)
 
-    def latest_owned_by_turn(self, turn_id: str) -> WebLookupRun | None:
+    def latest_owned_by_turn(
+        self, turn_id: str, *, observed: tuple[str, int] | None = None,
+    ) -> WebLookupRun | None:
         normalized = turn_id.strip()
         if not normalized:
             raise ValueError("Owner turn ID is required")
-        runs = self.repository.list_by_owner_turn(normalized, limit=1)
+        runs = self.repository.list_by_owner_turn(normalized, limit=1, observed=observed)
         return runs[0] if runs else None
 
     def latest_owned_by_thread(self, thread_id: str) -> WebLookupRun | None:

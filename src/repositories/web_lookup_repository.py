@@ -539,19 +539,44 @@ class WebLookupRepository:
                 summary["child_count"] += 1
         return totals
 
+    def step_log(
+        self, run_id: str, known_version: int | None = None,
+    ) -> tuple[str, int, builtins.list[dict]] | None:
+        """Read only the SSE log, leaving unchanged steps in SQLite."""
+        with closing(self.database.connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT status, version,
+                       CASE WHEN version IS NOT ? THEN
+                           CASE WHEN json_type(research_context, '$.deep.steps') = 'array'
+                                THEN json_extract(research_context, '$.deep.steps') END
+                       END AS steps
+                FROM web_lookup_runs WHERE id = ?
+                """, (known_version, run_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return row["status"], row["version"], json.loads(row["steps"]) if row["steps"] else []
+
     def list_by_owner_turn(
         self,
         turn_id: str,
         *,
         limit: int = 20,
+        observed: tuple[str, int] | None = None,
     ) -> builtins.list[WebLookupRun]:
+        # Choose the latest IDs before filtering the observed version. Otherwise
+        # an unchanged run could make an older attempt look like new progress.
         return self._select_runs(
             """
-            SELECT * FROM web_lookup_runs
-            WHERE json_extract(research_context, '$.owner.turn_id') = ?
-            ORDER BY created_at DESC LIMIT ?
+            SELECT * FROM web_lookup_runs WHERE id IN (
+                SELECT id FROM web_lookup_runs
+                WHERE json_extract(research_context, '$.owner.turn_id') = ?
+                ORDER BY created_at DESC LIMIT ?
+            ) AND (id IS NOT ? OR version IS NOT ?)
+            ORDER BY created_at DESC
             """,
-            (turn_id, max(1, min(int(limit), 100))),
+            (turn_id, max(1, min(int(limit), 100)), *(observed or (None, None))),
             include_lineage=False,
         )
 

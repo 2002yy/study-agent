@@ -200,25 +200,35 @@ async def chat_stream_endpoint(
         )
         observed_research_version: tuple[str, int] | None = None
         observed_computation: str | None = None
-        # Bind progress strictly to *this* turn's identity: the previous turn's
-        # run can never be surfaced as the current question's opening, and two
-        # concurrent requests cannot cross-attribute.
+
+        async def progress(turn_id: str) -> list[str]:
+            nonlocal observed_research_version, observed_computation
+            run = await asyncio.to_thread(
+                research_service.latest_owned_by_turn, turn_id, observed=observed_research_version,
+            )
+            if run is None or observed_research_version == (run.id, run.version):
+                return []
+            observed_research_version = (run.id, run.version)
+            frames = [sse_event("research", _research_progress(run))]
+            computation = _latest_computation(run)
+            if computation and computation["tool_run_id"] != observed_computation:
+                observed_computation = str(computation["tool_run_id"])
+                frames.append(sse_event("computation", computation))
+            return frames
 
         try:
+            ticks = 1
+            remaining = 0
             while not prepare_task.done():
                 if not finish_on_disconnect and chat_request.turn_id and await http_request.is_disconnected():
                     raise _ClientDisconnected
-                run = await asyncio.to_thread(
-                    research_service.latest_owned_by_turn,
-                    effective_turn_id,
-                )
-                if run is not None and observed_research_version != (run.id, run.version):
-                    observed_research_version = (run.id, run.version)
-                    yield sse_event("research", _research_progress(run))
-                    computation = _latest_computation(run)
-                    if computation and computation["tool_run_id"] != observed_computation:
-                        observed_computation = str(computation["tool_run_id"])
-                        yield sse_event("computation", computation)
+                if not remaining:
+                    frames = await progress(effective_turn_id)
+                    for frame in frames:
+                        yield frame
+                    ticks = 1 if frames else min(ticks * 2, 8)
+                    remaining = ticks
+                remaining -= 1
                 await asyncio.wait({prepare_task}, timeout=0.05)
 
             try:
@@ -240,16 +250,9 @@ async def chat_stream_endpoint(
                 )
                 return
 
-            run = await asyncio.to_thread(
-                research_service.latest_owned_by_turn,
-                prepared.turn.id,
-            )
-            if run is not None and observed_research_version != (run.id, run.version):
-                yield sse_event("research", _research_progress(run))
-                computation = _latest_computation(run)
-                if computation and computation["tool_run_id"] != observed_computation:
-                    observed_computation = str(computation["tool_run_id"])
-                    yield sse_event("computation", computation)
+            # Never wait for the next polling tick to flush the last checkpoint.
+            for frame in await progress(prepared.turn.id):
+                yield frame
         except (_ClientDisconnected, asyncio.CancelledError, GeneratorExit) as disconnect:
             # ASGI can close the stream between polls. The worker thread still
             # owns the turn, so settle it when preparation finishes.
@@ -813,25 +816,16 @@ def turn_status_endpoint(
     session_service: SessionServiceDependency,
 ) -> TurnStatusResponse:
     """Poll the durable terminal state of a turn (G12 decision 20)."""
-    turn = service.repository.get_chat_turn(turn_id)
+    turn = service.repository.turn_status(turn_id)
     if turn is None:
         raise HTTPException(status_code=404, detail="Chat turn not found")
-    # G12 decision 15: the status poll doubles as a queue drain trigger, so a
-    # persisted archive intent executes even without a live stream finally.
-    _drain_queued_archive(session_service, turn.thread_id)
-    return TurnStatusResponse(
-        turn_id=turn_id,
-        completed_retry_turn_id=(
-            service.repository.completed_answer_id(turn.thread_id, turn_id)
-            if turn.status in {"superseded", "failed", "cancelled", "interrupted"} else None
-        ),
-        status=turn.status,
-        operation_id=turn.operation_id,
-        cancel_requested_at=turn.cancel_requested_at,
-        cancel_stage=turn.cancel_stage,
-        cancel_reason=turn.cancel_reason,
-        assistant_message=turn.assistant_message,
-    )
+    thread_id = turn.pop("thread_id")
+    # The archive service still owns the atomic due check and execution.
+    if turn.pop("archive_pending"):
+        _drain_queued_archive(session_service, thread_id)
+    if turn["status"] in {"superseded", "failed", "cancelled", "interrupted"}:
+        turn["completed_retry_turn_id"] = service.repository.completed_answer_id(thread_id, turn_id)
+    return TurnStatusResponse(turn_id=turn_id, **turn)
 
 
 @router.post(

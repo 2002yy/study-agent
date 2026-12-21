@@ -174,11 +174,9 @@ def get_research_run(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _run_steps(run) -> list[tuple[int, dict]]:
-    deep = (run.research_context or {}).get("deep")
-    steps = deep.get("steps") if isinstance(deep, dict) else None
+def _run_steps(steps: list[dict]) -> list[tuple[int, dict]]:
     indexed: list[tuple[int, dict]] = []
-    for position, step in enumerate(steps or []):
+    for position, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
         try:
@@ -204,19 +202,16 @@ async def stream_research_run_events(
     research nor starts a new send.
     """
 
-    try:
-        service.get(run_id)
-    except ValueError as exc:
-        raise _not_found_or_conflict(exc) from exc
-
-    cursor = [after]
+    first = await asyncio.to_thread(service.repository.step_log, run_id)
+    if first is None:
+        raise HTTPException(status_code=404, detail=f"WebLookupRun not found: {run_id}")
     header_cursor = request.headers.get("last-event-id", "").strip()
-    if header_cursor.isdigit():
-        cursor[0] = int(header_cursor)
 
     async def frames() -> AsyncIterator[str]:
-        idle = 0.0
-        since_heartbeat = 0.0
+        cursor = int(header_cursor) if header_cursor.isdigit() else after
+        idle = since_heartbeat = 0.0
+        ticks = 1
+        snapshot: tuple[str, int, list[dict]] | None = first
 
         def idle_frame(status: str) -> str:
             return (
@@ -225,19 +220,15 @@ async def stream_research_run_events(
                 + "\n\n"
             )
 
-        while True:
-            try:
-                run = service.get(run_id)
-            except ValueError:
-                yield idle_frame("unknown")
-                return
+        while snapshot is not None:
+            status, version, steps = snapshot
             wrote = False
-            for seq, step in _run_steps(run):
-                if seq <= cursor[0]:
+            for seq, step in _run_steps(steps):
+                if seq <= cursor:
                     continue
-                cursor[0] = seq
+                cursor = seq
                 payload = {
-                    "run_id": run.id,
+                    "run_id": run_id,
                     "seq": seq,
                     "kind": str(step.get("kind") or ""),
                     "text": str(step.get("text") or ""),
@@ -250,20 +241,26 @@ async def stream_research_run_events(
                 wrote = True
                 idle = 0.0
                 since_heartbeat = 0.0
-            if run.status in TERMINAL_RUN_STATUSES and not wrote:
-                yield idle_frame(run.status)
+            if status in TERMINAL_RUN_STATUSES or idle >= STEP_IDLE_TIMEOUT_SECONDS:
+                yield idle_frame(status)
                 return
-            if await request.is_disconnected():
-                return
-            since_heartbeat += STEP_POLL_SECONDS
-            if since_heartbeat >= STEP_HEARTBEAT_SECONDS:
-                yield "event: heartbeat\ndata: {}\n\n"
-                since_heartbeat = 0.0
-            idle += STEP_POLL_SECONDS
-            if idle >= STEP_IDLE_TIMEOUT_SECONDS:
-                yield idle_frame(run.status)
-                return
-            await asyncio.sleep(STEP_POLL_SECONDS)
+            # Back off database reads only. Disconnect, heartbeat and idle
+            # checks keep their original cadence even on a quiet stream.
+            ticks = 1 if wrote else min(ticks * 2, 8)
+            for _ in range(ticks):
+                if await request.is_disconnected():
+                    return
+                since_heartbeat += STEP_POLL_SECONDS
+                if since_heartbeat >= STEP_HEARTBEAT_SECONDS:
+                    yield "event: heartbeat\ndata: {}\n\n"
+                    since_heartbeat = 0.0
+                idle += STEP_POLL_SECONDS
+                if idle >= STEP_IDLE_TIMEOUT_SECONDS:
+                    # Check once at the deadline before declaring the stream idle.
+                    break
+                await asyncio.sleep(STEP_POLL_SECONDS)
+            snapshot = await asyncio.to_thread(service.repository.step_log, run_id, version)
+        yield idle_frame("unknown")
 
     return StreamingResponse(
         frames(),

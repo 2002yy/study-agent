@@ -57,7 +57,7 @@ class FakeService:
     def tool_trace_cancel_requested(self, *_args) -> bool:
         return self.cancel
 
-    def latest_owned_by_turn(self, _turn_id: str):
+    def latest_owned_by_turn(self, _turn_id: str, *, observed=None):
         return self.latest
 
     def finish_tool_trace_cancel(self, run_id: str, operation_id: str):

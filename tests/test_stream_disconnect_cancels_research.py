@@ -8,6 +8,7 @@ tests pin that behaviour (and the exact boundary) with the real endpoint.
 from __future__ import annotations
 
 import asyncio
+from threading import Event
 import time
 
 import pytest
@@ -16,6 +17,7 @@ from src.api.models.chat import ChatRequest
 from src.api.routes.chat_routes import chat_stream_endpoint
 from src.application.chat_service import ChatDependencies, ChatService
 from src.context_builder import build_messages
+from src.domain.runtime_entities import WebLookupRun
 from src.mode_manager import RuntimeModes
 from src.performance_budget import chat_max_tokens
 from src.router import route_request
@@ -75,7 +77,7 @@ class CancelRecordingResearchService:
         self.cancelled.append((turn_id, wait_seconds))
         return None
 
-    def latest_owned_by_turn(self, turn_id: str):
+    def latest_owned_by_turn(self, turn_id: str, *, observed=None):
         return None
 
 
@@ -145,3 +147,40 @@ def test_cancelled_stream_during_preparation_releases_session(runtime_test_conte
         assert research.cancelled == [("turn-gone", 0.0)]
 
     asyncio.run(scenario())
+
+
+def test_idle_preparation_reduces_reads_and_flushes_final_checkpoint(runtime_test_context, monkeypatch):
+    service = _service(runtime_test_context)
+    start_turn = service.start_turn
+    release, finished = Event(), Event()
+    checks, reads = [], []
+
+    def gated_start(command):
+        prepared = start_turn(command)
+        assert release.wait(timeout=5)
+        finished.set()
+        return prepared
+
+    class Request(ConnectedRequest):
+        async def is_disconnected(self):
+            checks.append(True)
+            if len(checks) == 9:
+                release.set()
+            return False
+
+    class Research(CancelRecordingResearchService):
+        def latest_owned_by_turn(self, turn_id, *, observed=None):
+            reads.append((turn_id, observed))
+            version = 2 if finished.is_set() else 1
+            if observed == ("research", version):
+                return None
+            return WebLookupRun(id="research", version=version, status="completed" if version == 2 else "running")
+
+    monkeypatch.setattr(service, "start_turn", gated_start)
+    body = asyncio.run(_consume(service, Research(), Request(), "thread-flush", "turn-flush"))
+    assert len(reads) < len(checks)
+    assert reads[0] == ("turn-flush", None)
+    assert ("turn-flush", ("research", 1)) in reads[1:]
+    assert all(turn_id == "turn-flush" for turn_id, _ in reads)
+    assert body.count("event: research") == 2
+    assert '"version": 2' in body

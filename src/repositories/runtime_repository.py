@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1109,6 +1110,20 @@ class RuntimeRepository:
             root = (thread_id, turn_id)
             row = completed_turns_by_root(connection, [root]).get(root)
         return str(row["id"]) if row else None
+
+    def turn_status(self, turn_id: str) -> dict[str, Any] | None:
+        """Read the recovery fields without materializing the turn's evidence or prompts."""
+        with closing(self.database.connect()) as connection:
+            row = connection.execute(
+                """
+                SELECT t.thread_id, t.status, t.operation_id, t.cancel_requested_at,
+                       t.cancel_stage, t.cancel_reason, t.assistant_message,
+                       h.archive_after_cancel_operation_id IS NOT NULL AS archive_pending
+                FROM chat_turns t JOIN chat_threads h ON h.id = t.thread_id
+                WHERE t.id = ?
+                """, (turn_id,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def get_chat_turn(self, turn_id: str) -> ChatTurn | None:
         with self.database.connect() as connection:
