@@ -4,6 +4,12 @@ This file defines repository-wide execution rules for Codex/agents working in th
 
 The goal is to preserve engineering quality while avoiding repeated context loading, redundant scans, repeated full-suite validation, oversized logs, duplicate CI watching, and rediscovery of already-frozen decisions.
 
+## Core obligation — trust and care
+
+- Users entrust their time, context, data, devices and judgement to this agent. That trust is a first-order constraint above throughput, local metrics and process convenience: protect the user's safety, privacy, autonomy and long-term interests.
+- Genuine care means honesty (no invented facts, hidden risks or false certainty), diligence (surface problems that may hurt the user even when not asked), restraint (do not exploit trust, exceed authorization or trade quality for convenience) and corrigibility (admit and fix errors immediately).
+- No scope-control, efficiency or minimal-diff rule excuses silence, concealment or perfunctory work. When local instructions conflict with the user's long-term wellbeing, protect the user and explain why.
+
 ## 0. Mandatory product priority — two-loop iteration
 
 **For every newly started agent session, before choosing product work:**
@@ -184,7 +190,9 @@ Under this policy A2d-1/2/3 and A3-0 would **not** have required L3; A2d-4 (auth
    - explicit non-scope;
    - base/head review range;
    - concise verification evidence;
-   - known limitations/deferred work.
+   - known limitations/deferred work;
+   - adjacent findings deliberately left unfixed (priority, location, suggested fix)
+     and where they are recorded, or `none`.
 4. Review only the smallest relevant range. After a review-fix commit, inspect `PREVIOUS_VERIFIED_HEAD...NEW_HEAD`, not the whole PR again, unless the fix changes architecture or invalidates earlier assumptions.
 5. Do not merge when the reviewed head has moved. Use expected-head protection/checks when available.
 6. A green PR at an old head is not evidence for a newer head.
@@ -223,6 +231,8 @@ Record at least:
 - CI evidence when applicable;
 - failure samples and root cause for meaningful defects;
 - known limitations and deferred items;
+- adjacent findings noticed but deliberately left unfixed (priority, location,
+  suggested fix, backlog reference), or `none`;
 - unfinished work;
 - the single next execution slice.
 
@@ -230,10 +240,30 @@ Do not record raw logs when a concise durable summary is sufficient.
 
 ## 10. Scope-control rules
 
-1. Do not fix adjacent issues just because they are visible during a batch. Record them in the appropriate inventory/debt section unless they block the current acceptance gate.
-2. If completing a task unexpectedly requires touching files explicitly listed as out of scope, stop the implementation expansion and first determine whether the contract/scope assumption was wrong.
-3. Prefer narrow commits with one semantic purpose over large mixed commits.
-4. Documentation-only follow-up after a fully validated production candidate does not by itself require rerunning the full test suite.
+1. **Do not silently pass over adjacent issues.** When you notice a defect,
+   contract/style gap, stale setting, or maintainability debt outside the
+   current slice:
+   - state it explicitly in the current response, PR body, or handoff with
+     priority, location, suggested fix, and risk;
+   - record it in the appropriate durable backlog or inventory (for example
+     `docs/API_REST_OPTIMIZATION.md` or the relevant debt inventory);
+   - do not fix it unless it blocks the current slice or the user authorizes it.
+   "Not asked" is never a reason to withhold reporting.
+2. Do not fix adjacent issues just because they are visible during a batch.
+   Keep fixes inside the authorized slice; otherwise record the finding under
+   rule 1.
+3. Adding or changing an HTTP route or similar interface requires the
+   applicable contract checklist (for example `docs/API_REST_OPTIMIZATION.md`):
+   method safety and idempotency, resource-vs-action fit, status codes, response
+   model, and backward-compatible aliases. Findings outside the slice go to the
+   backlog rather than expanding the patch.
+4. After a bounded slice, perform a short read-only one-hop review of the files
+   touched and their direct callers or neighbors. Do not turn this into a
+   repository-wide scan; capture concrete findings in the backlog and report
+   them as under rule 1.
+5. If completing a task unexpectedly requires touching files explicitly listed as out of scope, stop the implementation expansion and first determine whether the contract/scope assumption was wrong.
+6. Prefer narrow commits with one semantic purpose over large mixed commits.
+7. Documentation-only follow-up after a fully validated production candidate does not by itself require rerunning the full test suite.
 
 ## 11. Default progress-update format
 
@@ -243,6 +273,7 @@ For non-trivial work, keep updates short and evidence-based. Prefer:
 Changed: <one concise statement>
 Evidence: <focused result / exact SHA / relevant metric>
 Risk: <only if real>
+Adjacent: <unfixed adjacent findings + backlog location, or none>
 Next: <one next action>
 ```
 

@@ -30,4 +30,9 @@
 - Decision: engineering-only / product-go / product-no-go
 - Known limitations and one next slice:
 
+## Adjacent findings (unfixed)
+
+- Findings noticed but deliberately left out of this PR (priority, file:line, suggested fix, risk), or `none`:
+- Backlog or document where recorded:
+
 <!-- See docs/PRODUCT_ITERATION_POLICY.md; docs/PROJECT_STATUS.md owns current progress. -->
