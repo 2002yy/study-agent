@@ -21,7 +21,7 @@ from src.infrastructure.sqlite.spend_settlement_schema import (
     LLM_SPEND_SETTLEMENT_MIGRATION_V30,
 )
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
@@ -631,6 +631,14 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         """
         ALTER TABLE chat_turns ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';
         ALTER TABLE chat_turns ADD COLUMN reasoning_ms INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+    # 34 mirrors the display-only reasoning block on group messages.
+    (
+        34,
+        """
+        ALTER TABLE group_messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';
+        ALTER TABLE group_messages ADD COLUMN reasoning_ms INTEGER NOT NULL DEFAULT 0;
         """,
     ),
 )

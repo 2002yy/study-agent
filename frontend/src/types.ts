@@ -378,10 +378,25 @@ export type MemoryRunResponse = {
   updated_at: string;
 };
 
+export type WechatMessageItem = {
+  id?: string;
+  speaker: string;
+  content: string;
+  status?: string;
+  message_type?: string;
+  created_at?: string;
+  reasoning?: string;
+  reasoning_ms?: number;
+};
+
 export type WechatStateResponse = {
   group_thread_id: string;
   state: Record<string, unknown>;
   content: string;
+  messages?: WechatMessageItem[];
+  // Live reasoning while the next group reply is still streaming.
+  streaming_reasoning?: string;
+  streaming_reasoning_ms?: number;
   unread: string;
   has_unread: boolean;
   started: boolean;
@@ -393,6 +408,9 @@ export type WechatStateResponse = {
 export type WechatMessageResponse = {
   reply: string;
   content: string;
+  messages?: WechatMessageItem[];
+  reasoning?: string;
+  reasoning_ms?: number;
   state: Record<string, unknown>;
   session_id: string;
   group_thread_id: string;

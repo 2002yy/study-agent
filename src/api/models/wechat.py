@@ -9,6 +9,7 @@ class WechatStateResponse(BaseModel):
     group_thread_id: str
     state: dict
     content: str
+    messages: list[dict] = Field(default_factory=list)
     unread: str
     has_unread: bool
     started: bool
@@ -51,6 +52,9 @@ class WechatMessageRequest(BaseModel):
 class WechatMessageResponse(BaseModel):
     reply: str
     content: str
+    messages: list[dict] = Field(default_factory=list)
+    reasoning: str = ""
+    reasoning_ms: int = 0
     state: dict
     session_id: str
     group_thread_id: str

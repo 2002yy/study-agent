@@ -52,3 +52,7 @@
   font-size: 11px;
   line-height: 1.4;
 }
+
+.wechat-bubble .model-reasoning { margin: 4px 0 6px; }
+.wechat-bubble .model-reasoning summary { min-height: 24px; font-size: 12px; }
+.wechat-bubble .model-reasoning > div { max-height: 24dvh; }

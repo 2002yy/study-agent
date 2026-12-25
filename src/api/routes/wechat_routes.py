@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from threading import Event
+import time
 from typing import Annotated, AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -104,9 +105,13 @@ def send_wechat_message(
     prepared = _prepare(request, service)
     reply = service.generate(prepared)
     state = service.get_state(prepared.thread.id)
+    stored = service.repository.get_message(prepared.message.id)
     return WechatMessageResponse(
         reply=reply,
         content=state["content"],
+        messages=state.get("messages", []),
+        reasoning=stored.reasoning if stored is not None else "",
+        reasoning_ms=stored.reasoning_ms if stored is not None else 0,
         state=state["state"],
         session_id=prepared.thread.id,
         group_thread_id=prepared.thread.id,
@@ -127,8 +132,44 @@ async def send_wechat_message_stream(
 
     async def events() -> AsyncIterator[str]:
         reply_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        reasoning_started_at: float | None = None
+        reasoning_ms = 0
         cancel_event = Event()
-        stream = service.stream_async(prepared, cancel_event=cancel_event)
+        reasoning_queue: asyncio.Queue[str] = asyncio.Queue()
+        stream = service.stream_async(
+            prepared,
+            cancel_event=cancel_event,
+            on_reasoning=reasoning_queue.put_nowait,
+        )
+
+        def reasoning_snapshot() -> tuple[str, int]:
+            nonlocal reasoning_ms
+            text = "".join(reasoning_parts)
+            if text and reasoning_ms == 0 and reasoning_started_at is not None:
+                reasoning_ms = max(
+                    1, int((time.monotonic() - reasoning_started_at) * 1000)
+                )
+            return text, reasoning_ms
+
+        def settle_interrupted(partial: str) -> None:
+            text, duration = reasoning_snapshot()
+            if text:
+                service.interrupt(
+                    prepared, partial, reasoning=text, reasoning_ms=duration
+                )
+            else:
+                service.interrupt(prepared, partial)
+
+        def settle_failed(error: str) -> None:
+            text, duration = reasoning_snapshot()
+            if text:
+                service.fail(
+                    prepared, error, reasoning=text, reasoning_ms=duration
+                )
+            else:
+                service.fail(prepared, error)
+
         try:
             yield sse_event(
                 "session",
@@ -139,16 +180,39 @@ async def send_wechat_message_stream(
                 },
             )
             yield sse_event("rag", prepared.rag)
-            async for token in _tokens_until_disconnected(stream, http_request):
-                reply_parts.append(token)
-                yield sse_event("token", {"text": token})
-            reply = service.complete(prepared, "".join(reply_parts))
+            async for kind, payload in _stream_events_until_disconnected(
+                stream,
+                http_request,
+                reasoning_queue=reasoning_queue,
+            ):
+                if kind == "reasoning":
+                    if reasoning_started_at is None:
+                        reasoning_started_at = time.monotonic()
+                    reasoning_parts.append(payload)
+                    yield sse_event("reasoning", {"text": payload})
+                    continue
+                if reasoning_started_at is not None and reasoning_ms == 0:
+                    reasoning_ms = max(
+                        1, int((time.monotonic() - reasoning_started_at) * 1000)
+                    )
+                reply_parts.append(payload)
+                yield sse_event("token", {"text": payload})
+            reasoning_text, reasoning_duration = reasoning_snapshot()
+            reply = service.complete(
+                prepared,
+                "".join(reply_parts),
+                reasoning=reasoning_text,
+                reasoning_ms=reasoning_duration,
+            )
             state = service.get_state(prepared.thread.id)
             yield sse_event(
                 "done",
                 {
                     "reply": reply,
                     "content": state["content"],
+                    "messages": state.get("messages", []),
+                    "reasoning": reasoning_text,
+                    "reasoning_ms": reasoning_duration,
                     "state": state["state"],
                     "session_id": prepared.thread.id,
                     "group_thread_id": prepared.thread.id,
@@ -161,19 +225,19 @@ async def send_wechat_message_stream(
         except _ClientDisconnected:
             cancel_event.set()
             with suppress(ValueError):
-                service.interrupt(prepared, "".join(reply_parts))
+                settle_interrupted("".join(reply_parts))
             return
         except asyncio.CancelledError:
             cancel_event.set()
             with suppress(ValueError):
-                service.interrupt(prepared, "".join(reply_parts))
+                settle_interrupted("".join(reply_parts))
             raise
         except Exception as exc:
             with suppress(ValueError):
-                if reply_parts:
-                    service.interrupt(prepared, "".join(reply_parts))
+                if reply_parts or reasoning_parts:
+                    settle_interrupted("".join(reply_parts))
                 else:
-                    service.fail(prepared, str(exc))
+                    settle_failed(str(exc))
             yield sse_event(
                 "error", {"message": str(exc), "error_type": type(exc).__name__}
             )
@@ -184,7 +248,7 @@ async def send_wechat_message_stream(
             current = service.repository.get_message(prepared.message.id)
             if current is not None and current.status == "streaming":
                 with suppress(ValueError):
-                    service.interrupt(prepared, "".join(reply_parts))
+                    settle_interrupted("".join(reply_parts))
 
     return StreamingResponse(
         events(),
@@ -193,35 +257,61 @@ async def send_wechat_message_stream(
     )
 
 
-async def _tokens_until_disconnected(
+async def _stream_events_until_disconnected(
     stream: AsyncIterator[str],
     request: Request,
     *,
+    reasoning_queue: asyncio.Queue[str] | None = None,
     poll_interval: float = 0.05,
-) -> AsyncIterator[str]:
+) -> AsyncIterator[tuple[str, str]]:
     """Poll disconnect state even while a synchronous provider awaits its first token."""
 
+    def pending_reasoning() -> list[str]:
+        if reasoning_queue is None:
+            return []
+        items: list[str] = []
+        while True:
+            try:
+                items.append(reasoning_queue.get_nowait())
+            except asyncio.QueueEmpty:
+                return items
+
     while True:
-        next_token = asyncio.create_task(anext(stream))
+        for text in pending_reasoning():
+            yield ("reasoning", text)
+        next_token: asyncio.Task[str] = asyncio.create_task(
+            _next_wechat_stream_token(stream)
+        )
         try:
             while not next_token.done():
                 done, _ = await asyncio.wait({next_token}, timeout=poll_interval)
                 if done:
                     break
+                for text in pending_reasoning():
+                    yield ("reasoning", text)
                 if await request.is_disconnected():
                     next_token.cancel()
                     with suppress(asyncio.CancelledError):
                         await next_token
                     raise _ClientDisconnected
             try:
-                yield next_token.result()
+                token = next_token.result()
             except StopAsyncIteration:
+                for text in pending_reasoning():
+                    yield ("reasoning", text)
                 return
+            for text in pending_reasoning():
+                yield ("reasoning", text)
+            yield ("token", token)
         finally:
             if not next_token.done():
                 next_token.cancel()
                 with suppress(asyncio.CancelledError):
                     await next_token
+
+
+async def _next_wechat_stream_token(stream: AsyncIterator[str]) -> str:
+    return await anext(stream)
 
 
 @router.post("/wechat/search", response_model=WechatSearchResponse)

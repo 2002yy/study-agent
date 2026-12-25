@@ -154,4 +154,61 @@ describe("useGroupChatController", () => {
     expect(setWechat).toHaveBeenLastCalledWith(initialWechat);
     expect(operationRegistry.size).toBe(0);
   });
+
+  it("surfaces live group reasoning while streaming and clears it on done", async () => {
+    let resolveResponse!: (value: unknown) => void;
+    apiMocks.sendWechatMessageStream.mockImplementation(
+      async (_message, _options, handlers) => {
+        handlers.onSession({ groupThreadId: "group-test", messageId: "group-message" });
+        handlers.onReasoning("群聊观察");
+        handlers.onToken("【纳西妲】\n答案");
+        return new Promise(resolve => { resolveResponse = resolve; });
+      },
+    );
+    const setWechat = vi.fn<(wechat: WechatStateResponse) => void>();
+
+    const { result } = renderHook(
+      () => useGroupChatController(controllerOptions(setWechat)),
+      { wrapper: WorkspaceProvider },
+    );
+
+    await act(async () => result.current.setInput("问题"));
+    let sendPromise: Promise<void> | undefined;
+    await act(async () => {
+      sendPromise = result.current.send({ preventDefault: vi.fn() } as never);
+      await Promise.resolve();
+    });
+    const streamingCall = setWechat.mock.calls
+      .map(([value]) => value)
+      .find(value => value.streaming_reasoning === "群聊观察");
+    expect(streamingCall).toBeTruthy();
+
+    await act(async () => {
+      resolveResponse({
+        reply: "【纳西妲】\n答案",
+        content: "【用户】\n问题\n\n【纳西妲】\n答案",
+        messages: [
+          { speaker: "用户", content: "问题" },
+          { speaker: "纳西妲", content: "答案", reasoning: "群聊观察", reasoning_ms: 1200 },
+        ],
+        reasoning: "群聊观察",
+        reasoning_ms: 1200,
+        state: { mode: "interactive_group" },
+        session_id: "group-test",
+        group_thread_id: "group-test",
+        rag: {},
+        message_count: 2,
+        unread_count: 0,
+        has_unread: false,
+      });
+      await sendPromise;
+    });
+    expect(setWechat).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({ speaker: "纳西妲", reasoning: "群聊观察", reasoning_ms: 1200 }),
+        ]),
+      }),
+    );
+  });
 });

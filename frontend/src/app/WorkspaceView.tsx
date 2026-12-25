@@ -450,7 +450,11 @@ export function WorkspaceView({
         {state.activeDrawer === "settings" ? <SkillPanel /> : null}
       </SlideOver>
 
-      <ExtensionDrawers view={extensionView} onClose={closeDrawer} />
+      <ExtensionDrawers
+        view={extensionView}
+        onClose={closeDrawer}
+        showModelReasoning={snapshot.runtimeSettings?.settings?.show_model_reasoning === true}
+      />
 
       <SlideOver open={state.activeDrawer === "memory"} title="学习成果" onClose={closeDrawer}>
         <MemoryPanel

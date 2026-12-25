@@ -660,6 +660,33 @@ describe("wechat API calls", () => {
     expect(response.content).toBe("group content");
     expect(response.session_id).toBe("wechat-session");
   });
+
+  it("parses streaming group reasoning separately from reply tokens", async () => {
+    const tokens: string[] = [];
+    const reasoning: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      sseResponse([
+        'event: reasoning\ndata: {"text":"先看上下文"}\n\n',
+        'event: token\ndata: {"text":"【纳西妲】\\n答案"}\n\n',
+        'event: done\ndata: {"reply":"【纳西妲】\\n答案","content":"group content","messages":[{"speaker":"纳西妲","content":"答案","reasoning":"先看上下文","reasoning_ms":1500}],"reasoning":"先看上下文","reasoning_ms":1500,"state":{},"session_id":"wechat-session","rag":{}}\n\n'
+      ])
+    ));
+
+    const response = await sendWechatMessageStream(
+      "hello",
+      { groupThreadId: "group-1", ragEnabled: false, chatSettings, ragSettings },
+      { onToken: (token) => tokens.push(token), onReasoning: (text) => reasoning.push(text) }
+    );
+
+    expect(reasoning).toEqual(["先看上下文"]);
+    expect(tokens).toEqual(["【纳西妲】\n答案"]);
+    expect(response.reply).toBe("【纳西妲】\n答案");
+    expect(response.reasoning).toBe("先看上下文");
+    expect(response.reasoning_ms).toBe(1500);
+    expect(response.messages).toEqual([
+      { speaker: "纳西妲", content: "答案", reasoning: "先看上下文", reasoning_ms: 1500 },
+    ]);
+  });
 });
 
 describe("wechat search API", () => {

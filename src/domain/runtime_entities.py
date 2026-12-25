@@ -229,6 +229,8 @@ class GroupMessage:
     thread_id: str = ""
     speaker: str = ""
     content: str = ""
+    reasoning: str = ""
+    reasoning_ms: int = 0
     status: str = "committed"
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
