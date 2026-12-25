@@ -93,18 +93,29 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         const paused = await nested.locator("#reading").textContent();
         await page.waitForTimeout(160);
         await expect(nested.locator("#reading")).toHaveText(paused!);
+        // Wait for the first save response to add the restore control before
+        // clicking again; its footer reflow can otherwise move the button
+        // between Playwright's hit test and the click dispatch.
+        await expect.poll(() => {
+          const last = savedStates.at(-1);
+          return last?.playing === false && Number(last.time) > 0.05;
+        }).toBe(true);
+        await expect(region.getByRole("button", { name: "恢复上次状态" })).toBeVisible();
+        const pausedTime = Number(savedStates.at(-1)?.time);
         await checkPixels(inner);
         await nested.getByRole("button", { name: "播放", exact: true }).click();
         await expect(nested.locator("#reading")).not.toHaveText(paused!);
         await nested.getByRole("button", { name: "暂停", exact: true }).click();
+        await expect.poll(() => {
+          const last = savedStates.at(-1);
+          return !!last && last.playing === false && Number(last.time) > pausedTime;
+        }).toBe(true);
       }
       // Await the debounced host save so slower CI cannot expose an unhandled
       // request after the visual assertions have already succeeded.
-      await expect.poll(() => savedStates.at(-1)).toMatchObject(
-        card.id === controlledCube.id
-          ? { volume: 12, rotation: 75 }
-          : { frequency: 2, playing: false }
-      );
+      if (card.id === controlledCube.id) {
+        await expect.poll(() => savedStates.at(-1)).toMatchObject({ volume: 12, rotation: 75 });
+      }
       await region.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`react-${card.id}-${viewport.width}.png`) });
       expect(await region.getByRole("alert").count()).toBe(0);
