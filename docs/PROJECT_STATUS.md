@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 AF-001 收口（路由错误 helper 全部迁移）
+
+- 结果：`ReadingUnavailable` 增加语义 `category`（404/409/413/422），`src/api/errors.py` 新增 `reading_unavailable(exc)` 与 `client_closed(detail)`（499 客户端在途取消）；rag/attachment/reading/chat 路由剩余 7 处直接 `HTTPException` 全部迁移，状态码与 detail 不变。`src/api/routes/*.py` 已无 `HTTPException(` 构造，契约测试禁止回归。`docs/API_STYLE.md` 补充 499 与领域异常映射，`docs/ADJACENT_FINDINGS.md` 将 AF-001 移入 Resolved。
+- 合并：PR #901 `b55ebb56`（候选 head `5460b6f4`）；PR CI run `51824062999` 全绿后合并。此前 #900 合并后的 `main` `49ce469b` push CI run `51823329036` 已确认 **success**。受跟踪工作树干净；原有未跟踪 `_evidence/t1/attribution/run_export.json` 未触碰。
+- 验证（静态，非动态对照/无付费模型）：相关后端影响集 107 passed（style contract、document/original reading、chat pedagogy、turn cancellation、API），新增路由直接构造检查后 style contract 5 passed；Ruff、`git diff --check` 通过。未跑 L3、真实模型或 ChatGPT 对照；#901 合并后的新 `main` push CI 需查一次。
+- 邻近发现：AF-001 resolved；AF-003 / AF-005（accepted exception）/ AF-006 / AF-009（video notes 已修，`controlledThree` 观察中）继续在台账跟踪。
+- 下一项：查一次最新 `main` push CI；继续定位 AF-009 的 `controlledThree` 振荡器偶发失败，或按 `docs/PRODUCT_ITERATION_POLICY.md` 优先级选择下一产品能力切片（需先确定切片并遵循静态/动态证据规则）。
+
 ### 2026-12-25 思考过程展示、REST 切片与信任/邻近发现契约
 
 - 结果：默认关闭的 OpenCode 风格思考折叠栏（单聊/群聊，流式/非流式）随回答落 SQLite（v34 `chat_turns` / `group_messages` 增加 `reasoning` / `reasoning_ms`），会话恢复可展开；设置页显示占用、保留期（永久/7/30/90 天）与一键清除，只清思考不清回答/引用；修复 `/runtime/settings` PATCH 丢失 `enter_to_send`、`attachment_vision_enabled`。REST 优化 Slice 1–4 落地并保留旧路径兼容别名；项目与 OpenCode/Codex/WorkBuddy 全局规则加入信任/守护核心条款、邻近发现强制记账、接口检查清单与 PR 模板字段。
