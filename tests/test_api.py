@@ -1031,12 +1031,30 @@ def test_current_session_snapshot_restores_full_state_and_avatar(
 def test_create_new_session_returns_default_settings():
     client = TestClient(app)
 
-    response = client.post("/sessions/new")
+    response = client.post("/sessions")
+    legacy = client.post("/sessions/new")
 
     assert response.status_code == 200
     data = response.json()
     assert data["session_id"]
     assert "selected_role" in data["settings"]
+    assert legacy.status_code == 200
+    assert legacy.json()["session_id"] != data["session_id"]
+
+
+def test_session_memory_consent_delete_and_legacy_alias(runtime_test_context):
+    thread = runtime_test_context.repository.ensure_chat_thread("consent-rest")
+    runtime_test_context.repository.grant_session_memory_consent(thread.id)
+    client = TestClient(app)
+
+    removed = client.delete(f"/sessions/{thread.id}/memory-consent")
+    assert removed.status_code == 200
+    assert removed.json()["memory_consent_granted"] is False
+
+    runtime_test_context.repository.grant_session_memory_consent(thread.id)
+    legacy = client.post(f"/sessions/{thread.id}/memory-consent/revoke")
+    assert legacy.status_code == 200
+    assert legacy.json()["memory_consent_granted"] is False
 
 
 def test_commit_turn_updates_existing_partial_reply_by_turn_id(runtime_test_context):

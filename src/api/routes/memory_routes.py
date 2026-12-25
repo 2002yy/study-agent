@@ -138,7 +138,8 @@ def personal_notes(response: Response) -> PersonalNotes:
     )
 
 
-@router.post("/memory/personal", response_model=PersonalNotes)
+@router.patch("/memory/personal", response_model=PersonalNotes)
+@router.post("/memory/personal", response_model=PersonalNotes, deprecated=True)
 def update_personal_note(
     change: PersonalNoteChange, response: Response, service: MemoryServiceDependency,
 ) -> PersonalNotes:

@@ -239,7 +239,7 @@ test("D: session switch during pending cancellation is immediate", async ({
   const latest = await latestThread(page);
 
   // A brand-new session accepts a fresh question right away.
-  const created = await page.request.post(`${API_BASE}/sessions/new`);
+  const created = await page.request.post(`${API_BASE}/sessions`);
   expect(created.ok()).toBe(true);
 
   // Old session settles to cancelled eventually; nothing blocks the new one.

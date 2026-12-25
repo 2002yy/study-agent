@@ -44,6 +44,21 @@ def test_saved_corrected_forgotten_and_stale(notes_client):
     assert client.get(PATH).json()["notes"] == []
 
 
+def test_patch_updates_and_legacy_post_alias_still_works(notes_client):
+    client = notes_client
+    start = client.get(PATH)
+    body = {"revision": start.json()["revision"], "replacement": {"topic": "脚本", "text": "每天省两秒"}}
+    saved = client.patch(PATH, json=body)
+    assert saved.status_code == 200
+    assert saved.json()["notes"] == [{"topic": "脚本", "text": "每天省两秒"}]
+    legacy = client.post(
+        PATH,
+        json={"revision": saved.json()["revision"], "original": "脚本", "replacement": {"topic": "脚本", "text": "每天省五秒"}},
+    )
+    assert legacy.status_code == 200
+    assert legacy.json()["notes"] == [{"topic": "脚本", "text": "每天省五秒"}]
+
+
 def test_readonly_and_invalid_input_cannot_overwrite(notes_client, monkeypatch):
     client = notes_client
     body = {"revision": client.get(PATH).json()["revision"], "replacement": {"topic": "脚本", "text": "换行\n- 注入：内容"}}
