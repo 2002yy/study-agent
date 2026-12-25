@@ -21,7 +21,9 @@
 - `GET/DELETE /runtime/reasoning-storage`
 - `GET/POST /skills`、`GET/PATCH/DELETE /skills/{id}`
 - `GET /knowledge-base/documents`、`GET/PATCH/DELETE /knowledge-base/documents/{id}`
-- `GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}/title`
+- `GET /sessions`、`POST /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}/title`
+- `GET/PATCH /memory/personal`、`DELETE /sessions/{id}/memory-consent`
+- `GET /wechat/messages`、`POST /wechat/threads`、`PATCH /wechat/threads/{id}`
 - `GET/PUT /sessions/{id}/interactive-state`
 - `POST/GET /research-runs`、`GET /research-runs/{id}`
 - `POST/GET /rag-runs`、`GET /rag-runs/{id}`
@@ -32,11 +34,11 @@
 | 优先级 | 现状 | 问题 | 目标 | 状态 |
 | --- | --- | --- | --- | --- |
 | P1 | `GET /health/providers` 默认 `probe=True` | GET 会发真实联网探测 | GET 只读；新增 `POST /health/providers/probe` | **Slice 1 已完成** |
-| P1 | `POST /sessions/new` | 集合外造 `/new` 路径 | `POST /sessions`，旧路径兼容别名 | Slice 2 待做 |
-| P1 | `GET/POST /memory/personal` | 更新用 POST 整体提交语义不清 | 更新改为 `PATCH /memory/personal`，旧 POST 兼容 | Slice 2 待做 |
-| P1 | `POST /sessions/{id}/memory-consent/revoke` | 撤销授权是动作路径 | `DELETE /sessions/{id}/memory-consent`，旧路径兼容 | Slice 2 待做 |
-| P2 | `POST /wechat/search` | 只读搜索用 POST | `GET /wechat/messages?keyword=&limit=`，旧路径兼容 | Slice 3 待做 |
-| P2 | `POST /wechat/reset`、`POST /wechat/mark-read` | 动词路径、语义混合 | 新建群聊/已读游标资源化，旧路径兼容 | Slice 3 待做 |
+| P1 | `POST /sessions/new` | 集合外造 `/new` 路径 | `POST /sessions`，旧路径兼容别名 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
+| P1 | `GET/POST /memory/personal` | 更新用 POST 整体提交语义不清 | 更新改为 `PATCH /memory/personal`，旧 POST 兼容 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
+| P1 | `POST /sessions/{id}/memory-consent/revoke` | 撤销授权是动作路径 | `DELETE /sessions/{id}/memory-consent`，旧路径兼容 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
+| P2 | `POST /wechat/search` | 只读搜索用 POST | `GET /wechat/messages?keyword=&limit=`，旧路径兼容 | **Slice 3 已完成**（PR #894 `335677e0`） |
+| P2 | `POST /wechat/reset`、`POST /wechat/mark-read` | 动词路径、语义混合 | 新建群聊/已读游标资源化，旧路径兼容 | **Slice 3 已完成**（PR #894 `335677e0`） |
 | P2 | `POST /memory-runs/{id}/commit` | 状态推进写成动作 | 评估 `PATCH` 或文档明确动作例外 | 待评估 |
 
 ### 保留动作风格（不强改）
@@ -50,7 +52,9 @@
 - 工具：`/tools/{name}/preview|call`、`/tool-runs/{id}/call`
 - 归档：`POST /sessions/{id}/archive`
 
-### 横向规范（Slice 4）
+### 横向规范（Slice 4 已完成）
+
+状态：**Slice 4 已完成**（PR #895 `252a8ded`）：新增 `src/api/errors.py` 语义状态码 helper、`docs/API_STYLE.md` 风格与 7 项自检清单，并为 5 个裸 dict 端点补充 Pydantic 响应模型；尚未迁移的历史路由继续由 `docs/ADJACENT_FINDINGS.md` 的 AF-001 跟踪。
 
 1. 统一错误状态码映射（404/409/422/504）。
 2. 裸 `dict[str, Any]` 响应补充 Pydantic response model。
