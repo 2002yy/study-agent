@@ -1,0 +1,63 @@
+# API REST 风格优化清单
+
+> 目的：把“接口风格与一致性”从靠人提醒，变成可追踪的工程清单。
+> 原则：新增接口按 REST 约束；旧接口不做破坏性重命名；动作/状态机/SSE 流式接口保留 POST 动作，但统一幂等与错误语义。
+
+## 新接口自检清单
+
+- URL 表示资源（名词），动作交给 HTTP 方法；集合用复数名词。
+- `GET` 安全、无副作用、可缓存、可重复；实时探测/写操作不得挂在 GET 上。
+- 新建资源用 `POST /集合`；局部更新用 `PATCH /资源/{id}`；整体替换用 `PUT`；删除用 `DELETE`。
+- 状态码：资源不存在 `404`、状态冲突 `409`、字段校验 `422`、上游超时 `504`。
+- 有副作用的动作端点允许 `POST /资源/{id}/动作`，但必须携带 `operation_id`/`request_id` 幂等键，并在文档标明是动作例外。
+- 响应尽量使用 Pydantic response model，不用裸 `dict`。
+- 修改旧路径时必须保留旧别名或一次性迁移前端、脚本与测试。
+
+## 现状盘点
+
+### 已符合 REST（模板）
+
+- `GET/PATCH /runtime/settings`
+- `GET/DELETE /runtime/reasoning-storage`
+- `GET/POST /skills`、`GET/PATCH/DELETE /skills/{id}`
+- `GET /knowledge-base/documents`、`GET/PATCH/DELETE /knowledge-base/documents/{id}`
+- `GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}/title`
+- `GET/PUT /sessions/{id}/interactive-state`
+- `POST/GET /research-runs`、`GET /research-runs/{id}`
+- `POST/GET /rag-runs`、`GET /rag-runs/{id}`
+- `POST/GET /github-repo-snapshots`、`GET /github-repo-snapshots/{run_id}`
+
+### 待优化
+
+| 优先级 | 现状 | 问题 | 目标 | 状态 |
+| --- | --- | --- | --- | --- |
+| P1 | `GET /health/providers` 默认 `probe=True` | GET 会发真实联网探测 | GET 只读；新增 `POST /health/providers/probe` | **Slice 1 已完成** |
+| P1 | `POST /sessions/new` | 集合外造 `/new` 路径 | `POST /sessions`，旧路径兼容别名 | Slice 2 待做 |
+| P1 | `GET/POST /memory/personal` | 更新用 POST 整体提交语义不清 | 更新改为 `PATCH /memory/personal`，旧 POST 兼容 | Slice 2 待做 |
+| P1 | `POST /sessions/{id}/memory-consent/revoke` | 撤销授权是动作路径 | `DELETE /sessions/{id}/memory-consent`，旧路径兼容 | Slice 2 待做 |
+| P2 | `POST /wechat/search` | 只读搜索用 POST | `GET /wechat/messages?keyword=&limit=`，旧路径兼容 | Slice 3 待做 |
+| P2 | `POST /wechat/reset`、`POST /wechat/mark-read` | 动词路径、语义混合 | 新建群聊/已读游标资源化，旧路径兼容 | Slice 3 待做 |
+| P2 | `POST /memory-runs/{id}/commit` | 状态推进写成动作 | 评估 `PATCH` 或文档明确动作例外 | 待评估 |
+
+### 保留动作风格（不强改）
+
+这些接口有真实副作用、长任务或流式语义，不强行 REST 化：
+
+- 聊天：`POST /chat`、`POST /chat/stream`、`POST /chat/turns/{id}/cancel`、`POST /sessions/{id}/commit-turn`、`POST /sessions/{id}/turns/{id}/abandon`
+- 研究：`/research-runs/{id}/retry|resume|cancel|steer|queue|queue/{request_id}/complete`
+- 学习闭环：`/learning-closure-runs/{id}/retry|cancel|commit`、`POST /claims/{id}/revalidate`
+- 新闻：`/news/runs/{id}/search|enrich|digest|discuss`
+- 工具：`/tools/{name}/preview|call`、`/tool-runs/{id}/call`
+- 归档：`POST /sessions/{id}/archive`
+
+### 横向规范（Slice 4）
+
+1. 统一错误状态码映射（404/409/422/504）。
+2. 裸 `dict[str, Any]` 响应补充 Pydantic response model。
+3. 创建类 POST 统一幂等键；异步任务返回 `202 Accepted` + `Location` 的约定先写入风格文档，暂不破坏旧响应。
+4. 列表分页/筛选参数统一命名。
+5. 后续新增接口执行本文件顶部的自检清单。
+
+## 为什么要做这份清单
+
+旧接口长期存在、测试只验证行为不验证方法语义、AI 按最小切片工作，导致 REST 问题不会触发任何失败信号。本文件作为持久 backlog 和自检规则，后续切片每完成一项更新“状态”列。

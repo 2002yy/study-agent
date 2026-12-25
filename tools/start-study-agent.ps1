@@ -156,7 +156,7 @@ function Write-StartupSummary([bool]$SearXNGStarted) {
             Write-HealthLine "检索能力" "未配置 API 令牌，跳过探针（先设置 STUDY_AGENT_API_TOKEN）" Yellow
         } else {
             $probeHeaders = @{ "X-Study-Agent-Token" = [string]$env:STUDY_AGENT_API_TOKEN }
-            $providerHealth = Invoke-RestMethod -Uri "$BackendUrl/health/providers?probe=true" -Headers $probeHeaders -TimeoutSec 10
+            $providerHealth = Invoke-RestMethod -Method Post -Uri "$BackendUrl/health/providers/probe" -Headers $probeHeaders -TimeoutSec 10
             $provider = $providerHealth.providers | Where-Object { $_.name -eq "searxng" } | Select-Object -First 1
             if ($provider) {
                 $providerColor = if ($provider.status -eq "ready") { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
