@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from src.api import app
@@ -53,6 +55,16 @@ def test_reading_unavailable_maps_domain_categories_to_helpers():
         assert error.detail == "reading failed"
     assert ReadingUnavailable(500, "unknown").category == ""
     assert reading_unavailable(ReadingUnavailable(500, "unknown")).status_code == 500
+
+
+def test_routes_do_not_construct_http_exceptions_directly():
+    route_dir = Path(__file__).resolve().parents[1] / "src" / "api" / "routes"
+    offenders = [
+        path.name
+        for path in sorted(route_dir.glob("*.py"))
+        if "HTTPException(" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
 
 
 def test_typed_response_models_are_published_in_openapi():
