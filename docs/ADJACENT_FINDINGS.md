@@ -7,6 +7,7 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-013 | P3 | `frontend/src/features/answer-ui/InteractiveDocument.tsx` 页脚 | 首次状态保存响应到达后渲染「恢复上次状态」按钮，窄屏页脚换行引起页面 reflow（CI trace 中第二次播放点击因此落空；e2e 已在 PR #903 同步等待稳定） | 评估预留按钮空间/固定页脚布局或延后挂载，避免交互过程中的布局抖动 | open |
 | AF-003 | P2 | `D:\AgentGamePipeline\repos\3Dgame-p12-canonical\AGENTS.md`、`D:\AgentGamePipeline\repos\VectorBreach-godot\AGENTS.md` | 项目本地 AGENTS 未包含新增的“信任与守护 / 邻近发现必须记账”条款；全局 OpenCode/Codex/WorkBuddy 规则已覆盖 | 等项目工作树干净且授权后，把这两条加入项目本地契约；VectorBreach 当前有无关脏工作区，不触碰 | open |
 | AF-005 | P3 | `/wechat/opening` 及其他工作流动作端点 | 这些接口仍是 `POST /动作` 风格（流式/状态机动作例外） | 保持动作语义，确保幂等键与状态码；新接口遵循 `docs/API_STYLE.md` | accepted exception |
 | AF-006 | P2 | `C:\Users\Zhang\.agent-rules\GLOBAL_CORE.md` / `CODEX_CORE.md` 等全局规则 | 规则同步只能证明文本一致，不能证明模型实际遵守 | 用真实任务观察 + PR 检查“邻近发现”栏是否填写；发现遗漏时继续改规则 | open |
