@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from src.api.errors import bad_gateway, conflict, not_found, unprocessable_entity
 from src.api.models.github import (
     GitHubBlameQueryRequest,
     GitHubCILogsQueryRequest,
@@ -64,24 +65,20 @@ GitHubChangeImpactServiceDependency = Annotated[
 ]
 
 
-def _history_http_error(result: dict) -> HTTPException:
+def _history_http_error(result: dict):
     status = str(result.get("status") or "")
+    detail = {
+        "error": str(result.get("error") or "GitHub request failed"),
+        "status": status,
+        "result": result,
+    }
     if status == "ambiguous":
-        code = 409
-    elif status in {"invalid", "invalid_ref", "unresolved_ref"}:
-        code = 422
-    elif status == "not_found":
-        code = 404
-    else:
-        code = 502
-    return HTTPException(
-        status_code=code,
-        detail={
-            "error": str(result.get("error") or "GitHub request failed"),
-            "status": status,
-            "result": result,
-        },
-    )
+        return conflict(detail)
+    if status in {"invalid", "invalid_ref", "unresolved_ref"}:
+        return unprocessable_entity(detail)
+    if status == "not_found":
+        return not_found(detail)
+    return bad_gateway(detail)
 
 
 @router.post("/github-repo-snapshots", response_model=GitHubSnapshotResultResponse)
@@ -96,10 +93,7 @@ def create_github_snapshot(
         force_refresh=request.force_refresh,
     )
     if result.get("ok") is not True:
-        raise HTTPException(
-            status_code=502,
-            detail=str(result.get("error") or "GitHub snapshot failed"),
-        )
+        raise bad_gateway(str(result.get("error") or "GitHub snapshot failed"))
     return GitHubSnapshotResultResponse(result=result)
 
 
@@ -115,11 +109,10 @@ def inspect_github_structure(
         top_k=request.top_k,
     )
     if result.get("ok") is not True:
-        status_code = 422 if result.get("error") == "empty_symbol" else 502
-        raise HTTPException(
-            status_code=status_code,
-            detail=str(result.get("error") or "GitHub structure inspection failed"),
-        )
+        detail = str(result.get("error") or "GitHub structure inspection failed")
+        if result.get("error") == "empty_symbol":
+            raise unprocessable_entity(detail)
+        raise bad_gateway(detail)
     return GitHubSnapshotResultResponse(result=result)
 
 
@@ -137,11 +130,10 @@ def inspect_github_impact(
         max_edges=request.max_edges,
     )
     if result.get("ok") is not True:
-        status_code = 422 if result.get("error") == "empty_symbol" else 502
-        raise HTTPException(
-            status_code=status_code,
-            detail=str(result.get("error") or "GitHub impact inspection failed"),
-        )
+        detail = str(result.get("error") or "GitHub impact inspection failed")
+        if result.get("error") == "empty_symbol":
+            raise unprocessable_entity(detail)
+        raise bad_gateway(detail)
     return GitHubSnapshotResultResponse(result=result)
 
 
@@ -317,4 +309,4 @@ def get_github_snapshot(
     try:
         return GitHubSnapshotRunResponse(**service.get(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc

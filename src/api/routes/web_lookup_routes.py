@@ -7,9 +7,10 @@ from dataclasses import asdict
 import json
 from typing import Annotated, AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
+from src.api.errors import conflict, not_found, unprocessable_entity
 from src.api.models.news import (
     ResearchQueueRequest,
     ResearchQueueCompleteRequest,
@@ -73,10 +74,9 @@ def _response(service: WebLookupService, run: WebLookupRun, *, can_resume: bool 
     return _responses(service, [run], can_resume=can_resume)[0]
 
 
-def _not_found_or_conflict(exc: ValueError) -> HTTPException:
+def _not_found_or_conflict(exc: ValueError):
     message = str(exc)
-    status = 404 if "not found" in message.lower() else 409
-    return HTTPException(status_code=status, detail=message)
+    return not_found(message) if "not found" in message.lower() else conflict(message)
 
 
 @router.post("/research-runs", response_model=WebLookupRunResponse)
@@ -98,7 +98,7 @@ def create_research_run(
     except ValueError as exc:
         if request.parent_run_id:
             raise _not_found_or_conflict(exc) from exc
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise unprocessable_entity(str(exc)) from exc
 
 
 @router.get(
@@ -177,7 +177,7 @@ def get_research_run(
         )
         return _response(service, run, can_resume=can_resume)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 def _run_steps(steps: list[dict]) -> list[tuple[int, dict]]:
@@ -210,7 +210,7 @@ async def stream_research_run_events(
 
     first = await asyncio.to_thread(service.repository.step_log, run_id)
     if first is None:
-        raise HTTPException(status_code=404, detail=f"WebLookupRun not found: {run_id}")
+        raise not_found(f"WebLookupRun not found: {run_id}")
     header_cursor = request.headers.get("last-event-id", "").strip()
 
     async def frames() -> AsyncIterator[str]:

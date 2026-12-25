@@ -6,11 +6,16 @@ from fastapi.testclient import TestClient
 
 from src.api import app
 from src.api.errors import (
+    bad_gateway,
     bad_request,
     conflict,
     forbidden,
+    gone,
     not_found,
+    payload_too_large,
+    request_timeout,
     unavailable,
+    unprocessable_entity,
     upstream_timeout,
 )
 
@@ -20,6 +25,11 @@ def test_error_helpers_use_consistent_status_codes():
     assert conflict("x").status_code == 409
     assert bad_request("x").status_code == 400
     assert forbidden("x").status_code == 403
+    assert request_timeout("x").status_code == 408
+    assert gone("x").status_code == 410
+    assert payload_too_large("x").status_code == 413
+    assert unprocessable_entity("x").status_code == 422
+    assert bad_gateway("x").status_code == 502
     assert upstream_timeout("x").status_code == 504
     assert unavailable("x").status_code == 503
     assert not_found("x").detail == "x"

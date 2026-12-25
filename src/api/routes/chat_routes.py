@@ -21,7 +21,7 @@ from src.api.models.chat import (
     CommitTurnResponse,
     TurnStatusResponse,
 )
-from src.api.errors import conflict, not_found
+from src.api.errors import bad_gateway, bad_request, conflict, not_found, upstream_timeout
 from src.application.chat_service import (
     ChatService,
     TurnCancelled,
@@ -114,13 +114,13 @@ def chat_endpoint(
             },
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     except (RuntimeError, TimeoutError) as exc:
         outcome = error_outcome(exc)
-        raise HTTPException(
-            status_code=504 if outcome["status"] == "timeout" else 502,
-            detail={"message": "生成请求未能完成", "generation": outcome},
-        ) from exc
+        detail = {"message": "生成请求未能完成", "generation": outcome}
+        if outcome["status"] == "timeout":
+            raise upstream_timeout(detail) from exc
+        raise bad_gateway(detail) from exc
     completed = service.repository.get_chat_turn(prepared.turn.id)
     return ChatResponse(
         reply=reply,
@@ -190,7 +190,7 @@ async def chat_stream_endpoint(
     try:
         command = _chat_command(command_request, research_service)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
     finish_on_disconnect = (
         chat_request.finish_on_disconnect
@@ -889,9 +889,9 @@ def cancel_turn_endpoint(
             break
         time.sleep(0.05)
     if outcome == "not_found":
-        raise HTTPException(status_code=404, detail="Chat turn not found")
+        raise not_found("Chat turn not found")
     if outcome == "operation_mismatch":
-        raise HTTPException(status_code=409, detail="Chat turn operation mismatch")
+        raise conflict("Chat turn operation mismatch")
     status = turn.status if turn is not None else None
     cancel_at = turn.cancel_requested_at if turn is not None else None
     return CancelTurnResponse(
@@ -911,7 +911,7 @@ def turn_status_endpoint(
     """Poll the durable terminal state of a turn (G12 decision 20)."""
     turn = service.repository.turn_status(turn_id)
     if turn is None:
-        raise HTTPException(status_code=404, detail="Chat turn not found")
+        raise not_found("Chat turn not found")
     thread_id = turn.pop("thread_id")
     # The archive service still owns the atomic due check and execution.
     if turn.pop("archive_pending"):
@@ -931,7 +931,7 @@ def commit_turn_endpoint(
     service: ChatServiceDependency,
 ) -> CommitTurnResponse:
     if not request.turn_id:
-        raise HTTPException(status_code=400, detail="turn_id is required")
+        raise bad_request("turn_id is required")
     try:
         _, changed = service.commit_partial_turn(
             thread_id=session_id,
@@ -947,7 +947,7 @@ def commit_turn_endpoint(
             conversation_instruction=request.conversation_instruction,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     return CommitTurnResponse(
         session_id=session_id,
         committed=changed,

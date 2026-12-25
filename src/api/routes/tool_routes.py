@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from src.api.errors import conflict, gone, not_found
 from src.api.models.common import (
     ToolInvocationRequest,
     ToolInvocationResponse,
@@ -38,13 +39,13 @@ def list_tools() -> ToolListResponse:
 @router.post("/tools/{tool_name}/preview", response_model=ToolInvocationResponse)
 def preview_tool(tool_name: str, request: ToolInvocationRequest) -> ToolInvocationResponse:
     del tool_name, request
-    raise HTTPException(status_code=410, detail="Use POST /tool-runs")
+    raise gone("Use POST /tool-runs")
 
 
 @router.post("/tools/{tool_name}/call", response_model=ToolInvocationResponse)
 def call_tool(tool_name: str, request: ToolInvocationRequest) -> ToolInvocationResponse:
     del tool_name, request
-    raise HTTPException(status_code=410, detail="Use POST /tool-runs/{id}/call")
+    raise gone("Use POST /tool-runs/{id}/call")
 
 
 @router.post("/tool-runs", response_model=ToolRunResponse)
@@ -59,7 +60,7 @@ def call_tool_run(run_id: str, service: ToolServiceDependency) -> ToolRunRespons
     try:
         return _tool_run_response(service.call(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
 
 @router.get("/tool-runs/{run_id}", response_model=ToolRunResponse)
@@ -67,7 +68,7 @@ def get_tool_run(run_id: str, service: ToolServiceDependency) -> ToolRunResponse
     try:
         return _tool_run_response(service.get(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.get("/tool-runs", response_model=ToolRunListResponse)
@@ -90,7 +91,7 @@ def list_workflow_runs(limit: int = 20) -> WorkflowListResponse:
 def get_workflow_run(run_id: str) -> WorkflowRunResponse:
     run = _workflow_store().load_run(run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"Unknown workflow run: {run_id}")
+        raise not_found(f"Unknown workflow run: {run_id}")
     return WorkflowRunResponse(run=run.to_dict())
 
 
