@@ -48,6 +48,12 @@ def check_policy(root: Path) -> list[str]:
         errors.append("AGENTS.md must state the mandatory early product priority")
     if "docs/PROJECT_STATUS.md" not in agents[:3500]:
         errors.append("AGENTS.md must preserve Current Handoff as state owner")
+    if "Do not silently pass over adjacent issues" not in agents:
+        errors.append("AGENTS.md must require reporting adjacent findings")
+    if "docs/API_REST_OPTIMIZATION.md" not in agents:
+        errors.append("AGENTS.md must reference the interface optimization checklist")
+    if "docs/ADJACENT_FINDINGS.md" not in agents:
+        errors.append("AGENTS.md must require recording adjacent findings in the ledger")
     if POLICY_LINK not in content["README.md"]:
         errors.append("README.md must link to product policy")
     if "PRODUCT_ITERATION_POLICY.md" not in content["docs/README.md"]:
@@ -73,6 +79,7 @@ def check_policy(root: Path) -> list[str]:
         "## Static evidence (exact head)",
         "## Dynamic evidence (actual or not_run)",
         "## Safety, cost and decision",
+        "## Adjacent findings (unfixed)",
     ):
         if heading not in template:
             errors.append(f"PR template missing product evidence field: {heading}")
