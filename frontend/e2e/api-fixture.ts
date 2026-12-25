@@ -504,7 +504,10 @@ export async function installApiFixture(
       });
       return;
     }
-    if (path === "/health/providers") {
+    if (
+      (path === "/health/providers" && request.method() === "GET") ||
+      (path === "/health/providers/probe" && request.method() === "POST")
+    ) {
       await fulfillJson(route, {
         status: "ready",
         preferred_provider: "searxng",
