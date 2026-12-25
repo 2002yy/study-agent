@@ -214,26 +214,24 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
     "/runtime/reasoning-storage", response_model=ReasoningStorageStatsResponse
 )
 def get_reasoning_storage() -> ReasoningStorageStatsResponse:
-    from src.application.reasoning_storage import (
-        apply_reasoning_retention,
-        reasoning_storage_stats,
-    )
+    """Safe, read-only view of the reasoning-storage resource."""
+
+    from src.application.reasoning_storage import reasoning_storage_stats
     from src.application.runtime_repository import get_runtime_repository
 
     database = get_runtime_repository().database
     retention = int(load_frontend_settings().get("reasoning_retention_days") or 0)
-    pruned = apply_reasoning_retention(database, retention)
     stats = reasoning_storage_stats(database)
     stats["retention_days"] = retention
-    if pruned["chat_turns_cleared"] or pruned["group_messages_cleared"]:
-        stats["pruned"] = pruned
     return ReasoningStorageStatsResponse(**stats)
 
 
-@router.post(
-    "/runtime/reasoning-storage/clear", response_model=ReasoningClearResponse
+@router.delete(
+    "/runtime/reasoning-storage", response_model=ReasoningClearResponse
 )
-def clear_reasoning_storage() -> ReasoningClearResponse:
+def delete_reasoning_storage() -> ReasoningClearResponse:
+    """Idempotent collection DELETE: clears stored reasoning, keeps answers."""
+
     from src.application.reasoning_storage import (
         clear_reasoning,
         reasoning_storage_stats,

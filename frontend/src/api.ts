@@ -307,8 +307,8 @@ export async function loadReasoningStorage(): Promise<ReasoningStorageStats> {
 }
 
 export async function clearReasoningStorage(): Promise<ReasoningClearResponse> {
-  return requestJson<ReasoningClearResponse>("/runtime/reasoning-storage/clear", {
-    method: "POST"
+  return requestJson<ReasoningClearResponse>("/runtime/reasoning-storage", {
+    method: "DELETE"
   });
 }
 

@@ -50,7 +50,6 @@ class ReasoningStorageStatsResponse(BaseModel):
     database_bytes: int = 0
     oldest_created_at: str | None = None
     retention_days: int = 0
-    pruned: dict | None = None
 
 
 class ReasoningClearResponse(BaseModel):

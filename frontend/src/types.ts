@@ -303,11 +303,6 @@ export type ReasoningStorageStats = {
   database_bytes: number;
   oldest_created_at?: string | null;
   retention_days?: number;
-  pruned?: {
-    chat_turns_cleared: number;
-    group_messages_cleared: number;
-    bytes_cleared: number;
-  } | null;
 };
 
 export type ReasoningClearResponse = {

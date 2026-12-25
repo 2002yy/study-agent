@@ -60,7 +60,7 @@ def test_reasoning_storage_stats_and_clear_preserve_answers(runtime_test_context
     assert data["database_bytes"] > 0
     assert data["oldest_created_at"] == now
 
-    cleared = client.post("/runtime/reasoning-storage/clear")
+    cleared = client.delete("/runtime/reasoning-storage")
     assert cleared.status_code == 200
     outcome = cleared.json()
     assert outcome["chat_turns_cleared"] == 1
@@ -113,6 +113,29 @@ def test_reasoning_retention_clears_only_old_reasoning(
     assert stats["retention_days"] == 30
     assert stats["chat_turns"] == 1
     assert stats["group_messages"] == 1
+
+
+def test_reasoning_storage_get_is_read_only(
+    runtime_test_context, monkeypatch, tmp_path
+):
+    from src.application import helpers
+
+    settings_path = tmp_path / "frontend_settings.yaml"
+    settings_path.write_text("reasoning_retention_days: 30\n", encoding="utf-8")
+    monkeypatch.setattr(helpers, "FRONTEND_SETTINGS_PATH_DEFAULT", settings_path)
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    chat_id, group_id = _seed_reasoning(runtime_test_context, created_at=old)
+    client = TestClient(app)
+
+    response = client.get("/runtime/reasoning-storage")
+
+    assert response.status_code == 200
+    assert response.json()["retention_days"] == 30
+    assert runtime_test_context.repository.list_chat_turns(chat_id)[0].reasoning == "单聊思考内容"
+    assert (
+        runtime_test_context.group_repository.list_messages(group_id)[0].reasoning
+        == "群聊思考内容"
+    )
 
 
 def test_reasoning_retention_setting_rejects_invalid_values(

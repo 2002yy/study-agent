@@ -238,7 +238,7 @@ function ModelReasoningSettings({
         </select>
       </label>
       <small className="field-hint">
-        超过期限的思考过程会在启动、修改设置或打开这里时自动清除；回答正文和引用不会删除。
+        超过期限的思考过程会在应用启动或修改保留期时自动清除；回答正文和引用不会删除。
       </small>
       {storage ? (
         <small className="field-hint reasoning-storage-summary">
