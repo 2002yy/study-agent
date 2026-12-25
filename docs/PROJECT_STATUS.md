@@ -19,7 +19,7 @@
 
 - #897 `3569330e`：修复 `real-stack-deep-journey.spec.ts` video notes 用例竞态（新会话快照到达前打开对话设置，`sessionId` effect 关闭角色面板导致按钮 detach）；先等待 `article.message.user` 归零再点击，本地 desktop/mobile `--repeat-each=3` 6/6 passed，PR CI run `51818425697` 全绿后合并。AF-009 的 video notes 部分关闭，`controlledThree` 抖动仍 open。
 - #898 `7653da6b`：`wechat_routes.py`、`memory_routes.py`、`session_routes.py` 剩余 30 处 400/404/409 `HTTPException` 迁到语义 helper，相关后端 178 passed，PR CI run `51818866215` 全绿后合并。
-- #899 `899_MERGE_SHA`：AF-001 第二批迁移，`src/api/errors.py` 扩展 408/410/413/422/502 helper（详表同步 `docs/API_STYLE.md`），迁移 rag/news/chat/附件/tool/interactive/GitHub/github-review/web-lookup/learning-closure/conversation-events/skill 路由的固定状态 `HTTPException`；相关后端 151 passed，PR CI run `51820475716` 全绿后合并。保留 7 处动态状态透传/499 特例：rag 1、attachment 1、reading 4、chat 499 1。
+- #899 `6f95864e`：AF-001 第二批迁移，`src/api/errors.py` 扩展 408/410/413/422/502 helper（详表同步 `docs/API_STYLE.md`），迁移 rag/news/chat/附件/tool/interactive/GitHub/github-review/web-lookup/learning-closure/conversation-events/skill 路由的固定状态 `HTTPException`；相关后端 151 passed，PR CI run `51820475716` 全绿后合并。保留 7 处动态状态透传/499 特例：rag 1、attachment 1、reading 4、chat 499 1。
 - 未跑 L3、付费模型或 ChatGPT 对照；`docs/ADJACENT_FINDINGS.md` 的 AF-001 剩余计数已回填。下一步让领域异常带语义分类收敛剩余 7 处，再按产品优先级选择下一能力切片。
 
 ### 2026-12-21 #888 合并前复核与两处 CI 修复
