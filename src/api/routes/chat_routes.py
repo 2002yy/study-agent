@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from src.api.models.chat import (
+    AbandonTurnResponse,
     CancelTurnRequest,
     CancelTurnResponse,
     ChatRequest,
@@ -20,6 +21,7 @@ from src.api.models.chat import (
     CommitTurnResponse,
     TurnStatusResponse,
 )
+from src.api.errors import conflict, not_found
 from src.application.chat_service import (
     ChatService,
     TurnCancelled,
@@ -953,7 +955,10 @@ def commit_turn_endpoint(
     )
 
 
-@router.post("/sessions/{session_id}/turns/{turn_id}/abandon")
+@router.post(
+    "/sessions/{session_id}/turns/{turn_id}/abandon",
+    response_model=AbandonTurnResponse,
+)
 def abandon_interrupted_turn_endpoint(
     session_id: str,
     turn_id: str,
@@ -961,10 +966,10 @@ def abandon_interrupted_turn_endpoint(
 ) -> dict[str, Any]:
     thread = service.repository.get_chat_thread(session_id)
     if thread is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     turn = service.repository.get_chat_turn(turn_id)
     if turn is None or turn.thread_id != session_id:
-        raise HTTPException(status_code=404, detail="Chat turn not found")
+        raise not_found("Chat turn not found")
     if turn.status == "abandoned":
         return {
             "session_id": session_id,
@@ -973,10 +978,7 @@ def abandon_interrupted_turn_endpoint(
             "changed": False,
         }
     if turn.status not in {"interrupted", "failed"}:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Chat turn cannot be abandoned from status {turn.status}",
-        )
+        raise conflict(f"Chat turn cannot be abandoned from status {turn.status}")
     updated = service.repository.update_chat_turn(
         turn_id,
         assistant_message=turn.assistant_message,
@@ -984,7 +986,7 @@ def abandon_interrupted_turn_endpoint(
         expected_status=turn.status,
     )
     if updated is None:
-        raise HTTPException(status_code=409, detail="Chat turn state changed")
+        raise conflict("Chat turn state changed")
     return {
         "session_id": session_id,
         "turn_id": turn_id,

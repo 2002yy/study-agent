@@ -2,9 +2,35 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .chat import ChatMessage
+
+
+class MemoryAvailabilityResponse(BaseModel):
+    available: bool
+
+
+class CancelArchiveQueueResponse(BaseModel):
+    session_id: str
+    cancelled: bool
+
+
+class MemoryConsentRevokeResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    session_id: str
+    memory_consent_granted: bool
+    revoked_at: str = ""
+
+
+class RevalidateClaimResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    claim_id: str
+    outcome: str
+    revision_id: str | None = None
+    unresolved_reason: str | None = None
+    head_commit: str | None = None
+    freshness_status: str | None = None
 
 
 class SessionListResponse(BaseModel):

@@ -6,7 +6,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from src.api.errors import conflict, not_found
 from src.api.models.common import (
+    CancelArchiveQueueResponse,
+    MemoryConsentRevokeResponse,
+    RevalidateClaimResponse,
     SessionArchiveResponse,
     SessionDetailResponse,
     SessionListResponse,
@@ -188,7 +192,10 @@ def get_learner_model_snapshot(
     )
 
 
-@router.post("/sessions/{session_id}/claims/{claim_id}/revalidate")
+@router.post(
+    "/sessions/{session_id}/claims/{claim_id}/revalidate",
+    response_model=RevalidateClaimResponse,
+)
 def revalidate_claim(
     session_id: str,
     claim_id: str,
@@ -200,8 +207,7 @@ def revalidate_claim(
         result = service.revalidate(session_id, claim_id)
     except ValueError as exc:
         reason = str(exc)
-        status = 404 if reason == "claim_not_found" else 409
-        raise HTTPException(status_code=status, detail=reason) from exc
+        raise (not_found(reason) if reason == "claim_not_found" else conflict(reason)) from exc
     return {
         "claim_id": result.claim_id,
         "outcome": result.outcome,
@@ -271,7 +277,10 @@ def archive_session(
     )
 
 
-@router.delete("/sessions/{session_id}/archive-queue")
+@router.delete(
+    "/sessions/{session_id}/archive-queue",
+    response_model=CancelArchiveQueueResponse,
+)
 def cancel_queued_archive(
     session_id: str,
     service: SessionServiceDependency,
@@ -281,8 +290,15 @@ def cancel_queued_archive(
     return {"session_id": session_id, "cancelled": changed}
 
 
-@router.delete("/sessions/{session_id}/memory-consent")
-@router.post("/sessions/{session_id}/memory-consent/revoke", deprecated=True)
+@router.delete(
+    "/sessions/{session_id}/memory-consent",
+    response_model=MemoryConsentRevokeResponse,
+)
+@router.post(
+    "/sessions/{session_id}/memory-consent/revoke",
+    response_model=MemoryConsentRevokeResponse,
+    deprecated=True,
+)
 def revoke_memory_consent(
     session_id: str,
     service: SessionServiceDependency,
@@ -291,4 +307,4 @@ def revoke_memory_consent(
     try:
         return service.revoke_memory_consent(session_id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc

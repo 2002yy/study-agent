@@ -152,6 +152,14 @@ class CommitTurnResponse(BaseModel):
     message: str
 
 
+class AbandonTurnResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    session_id: str
+    turn_id: str
+    status: str
+    changed: bool
+
+
 class ChatResponse(BaseModel):
     reply: str
     session_id: str
