@@ -54,8 +54,10 @@
   .interactive-footer { margin:0 13px; padding:4px 0; gap:0 4px; }
   .interactive-meta:not([hidden]) { padding-inline:12px; gap:0 14px; }
 }
-@container (max-width:335px) {
-  .interactive-toolbar h3 svg { display:none; }
+@container (max-width:420px) {
   .interactive-footer .interactive-hint { order:1; flex-basis:100%; padding-bottom:5px; }
   .answer-card .interactive-more { margin-left:auto; }
+}
+@container (max-width:335px) {
+  .interactive-toolbar h3 svg { display:none; }
 }
