@@ -103,6 +103,17 @@ def test_missing_adjacent_findings_reporting_rule_is_rejected(isolated_policy: P
     assert any("adjacent findings" in issue for issue in check_policy(isolated_policy))
 
 
+def test_missing_adjacent_findings_ledger_pointer_is_rejected(isolated_policy: Path) -> None:
+    agents = isolated_policy / "AGENTS.md"
+    agents.write_text(
+        agents.read_text(encoding="utf-8").replace(
+            "docs/ADJACENT_FINDINGS.md", "docs/nowhere.md"
+        ),
+        encoding="utf-8",
+    )
+    assert any("ledger" in issue for issue in check_policy(isolated_policy))
+
+
 def test_missing_pr_adjacent_findings_field_is_rejected(isolated_policy: Path) -> None:
     template = isolated_policy / ".github/pull_request_template.md"
     template.write_text(

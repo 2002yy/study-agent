@@ -245,8 +245,11 @@ Do not record raw logs when a concise durable summary is sufficient.
    current slice:
    - state it explicitly in the current response, PR body, or handoff with
      priority, location, suggested fix, and risk;
-   - record it in the appropriate durable backlog or inventory (for example
-     `docs/API_REST_OPTIMIZATION.md` or the relevant debt inventory);
+   - record it in the appropriate durable backlog or inventory; for project-wide
+     findings use `docs/ADJACENT_FINDINGS.md` (add/update a trackable row with
+     id, priority, location, suggested fix and status), or the relevant debt
+     inventory such as `docs/API_REST_OPTIMIZATION.md` — mentioning it only in
+     chat is not recording;
    - do not fix it unless it blocks the current slice or the user authorizes it.
    "Not asked" is never a reason to withhold reporting.
 2. Do not fix adjacent issues just because they are visible during a batch.

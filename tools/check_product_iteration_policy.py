@@ -52,6 +52,8 @@ def check_policy(root: Path) -> list[str]:
         errors.append("AGENTS.md must require reporting adjacent findings")
     if "docs/API_REST_OPTIMIZATION.md" not in agents:
         errors.append("AGENTS.md must reference the interface optimization checklist")
+    if "docs/ADJACENT_FINDINGS.md" not in agents:
+        errors.append("AGENTS.md must require recording adjacent findings in the ledger")
     if POLICY_LINK not in content["README.md"]:
         errors.append("README.md must link to product policy")
     if "PRODUCT_ITERATION_POLICY.md" not in content["docs/README.md"]:
