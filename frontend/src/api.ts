@@ -284,7 +284,8 @@ export async function loadApiSnapshot(): Promise<ApiSnapshot> {
 export async function checkSearchProviderHealth(
   options: { signal?: AbortSignal } = {},
 ): Promise<SearchProviderHealthResponse> {
-  return requestJson<SearchProviderHealthResponse>("/health/providers?probe=true", {
+  return requestJson<SearchProviderHealthResponse>("/health/providers/probe", {
+    method: "POST",
     signal: options.signal,
   });
 }

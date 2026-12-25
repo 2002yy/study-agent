@@ -796,7 +796,8 @@ describe("checkSearchProviderHealth", () => {
 
     expect(health.status).toBe("ready");
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0]?.[0]).toContain("/health/providers?probe=true");
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("/health/providers/probe");
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.method).toBe("POST");
     expect((fetchMock.mock.calls[0]?.[1] as RequestInit).signal).toBe(controller.signal);
   });
 });

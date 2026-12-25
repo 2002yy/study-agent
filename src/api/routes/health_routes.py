@@ -34,9 +34,18 @@ def health() -> HealthResponse:
 
 
 @router.get("/health/providers", response_model=SearchProviderHealthResponse)
-def provider_health(probe: bool = True) -> SearchProviderHealthResponse:
-    """Diagnose search-provider configuration and bounded live reachability."""
+def provider_health() -> SearchProviderHealthResponse:
+    """Read-only provider configuration/status; no network probe on GET."""
 
     return SearchProviderHealthResponse.model_validate(
-        inspect_web_search_providers(probe=probe, timeout_seconds=5.0)
+        inspect_web_search_providers(probe=False, timeout_seconds=5.0)
+    )
+
+
+@router.post("/health/providers/probe", response_model=SearchProviderHealthResponse)
+def probe_provider_health() -> SearchProviderHealthResponse:
+    """Run the explicit bounded live reachability probe."""
+
+    return SearchProviderHealthResponse.model_validate(
+        inspect_web_search_providers(probe=True, timeout_seconds=5.0)
     )

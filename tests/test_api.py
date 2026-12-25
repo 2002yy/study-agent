@@ -47,10 +47,12 @@ def test_health_exposes_video_skill_capability_without_local_paths(monkeypatch):
     assert "secret" not in response.text
 
 
-def test_provider_health_endpoint_exposes_bounded_diagnostics(monkeypatch):
-    monkeypatch.setattr(
-        "src.api.routes.health_routes.inspect_web_search_providers",
-        lambda **kwargs: {
+def test_provider_health_get_is_read_only_and_probe_is_an_explicit_post(monkeypatch):
+    seen_probe_flags: list[bool] = []
+
+    def inspect(**kwargs):
+        seen_probe_flags.append(kwargs["probe"])
+        return {
             "status": "degraded",
             "preferred_provider": "searxng",
             "probed": kwargs["probe"],
@@ -61,22 +63,34 @@ def test_provider_health_endpoint_exposes_bounded_diagnostics(monkeypatch):
                     "role": "preferred",
                     "enabled": True,
                     "configured": True,
-                    "reachable": False,
-                    "search_capable": False,
-                    "status": "unavailable",
-                    "detail": "connection_refused",
+                    "reachable": False if kwargs["probe"] else None,
+                    "search_capable": False if kwargs["probe"] else None,
+                    "status": "unavailable" if kwargs["probe"] else "configured",
+                    "detail": "connection_refused" if kwargs["probe"] else "probe_skipped",
                     "endpoint": "http://127.0.0.1:8080",
                 }
             ],
-        },
+        }
+
+    monkeypatch.setattr(
+        "src.api.routes.health_routes.inspect_web_search_providers", inspect
     )
     client = TestClient(app)
 
-    response = client.get("/health/providers?probe=false")
+    read = client.get("/health/providers")
+    # A legacy query flag cannot make GET perform the network probe.
+    legacy = client.get("/health/providers?probe=true")
+    probe = client.post("/health/providers/probe")
 
-    assert response.status_code == 200
-    assert response.json()["probed"] is False
-    assert response.json()["providers"][0]["reachable"] is False
+    assert read.status_code == 200
+    assert read.json()["probed"] is False
+    assert read.json()["providers"][0]["status"] == "configured"
+    assert legacy.status_code == 200
+    assert legacy.json()["probed"] is False
+    assert probe.status_code == 200
+    assert probe.json()["probed"] is True
+    assert probe.json()["providers"][0]["reachable"] is False
+    assert seen_probe_flags == [False, False, True]
 
 
 def test_api_token_gate_allows_health_and_blocks_other_routes(monkeypatch):
@@ -84,7 +98,8 @@ def test_api_token_gate_allows_health_and_blocks_other_routes(monkeypatch):
     client = TestClient(app)
 
     health = client.get("/health")
-    provider_health = client.get("/health/providers?probe=false")
+    provider_health = client.get("/health/providers")
+    provider_probe = client.post("/health/providers/probe")
     blocked = client.get("/tools")
     wrong = client.get("/tools", headers={"Authorization": "Bearer wrong"})
     bearer = client.get("/tools", headers={"Authorization": "Bearer local-secret"})
@@ -92,6 +107,7 @@ def test_api_token_gate_allows_health_and_blocks_other_routes(monkeypatch):
 
     assert health.status_code == 200
     assert provider_health.status_code == 401
+    assert provider_probe.status_code == 401
     assert blocked.status_code == 401
     assert blocked.json()["detail"] == "Missing or invalid API token"
     assert wrong.status_code == 401

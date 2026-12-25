@@ -235,14 +235,15 @@ Use three representative ordinary queries for release validation. Each query mus
 least three results with non-empty title and public URL in under 10 seconds. Also test challenge,
 timeout and repeated-timeout fixtures; unit tests alone do not prove the local provider is up.
 
-The API exposes a read-only diagnostic that does not delay the core `/health` readiness check:
+The API exposes a read-only diagnostic that does not delay the core `/health` readiness check.
+`GET` never performs a network probe; the explicit live probe is a separate `POST`:
 
 ```text
-GET http://127.0.0.1:8000/health/providers
-GET http://127.0.0.1:8000/health/providers?probe=false
+GET  http://127.0.0.1:8000/health/providers
+POST http://127.0.0.1:8000/health/providers/probe
 ```
 
-The live form first checks SearXNG `/healthz`, then performs one search with a five-second cap.
+The live probe first checks SearXNG `/healthz`, then performs one search with a five-second cap.
 The response distinguishes `enabled`, `configured`, service `reachable` and
 `search_capable`; a reachable service with slow/unresponsive engines is reported as degraded.
 Fallback switches are reported as unprobed and never promoted to reachable without an actual
