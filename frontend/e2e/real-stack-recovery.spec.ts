@@ -232,7 +232,11 @@ test("a slow reload cannot replace a new conversation or its draft", async ({ pa
   try {
     const fresh = page.getByRole("button", { name: "新会话", exact: true });
     if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
-    const created = page.waitForResponse("**/sessions/new");
+    const created = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/sessions",
+    );
     await fresh.click();
     const confirm = page.getByRole("button", { name: "仍然开始新会话" });
     if (await confirm.isVisible()) await confirm.click();

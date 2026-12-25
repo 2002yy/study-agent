@@ -624,7 +624,7 @@ export async function installApiFixture(
       await fulfillJson(route, { sessions: state.sessions });
       return;
     }
-    if (path === "/sessions/new" && request.method() === "POST") {
+    if ((path === "/sessions" || path === "/sessions/new") && request.method() === "POST") {
       const sessionId = `browser-new-session-${state.sessions.length + 1}`;
       const row: SessionRow = {
         session_id: sessionId,
