@@ -52,7 +52,9 @@
 - 工具：`/tools/{name}/preview|call`、`/tool-runs/{id}/call`
 - 归档：`POST /sessions/{id}/archive`
 
-### 横向规范（Slice 4）
+### 横向规范（Slice 4 已完成）
+
+状态：**Slice 4 已完成**（PR #895 `252a8ded`）：新增 `src/api/errors.py` 语义状态码 helper、`docs/API_STYLE.md` 风格与 7 项自检清单，并为 5 个裸 dict 端点补充 Pydantic 响应模型；尚未迁移的历史路由继续由 `docs/ADJACENT_FINDINGS.md` 的 AF-001 跟踪。
 
 1. 统一错误状态码映射（404/409/422/504）。
 2. 裸 `dict[str, Any]` 响应补充 Pydantic response model。
