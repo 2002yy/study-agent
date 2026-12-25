@@ -8,7 +8,7 @@ import time
 from typing import Annotated, Any, AsyncIterator
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from src.api.models.chat import (
@@ -21,7 +21,7 @@ from src.api.models.chat import (
     CommitTurnResponse,
     TurnStatusResponse,
 )
-from src.api.errors import bad_gateway, bad_request, conflict, not_found, upstream_timeout
+from src.api.errors import bad_gateway, bad_request, client_closed, conflict, not_found, upstream_timeout
 from src.application.chat_service import (
     ChatService,
     TurnCancelled,
@@ -103,15 +103,14 @@ def chat_endpoint(
         prepared = service.start_turn(_chat_command(request, research_service))
         reply = service.generate(prepared)
     except TurnCancelled as exc:
-        raise HTTPException(
-            status_code=499,
-            detail={
+        raise client_closed(
+            {
                 "message": "Chat turn cancelled",
                 "generation": {"status": "cancelled", "finish_reason": "unknown"},
                 "turn_id": exc.turn_id,
                 "operation_id": exc.operation_id,
                 "stage": exc.stage,
-            },
+            }
         ) from exc
     except ValueError as exc:
         raise conflict(str(exc)) from exc

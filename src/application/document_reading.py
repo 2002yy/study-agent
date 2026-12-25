@@ -15,10 +15,22 @@ MAX_WINDOW_BYTES = 64 * 1024
 READABLE_TYPES = frozenset({"md", "markdown", "txt", "pdf", "docx"})
 
 
+_READING_ERROR_CATEGORIES = {
+    404: "not_found",
+    409: "conflict",
+    413: "payload_too_large",
+    422: "unprocessable_entity",
+}
+
+
 class ReadingUnavailable(ValueError):
     def __init__(self, status_code: int, detail: str):
         super().__init__(detail)
         self.status_code = status_code
+
+    @property
+    def category(self) -> str:
+        return _READING_ERROR_CATEGORIES.get(self.status_code, "")
 
 
 class DocumentReadingResponse(BaseModel):

@@ -7,10 +7,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from src.api.errors import bad_request, conflict, not_found, payload_too_large
+from src.api.errors import bad_request, conflict, not_found, payload_too_large, reading_unavailable
 
 from src.application.runtime_repository import (
     get_session_attachment_service,
@@ -153,7 +153,7 @@ def read_session_attachment(
             limit=limit, expected_revision=expected_revision,
         )
     except ReadingUnavailable as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise reading_unavailable(exc) from exc
 
 
 @router.delete(

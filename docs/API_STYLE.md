@@ -30,6 +30,9 @@
 | 上游网关错误 | `bad_gateway(detail)` | 502 |
 | 上游超时 | `upstream_timeout(detail)` | 504 |
 | 依赖暂不可用 | `unavailable(detail)` | 503 |
+| 客户端在途取消 | `client_closed(detail)` | 499（非标准约定，仅生成取消兼容） |
+
+领域异常（如 `ReadingUnavailable`）暴露语义 `category`，路由用 `reading_unavailable(exc)` 统一映射到上表 helper；不要在路由里直接按 `exc.status_code` 透传 `HTTPException`。
 
 错误体保持 FastAPI `{"detail": ...}`，不要在不同路由间对同一类失败返回不同状态码。
 
