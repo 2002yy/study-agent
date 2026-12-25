@@ -15,6 +15,13 @@
 - 风险/限制：Slice 4 仅迁移本次涉及路由的 `HTTPException`（其余留在 AF-001），动作/SSE 端点仍为 POST 例外（AF-005）；本地 `real-stack` 需给 PATH 加上仓库 `.venv\Scripts`（配置默认 `python` 未装 uvicorn）；CI 的 `real-stack-deep-journey.spec.ts:458` 出现一次超时 flake（本地 desktop/mobile 各 31 passed、该用例 `--repeat-each=2` 4/4 passed，同 head 重跑）。邻近发现：`docs/ADJACENT_FINDINGS.md` 中 AF-001/AF-003/AF-005/AF-006/AF-009 仍开放或为例外；AF-002/AF-004/AF-007/AF-008/AF-010/AF-011/AF-012 已解决。
 - 下一项：合并文档/台账 PR 后确认 main CI；按 `docs/API_STYLE.md` 与 AF-001/AF-003 继续迁移和项目本地契约同步，新的产品切片按优先级选择。
 
+### 2026-12-25 后续：video notes 竞态修复与 AF-001 路由错误迁移
+
+- #897 `3569330e`：修复 `real-stack-deep-journey.spec.ts` video notes 用例竞态（新会话快照到达前打开对话设置，`sessionId` effect 关闭角色面板导致按钮 detach）；先等待 `article.message.user` 归零再点击，本地 desktop/mobile `--repeat-each=3` 6/6 passed，PR CI run `51818425697` 全绿后合并。AF-009 的 video notes 部分关闭，`controlledThree` 抖动仍 open。
+- #898 `7653da6b`：`wechat_routes.py`、`memory_routes.py`、`session_routes.py` 剩余 30 处 400/404/409 `HTTPException` 迁到语义 helper，相关后端 178 passed，PR CI run `51818866215` 全绿后合并。
+- #899 `899_MERGE_SHA`：AF-001 第二批迁移，`src/api/errors.py` 扩展 408/410/413/422/502 helper（详表同步 `docs/API_STYLE.md`），迁移 rag/news/chat/附件/tool/interactive/GitHub/github-review/web-lookup/learning-closure/conversation-events/skill 路由的固定状态 `HTTPException`；相关后端 151 passed，PR CI run `51820475716` 全绿后合并。保留 7 处动态状态透传/499 特例：rag 1、attachment 1、reading 4、chat 499 1。
+- 未跑 L3、付费模型或 ChatGPT 对照；`docs/ADJACENT_FINDINGS.md` 的 AF-001 剩余计数已回填。下一步让领域异常带语义分类收敛剩余 7 处，再按产品优先级选择下一能力切片。
+
 ### 2026-12-21 #888 合并前复核与两处 CI 修复
 
 - P0 测试凭据误报、P2 前端字体。分支 `codex/save-discussion-20261219`，基线 `main dbb0e89a`，原候选 `6c97a938`，修复 `8b006dc7`，交接单独提交。[#888](https://github.com/2002yy/study-agent/pull/888) 的最终状态以远端 PR 为准。受跟踪文件干净，原有未跟踪证据保留。合并验证目录 `logs/validation/merge-888-20261221/`，单次 CI 查询见 `ci.json`。
