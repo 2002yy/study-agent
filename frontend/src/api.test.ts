@@ -15,6 +15,8 @@ import {
   createRagQueryRun,
   createRagWriteRun,
   searchWechat,
+  resetWechat,
+  markWechatRead,
   sendChatStream,
   steerResearchRun,
   queueResearchFollowup,
@@ -697,7 +699,7 @@ describe("wechat search API", () => {
     vi.unstubAllGlobals();
   });
 
-  it("posts the keyword and max result limit to the backend", async () => {
+  it("queries messages with GET query parameters", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ keyword: "RAG", results: [] }), {
         status: 200,
@@ -706,12 +708,42 @@ describe("wechat search API", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const response = await searchWechat("RAG", 12);
+    const response = await searchWechat("RAG", 12, "group-1");
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("/wechat/search");
-    expect(JSON.parse(String(init.body))).toEqual({ keyword: "RAG", max_results: 12 });
+    const parsed = new URL(url, "http://local");
+    expect(parsed.pathname).toBe("/wechat/messages");
+    expect(parsed.searchParams.get("keyword")).toBe("RAG");
+    expect(parsed.searchParams.get("max_results")).toBe("12");
+    expect(parsed.searchParams.get("group_thread_id")).toBe("group-1");
+    expect(init.method).toBeUndefined();
     expect(response.keyword).toBe("RAG");
+  });
+
+  it("creates group threads and patches read state with REST methods", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({
+        group_thread_id: "group-1",
+        state: {},
+        content: "",
+        unread: "",
+        has_unread: false,
+        started: false,
+        message_count: 0,
+        unread_count: 0,
+        summary: "",
+      }), { status: 200, headers: { "Content-Type": "application/json" } })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await resetWechat("group-old");
+    await markWechatRead("group-1");
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe("/wechat/threads?group_thread_id=group-old");
+    expect(calls[0][1].method).toBe("POST");
+    expect(calls[1][0]).toBe("/wechat/threads/group-1");
+    expect(calls[1][1].method).toBe("PATCH");
   });
 });
 

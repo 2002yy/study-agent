@@ -342,12 +342,17 @@ export async function loadWechatState(groupThreadId?: string): Promise<WechatSta
 
 export async function resetWechat(groupThreadId?: string): Promise<WechatStateResponse> {
   const suffix = groupThreadId ? `?group_thread_id=${encodeURIComponent(groupThreadId)}` : "";
-  return requestJson<WechatStateResponse>(`/wechat/reset${suffix}`, { method: "POST" });
+  return requestJson<WechatStateResponse>(`/wechat/threads${suffix}`, { method: "POST" });
 }
 
 export async function markWechatRead(groupThreadId?: string): Promise<WechatStateResponse> {
-  const suffix = groupThreadId ? `?group_thread_id=${encodeURIComponent(groupThreadId)}` : "";
-  return requestJson<WechatStateResponse>(`/wechat/mark-read${suffix}`, { method: "POST" });
+  if (groupThreadId) {
+    return requestJson<WechatStateResponse>(
+      `/wechat/threads/${encodeURIComponent(groupThreadId)}`,
+      { method: "PATCH" }
+    );
+  }
+  return requestJson<WechatStateResponse>("/wechat/mark-read", { method: "POST" });
 }
 
 export async function createWechatOpening(chatSettings: ChatSettings, groupThreadId?: string): Promise<WechatStateResponse> {
@@ -546,14 +551,12 @@ export async function sendWechatMessageStream(
 }
 
 export async function searchWechat(keyword: string, maxResults = 10, groupThreadId?: string): Promise<WechatSearchResponse> {
-  return requestJson<WechatSearchResponse>("/wechat/search", {
-    method: "POST",
-    body: JSON.stringify({
-      keyword,
-      max_results: maxResults,
-      group_thread_id: groupThreadId
-    })
+  const params = new URLSearchParams({
+    keyword,
+    max_results: String(maxResults),
   });
+  if (groupThreadId) params.set("group_thread_id", groupThreadId);
+  return requestJson<WechatSearchResponse>(`/wechat/messages?${params.toString()}`);
 }
 
 // G4: server-side paged + searchable listing so older sessions stay
