@@ -783,6 +783,7 @@ def chat(
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
     on_completion: Callable[[str | None], None] | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> str:
     if not messages:
         return ""
@@ -829,7 +830,11 @@ def chat(
         )
         if on_completion is not None:
             on_completion(getattr(response.choices[0], "finish_reason", None))
-        return response.choices[0].message.content or ""
+        message = response.choices[0].message
+        reasoning = _delta_reasoning(message)
+        if reasoning and on_reasoning is not None:
+            on_reasoning(reasoning)
+        return message.content or ""
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
 

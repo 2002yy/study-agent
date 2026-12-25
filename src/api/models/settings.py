@@ -27,6 +27,8 @@ class RuntimeSettingsPatch(BaseModel):
     memory_association: bool | None = Field(default=None, strict=True)
     cloud_context_policy: str | None = None
     show_model_reasoning: bool | None = Field(default=None, strict=True)
+    enter_to_send: bool | None = Field(default=None, strict=True)
+    attachment_vision_enabled: bool | None = Field(default=None, strict=True)
 
 
 class RuntimeSettingsResponse(BaseModel):

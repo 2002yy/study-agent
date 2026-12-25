@@ -127,7 +127,7 @@ def test_async_stream_accepts_reasoning_in_model_extra_and_omits_it_from_content
     assert "".join(reasoning) == "先看条件，再算结果。补充"
 
 
-def test_chat_stream_emits_reasoning_as_its_own_event_without_persisting_it(
+def test_chat_stream_emits_and_persists_reasoning_apart_from_the_answer(
     runtime_test_context,
 ):
     from src.application.chat_service import ChatDependencies
@@ -187,13 +187,83 @@ def test_chat_stream_emits_reasoning_as_its_own_event_without_persisting_it(
     assert 'data: {"text": "最终"}' in body
     assert 'data: {"text": "答案"}' in body
     assert '"reply": "最终答案"' in body
+    assert '"reasoning": "先核对条件，再作答"' in body
 
     turns = runtime_test_context.repository.list_chat_turns("reasoning-session")
     assert len(turns) == 1
     assert turns[0].assistant_message == "最终答案"
+    assert turns[0].reasoning == "先核对条件，再作答"
+    assert turns[0].reasoning_ms >= 1
     assert turns[0].status == "completed"
     assert "先核对条件" not in turns[0].assistant_message
     assert "先核对条件" not in json.dumps(turns[0].route_snapshot, ensure_ascii=False)
+
+    restored = client.get("/sessions/reasoning-session")
+    assert restored.status_code == 200
+    detail = restored.json()
+    assistant = next(m for m in detail["messages"] if m["role"] == "assistant")
+    assert assistant["content"] == "最终答案"
+    assert assistant["reasoning"] == "先核对条件，再作答"
+    assert assistant["reasoningMs"] >= 1
+    assert detail["turns"][0]["reasoning"] == "先核对条件，再作答"
+    assert detail["turns"][0]["reasoning_ms"] >= 1
+    # The reasoning never substitutes for or leaks into the persisted answer.
+    assert json.dumps(detail["messages"], ensure_ascii=False).count("先核对条件") == 1
+
+
+def test_non_stream_chat_returns_and_persists_reasoning(runtime_test_context):
+    from src.application.chat_service import ChatDependencies
+    from src.context_builder import build_messages
+    from src.router import route_request
+
+    class FakeRagResult:
+        status = "skipped"
+        context = ""
+
+        def to_dict(self):
+            return {"status": self.status, "context": self.context, "result_count": 0}
+
+    def fake_chat(messages, **kwargs):
+        kwargs["on_reasoning"]("非流式思考")
+        return "答案"
+
+    runtime_test_context.override_chat(
+        ChatDependencies(
+            load_runtime_modes=lambda: RuntimeModes(
+                memory_mode="preview",
+                performance_mode="fast",
+            ),
+            read_memory_bundle=lambda context_mode: {},
+            build_role_prompt=lambda role, **kwargs: f"role prompt for {role}",
+            route_request=route_request,
+            retrieve_local_knowledge=lambda *args, **kwargs: FakeRagResult(),
+            build_messages=build_messages,
+            chat=fake_chat,
+            stream_chat=lambda *args, **kwargs: iter(["unused"]),
+            chat_max_tokens=chat_max_tokens,
+        )
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/chat",
+        json={
+            "user_input": "非流式显示思考过程",
+            "selected_role": "march7",
+            "selected_mode": "普通",
+            "selected_model": "flash",
+            "session_id": "reasoning-nonstream",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["reply"] == "答案"
+    assert data["reasoning"] == "非流式思考"
+    assert data["reasoning_ms"] >= 1
+    turn = runtime_test_context.repository.list_chat_turns("reasoning-nonstream")[0]
+    assert turn.assistant_message == "答案"
+    assert turn.reasoning == "非流式思考"
 
 
 def test_async_stream_without_subscriber_ignores_reasoning(monkeypatch):
@@ -261,3 +331,37 @@ def test_show_model_reasoning_setting_defaults_off_and_persists(
 
     loaded = client.get("/runtime/settings")
     assert loaded.json()["settings"]["show_model_reasoning"] is expected
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("enter_to_send", False), ("attachment_vision_enabled", True)],
+)
+def test_adjacent_frontend_settings_persist_through_patch(
+    monkeypatch, tmp_path, key, value
+):
+    from src.application import helpers
+
+    monkeypatch.setattr(
+        helpers, "FRONTEND_SETTINGS_PATH_DEFAULT", tmp_path / "frontend_settings.yaml"
+    )
+    client = TestClient(app)
+
+    patched = client.patch("/runtime/settings", json={key: value})
+    assert patched.status_code == 200
+    assert patched.json()["settings"][key] is value
+
+    loaded = client.get("/runtime/settings")
+    assert loaded.json()["settings"][key] is value
+
+
+def test_frontend_boolean_settings_reject_non_boolean_strings(monkeypatch, tmp_path):
+    from src.application import helpers
+
+    monkeypatch.setattr(
+        helpers, "FRONTEND_SETTINGS_PATH_DEFAULT", tmp_path / "frontend_settings.yaml"
+    )
+    client = TestClient(app)
+
+    for key in ("enter_to_send", "attachment_vision_enabled", "show_model_reasoning"):
+        assert client.patch("/runtime/settings", json={key: "true"}).status_code == 422

@@ -171,8 +171,10 @@ export type DrawerId =
 export type ChatMessage = {
   role: "user" | "assistant" | "system";
   content: string;
-  // Live model reasoning stream (display-only, never persisted by the server).
+  // Model reasoning shown beside an assistant answer (collapsed by default;
+  // display-only, persisted with the turn and never sent back to the model).
   reasoning?: string;
+  reasoningMs?: number;
   avatarRole?: string;
   transient?: boolean;
   turnId?: string;
@@ -417,6 +419,8 @@ export type ChatResponse = {
   reply: string;
   session_id: string;
   turn_id?: string | null;
+  reasoning?: string;
+  reasoning_ms?: number;
   route: Record<string, unknown>;
   rag: {
     status: string;
@@ -549,6 +553,8 @@ export type SessionDetailResponse = {
     operation_id?: string | null;
     user_message: string;
     assistant_message: string;
+    reasoning?: string;
+    reasoning_ms?: number;
     role: string;
     mode: string;
     model: string;

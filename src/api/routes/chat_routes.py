@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import time
 from typing import Annotated, Any, AsyncIterator
 import uuid
 
@@ -118,6 +119,7 @@ def chat_endpoint(
             status_code=504 if outcome["status"] == "timeout" else 502,
             detail={"message": "生成请求未能完成", "generation": outcome},
         ) from exc
+    completed = service.repository.get_chat_turn(prepared.turn.id)
     return ChatResponse(
         reply=reply,
         session_id=prepared.thread.id,
@@ -125,6 +127,8 @@ def chat_endpoint(
         route=prepared.route,
         rag=prepared.rag,
         pedagogy=pedagogy_summary_from_plan(prepared.pedagogy_plan),
+        reasoning=completed.reasoning if completed is not None else "",
+        reasoning_ms=completed.reasoning_ms if completed is not None else 0,
     )
 
 
@@ -265,11 +269,43 @@ async def chat_stream_endpoint(
             raise
 
         reply_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        reasoning_started_at: float | None = None
+        reasoning_ms = 0
         reasoning_queue: asyncio.Queue[str] = asyncio.Queue()
         stream = service.stream_async(
             prepared, on_reasoning=reasoning_queue.put_nowait
         )
         buffered_validation = answer_validation_active(prepared)
+
+        def reasoning_snapshot() -> tuple[str, int]:
+            nonlocal reasoning_ms
+            text = "".join(reasoning_parts)
+            if text and reasoning_ms == 0 and reasoning_started_at is not None:
+                reasoning_ms = max(
+                    1, int((time.monotonic() - reasoning_started_at) * 1000)
+                )
+            return text, reasoning_ms
+
+        def settle_interrupted(partial: str) -> None:
+            text, duration = reasoning_snapshot()
+            if text:
+                service.interrupt_turn(
+                    prepared, partial, reasoning=text, reasoning_ms=duration
+                )
+            else:
+                service.interrupt_turn(prepared, partial)
+
+        def settle_failed(partial: str = "") -> None:
+            text, duration = reasoning_snapshot()
+            if text:
+                service.fail_turn(
+                    prepared, partial, reasoning=text, reasoning_ms=duration
+                )
+            elif partial:
+                service.fail_turn(prepared, partial)
+            else:
+                service.fail_turn(prepared)
         cancel_poll = (
             _make_cancel_poll(
                 service,
@@ -324,10 +360,17 @@ async def chat_stream_endpoint(
                 cancel_poll=cancel_poll,
             ):
                 if kind == "reasoning":
-                    # Display-only live stream: never persisted, never part of
-                    # the candidate answer, citations or publication gate.
+                    # Display-only stream stored beside the turn for reload; it
+                    # never enters the candidate answer, citations or gate.
+                    if reasoning_started_at is None:
+                        reasoning_started_at = time.monotonic()
+                    reasoning_parts.append(payload)
                     yield sse_event("reasoning", {"text": payload})
                     continue
+                if reasoning_started_at is not None and reasoning_ms == 0:
+                    reasoning_ms = max(
+                        1, int((time.monotonic() - reasoning_started_at) * 1000)
+                    )
                 reply_parts.append(payload)
                 if not buffered_validation:
                     yield sse_event("token", {"text": payload})
@@ -346,6 +389,7 @@ async def chat_stream_endpoint(
                 raise _ClientDisconnected
 
             suffix = "".join(reply_parts)
+            reasoning_text, reasoning_duration = reasoning_snapshot()
 
             def complete_if_active() -> Any:
                 # Second linearization check in the worker immediately before
@@ -356,6 +400,13 @@ async def chat_stream_endpoint(
                     raise _TurnCancelled(
                         cancel_poll.turn_id,
                         cancel_poll.operation_id,
+                    )
+                if reasoning_text:
+                    return service.complete_turn(
+                        prepared,
+                        suffix,
+                        reasoning=reasoning_text,
+                        reasoning_ms=reasoning_duration,
                     )
                 return service.complete_turn(prepared, suffix)
 
@@ -387,6 +438,8 @@ async def chat_stream_endpoint(
                     "session_id": prepared.thread.id,
                     "turn_id": prepared.turn.id,
                     "reply": completed.assistant_message,
+                    "reasoning": completed.reasoning,
+                    "reasoning_ms": completed.reasoning_ms,
                     "generation": prepared.route.get("generation"),
                     "pedagogy": pedagogy_summary_from_plan(prepared.pedagogy_plan),
                 },
@@ -394,16 +447,21 @@ async def chat_stream_endpoint(
         except _ClientDisconnected:
             prepared.route["generation"] = {"status": "disconnected", "finish_reason": "unknown"}
             with suppress(ValueError):
-                service.interrupt_turn(
-                    prepared,
-                    _publishable_partial(reply_parts, buffered_validation),
+                settle_interrupted(
+                    _publishable_partial(reply_parts, buffered_validation)
                 )
             return
         except _TurnCancelled as exc:
             prepared.route["generation"] = {"status": "cancelled", "finish_reason": "unknown"}
             partial = _publishable_partial(reply_parts, buffered_validation)
             with suppress(ValueError):
-                service.finish_cancelled_turn(prepared, partial)
+                text, duration = reasoning_snapshot()
+                if text:
+                    service.finish_cancelled_turn(
+                        prepared, partial, reasoning=text, reasoning_ms=duration
+                    )
+                else:
+                    service.finish_cancelled_turn(prepared, partial)
             yield sse_event(
                 "cancelled",
                 {
@@ -418,9 +476,8 @@ async def chat_stream_endpoint(
         except asyncio.CancelledError:
             prepared.route["generation"] = {"status": "cancelled", "finish_reason": "unknown"}
             with suppress(ValueError):
-                service.interrupt_turn(
-                    prepared,
-                    _publishable_partial(reply_parts, buffered_validation),
+                settle_interrupted(
+                    _publishable_partial(reply_parts, buffered_validation)
                 )
             raise
         except Exception as exc:
@@ -428,9 +485,9 @@ async def chat_stream_endpoint(
             partial = _publishable_partial(reply_parts, buffered_validation)
             with suppress(ValueError):
                 if partial:
-                    service.interrupt_turn(prepared, partial)
+                    settle_interrupted(partial)
                 else:
-                    service.fail_turn(prepared)
+                    settle_failed()
             yield sse_event(
                 "error",
                 {"message": str(exc), "error_type": type(exc).__name__, "generation": prepared.route["generation"]},
@@ -443,9 +500,9 @@ async def chat_stream_endpoint(
                 partial = _publishable_partial(reply_parts, buffered_validation)
                 with suppress(ValueError):
                     if partial:
-                        service.interrupt_turn(prepared, partial)
+                        settle_interrupted(partial)
                     else:
-                        service.fail_turn(prepared)
+                        settle_failed()
             # G12 decision 15: run a queued archive once the operation settled.
             _drain_queued_archive(session_service, prepared.thread.id)
 

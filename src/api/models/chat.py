@@ -21,6 +21,10 @@ class ChatMessage(BaseModel):
     turnId: str | None = None
     turnStatus: str | None = None
     parentTurnId: str | None = None
+    # Persisted model reasoning shown beside an assistant answer (display
+    # only; older clients omit it and it is never sent back to the model).
+    reasoning: str = ""
+    reasoningMs: int = 0
 
 
 class InteractiveRestore(BaseModel):
@@ -155,3 +159,5 @@ class ChatResponse(BaseModel):
     route: dict
     rag: dict
     pedagogy: dict = Field(default_factory=dict)
+    reasoning: str = ""
+    reasoning_ms: int = 0

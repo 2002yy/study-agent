@@ -84,7 +84,7 @@ class SessionService:
         if thread is None:
             return None
         turns = self.repository.list_chat_turns(session_id)
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         for turn in (turn for turn in turns if turn.status != "superseded"):
             messages.append(
                 {
@@ -105,6 +105,14 @@ class SessionService:
                         "turnId": turn.id,
                         "turnStatus": turn.status,
                         "parentTurnId": turn.parent_turn_id,
+                        **(
+                            {
+                                "reasoning": turn.reasoning,
+                                "reasoningMs": turn.reasoning_ms,
+                            }
+                            if turn.reasoning
+                            else {}
+                        ),
                     }
                 )
         latest = turns[-1] if turns else None
@@ -137,6 +145,8 @@ class SessionService:
                     "operation_id": turn.operation_id,
                     "user_message": turn.user_message,
                     "assistant_message": turn.assistant_message,
+                    "reasoning": turn.reasoning,
+                    "reasoning_ms": turn.reasoning_ms,
                     "role": turn.role,
                     "mode": turn.mode,
                     "model": turn.model,

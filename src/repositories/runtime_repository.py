@@ -83,6 +83,8 @@ def _chat_turn_values(turn: ChatTurn) -> tuple[Any, ...]:
         turn.thread_id,
         turn.user_message,
         turn.assistant_message,
+        turn.reasoning,
+        turn.reasoning_ms,
         turn.status,
         turn.role,
         turn.mode,
@@ -747,6 +749,8 @@ class RuntimeRepository:
         stage: str,
         reason: str,
         assistant_message: str,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> ChatTurn | None:
         """Atomically settle an accepted cancellation into a durable terminal state.
 
@@ -761,8 +765,10 @@ class RuntimeRepository:
             cursor = connection.execute(
                 """
                 UPDATE chat_turns
-                SET status = ?, assistant_message = ?, cancel_stage = ?,
-                    cancel_reason = ?, updated_at = ?
+                SET status = ?, assistant_message = ?,
+                    reasoning = COALESCE(?, reasoning),
+                    reasoning_ms = COALESCE(?, reasoning_ms),
+                    cancel_stage = ?, cancel_reason = ?, updated_at = ?
                 WHERE id = ? AND operation_id = ?
                   AND status IN ('pending', 'streaming')
                   AND cancel_requested_at IS NOT NULL
@@ -770,6 +776,8 @@ class RuntimeRepository:
                 (
                     terminal,
                     assistant_message,
+                    reasoning,
+                    reasoning_ms,
                     stage,
                     reason,
                     now,
@@ -842,12 +850,13 @@ class RuntimeRepository:
             connection.execute(
                 """
                 INSERT INTO chat_turns(
-                    id, thread_id, user_message, assistant_message, status, role, mode, model,
+                    id, thread_id, user_message, assistant_message, reasoning, reasoning_ms,
+                    status, role, mode, model,
                     route_snapshot, rag_snapshot, pedagogy_snapshot, parent_turn_id, operation_id,
                     conversation_instruction, created_at, updated_at,
                     cancel_requested_at, cancel_stage, cancel_reason, attachment_refs
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     *_chat_turn_values(turn),
@@ -866,13 +875,16 @@ class RuntimeRepository:
             connection.execute(
                 """
                 INSERT INTO chat_turns(
-                    id, thread_id, user_message, assistant_message, status, role, mode, model,
+                    id, thread_id, user_message, assistant_message, reasoning, reasoning_ms,
+                    status, role, mode, model,
                     route_snapshot, rag_snapshot, pedagogy_snapshot, parent_turn_id, operation_id,
                     conversation_instruction, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     assistant_message = excluded.assistant_message,
+                    reasoning = excluded.reasoning,
+                    reasoning_ms = excluded.reasoning_ms,
                     status = excluded.status,
                     role = excluded.role,
                     mode = excluded.mode,
@@ -920,6 +932,8 @@ class RuntimeRepository:
         *,
         assistant_message: str,
         status: str,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
         role: str | None = None,
         mode: str | None = None,
         model: str | None = None,
@@ -959,13 +973,16 @@ class RuntimeRepository:
             cursor = connection.execute(
                 f"""
                 UPDATE chat_turns
-                SET assistant_message = ?, status = ?, role = ?, mode = ?, model = ?,
+                SET assistant_message = ?, reasoning = ?, reasoning_ms = ?,
+                    status = ?, role = ?, mode = ?, model = ?,
                     route_snapshot = ?, rag_snapshot = ?, pedagogy_snapshot = ?,
                     operation_id = ?, updated_at = ?
                 WHERE {' AND '.join(conditions)}
                 """,
                 (
                     assistant_message,
+                    current.reasoning if reasoning is None else reasoning,
+                    current.reasoning_ms if reasoning_ms is None else reasoning_ms,
                     status,
                     current.role if role is None else role,
                     current.mode if mode is None else mode,
@@ -1039,6 +1056,8 @@ class RuntimeRepository:
         operation_id: str,
         supersede_parent_turn_id: str | None = None,
         pedagogy_eval_run: PedagogyEvalRun | None = None,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> ChatTurn:
         current = self.get_chat_turn(turn_id)
         if current is None:
@@ -1048,7 +1067,8 @@ class RuntimeRepository:
             cursor = connection.execute(
                 """
                 UPDATE chat_turns
-                SET assistant_message = ?, status = 'completed',
+                SET assistant_message = ?, reasoning = ?, reasoning_ms = ?,
+                    status = 'completed',
                     route_snapshot = ?, rag_snapshot = ?,
                     pedagogy_snapshot = ?, updated_at = ?
                 WHERE id = ? AND status = 'streaming' AND operation_id = ?
@@ -1056,6 +1076,8 @@ class RuntimeRepository:
                 """,
                 (
                     assistant_message,
+                    current.reasoning if reasoning is None else reasoning,
+                    current.reasoning_ms if reasoning_ms is None else reasoning_ms,
                     _dump(route_snapshot),
                     _dump(rag_snapshot),
                     _dump(pedagogy_snapshot),
@@ -1146,6 +1168,8 @@ def _chat_turn_from_row(row: sqlite3.Row) -> ChatTurn:
         thread_id=row["thread_id"],
         user_message=row["user_message"],
         assistant_message=row["assistant_message"],
+        reasoning=row["reasoning"] or "",
+        reasoning_ms=int(row["reasoning_ms"] or 0),
         status=row["status"],
         role=row["role"],
         mode=row["mode"],

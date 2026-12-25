@@ -378,6 +378,8 @@ export function useChatController(options: ControllerOptions) {
     options.setOperationError("");
     setIsSending(true);
     let streamedReply = "";
+    let reasoningStartedAt: number | null = null;
+    let reasoningElapsedMs = 0;
     // Null means the server has not published a final reply. An explicitly
     // empty final reply must never fall back to unverified streamed tokens.
     let fullReply: string | null = null;
@@ -645,6 +647,7 @@ export function useChatController(options: ControllerOptions) {
           },
           onReasoning: (text) => {
             if (!isCurrent() || settled) return;
+            if (reasoningStartedAt === null) reasoningStartedAt = performance.now();
             setMessages((current) =>
               current.map((message, index) =>
                 index === assistantIndex
@@ -655,11 +658,20 @@ export function useChatController(options: ControllerOptions) {
           },
           onToken: (token) => {
             if (!isCurrent() || settled) return;
+            if (reasoningStartedAt !== null && reasoningElapsedMs === 0) {
+              reasoningElapsedMs = Math.max(1, Math.round(performance.now() - reasoningStartedAt));
+            }
             streamedReply += token;
             setMessages((current) =>
               current.map((message, index) =>
                 index === assistantIndex
-                  ? { ...message, content: `${message.content}${token}` }
+                  ? {
+                      ...message,
+                      content: `${message.content}${token}`,
+                      ...(reasoningElapsedMs && !message.reasoningMs
+                        ? { reasoningMs: reasoningElapsedMs }
+                        : {}),
+                    }
                   : message
               )
             );
@@ -681,12 +693,20 @@ export function useChatController(options: ControllerOptions) {
             if (typeof done.reply === "string") {
               fullReply = done.reply;
               const donePedagogy = (done as { pedagogy?: ChatResponse["pedagogy"] }).pedagogy;
+              const serverReasoning = typeof done.reasoning === "string" ? done.reasoning : "";
+              const serverReasoningMs = typeof done.reasoning_ms === "number" ? done.reasoning_ms : 0;
               setMessages((current) =>
                 current.map((message, index) =>
                   index === assistantIndex
                     ? {
                         ...message,
                         content: done.reply as string,
+                        ...(message.reasoning || serverReasoning
+                          ? { reasoning: message.reasoning || serverReasoning }
+                          : {}),
+                        ...(message.reasoningMs || serverReasoningMs || reasoningElapsedMs
+                          ? { reasoningMs: serverReasoningMs || message.reasoningMs || reasoningElapsedMs }
+                          : {}),
                         turnStatus: "completed",
                         evidence: { ...message.evidence, pedagogy: donePedagogy, route: streamedRoute, rag: streamedRag ?? undefined },
                       }
@@ -740,6 +760,12 @@ export function useChatController(options: ControllerOptions) {
             ? {
                 ...message,
                 content: effectiveReply,
+                ...(message.reasoning || response.reasoning
+                  ? { reasoning: message.reasoning || response.reasoning }
+                  : {}),
+                ...(message.reasoningMs || response.reasoning_ms
+                  ? { reasoningMs: message.reasoningMs || response.reasoning_ms }
+                  : {}),
                 avatarRole: String(response.route.role ?? "auto"),
                 evidence: evidenceFromResponse(response),
               }

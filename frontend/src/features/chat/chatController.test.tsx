@@ -165,6 +165,33 @@ describe("continuous research conversation", () => {
     const done = result.current.messages.find(m => m.role === "assistant");
     expect(done?.reasoning).toBe("先核对条件，再作答");
     expect(done?.content).toBe("final answer");
+    expect(done?.reasoningMs).toBeGreaterThanOrEqual(1);
+  });
+
+  it("restores saved reasoning with its duration when reopening a session", async () => {
+    apiMocks.loadSessionDetail.mockResolvedValueOnce({
+      session_id: "chat-live",
+      messages: [
+        { role: "user", content: "问题" },
+        {
+          role: "assistant",
+          content: "回答",
+          reasoning: "保存的思考",
+          reasoningMs: 2400,
+          turnId: "turn-saved",
+          turnStatus: "completed",
+        },
+      ],
+      turns: [],
+      route: {},
+      rag: {},
+    });
+    const { result } = controllerHarness();
+    await act(async () => { await result.current.restoreSession("chat-live"); });
+    const assistant = result.current.messages.find(m => m.role === "assistant");
+    expect(assistant?.content).toBe("回答");
+    expect(assistant?.reasoning).toBe("保存的思考");
+    expect(assistant?.reasoningMs).toBe(2400);
   });
 
   it.each(["restoreSession", "hydrateSession"] as const)("ignores an older %s response after navigation", async method => {

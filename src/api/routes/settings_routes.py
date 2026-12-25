@@ -157,6 +157,12 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
         )
     if request.show_model_reasoning is not None:
         frontend_settings["show_model_reasoning"] = request.show_model_reasoning
+    if request.enter_to_send is not None:
+        frontend_settings["enter_to_send"] = request.enter_to_send
+    if request.attachment_vision_enabled is not None:
+        frontend_settings["attachment_vision_enabled"] = (
+            request.attachment_vision_enabled
+        )
     write_frontend_settings(frontend_settings)
 
     if request.relationship_mode is not None:
