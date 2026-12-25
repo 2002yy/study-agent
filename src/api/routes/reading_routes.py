@@ -2,8 +2,9 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 
+from src.api.errors import reading_unavailable
 from src.application.document_reading import DocumentReadingResponse, ReadingUnavailable
 from src.application.original_reading import (
     knowledge_original,
@@ -42,7 +43,7 @@ def knowledge_pdf(document_id: str, expected_revision: str = ""):
             )
         )
     except ReadingUnavailable as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        raise reading_unavailable(exc) from exc
 
 
 @router.get("/sessions/{thread_id}/attachments/{attachment_id}/original")
@@ -57,7 +58,7 @@ def attachment_pdf(
             session_original(service, thread_id, attachment_id, expected_revision)
         )
     except ReadingUnavailable as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        raise reading_unavailable(exc) from exc
 
 
 @router.get(
@@ -84,7 +85,7 @@ def web_source(
             expected_revision=expected_revision,
         )
     except ReadingUnavailable as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        raise reading_unavailable(exc) from exc
 
 
 @router.get("/sessions/{thread_id}/research-runs/{run_id}/sources/video-excerpts")
@@ -93,4 +94,4 @@ def video_excerpts(thread_id: str, run_id: str, service: WebService, response: R
     try:
         return {"items": saved_video_excerpts(service, thread_id, run_id)}
     except ReadingUnavailable as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        raise reading_unavailable(exc) from exc

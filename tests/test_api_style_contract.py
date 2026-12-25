@@ -8,16 +8,19 @@ from src.api import app
 from src.api.errors import (
     bad_gateway,
     bad_request,
+    client_closed,
     conflict,
     forbidden,
     gone,
     not_found,
     payload_too_large,
+    reading_unavailable,
     request_timeout,
     unavailable,
     unprocessable_entity,
     upstream_timeout,
 )
+from src.application.document_reading import ReadingUnavailable
 
 
 def test_error_helpers_use_consistent_status_codes():
@@ -32,7 +35,24 @@ def test_error_helpers_use_consistent_status_codes():
     assert bad_gateway("x").status_code == 502
     assert upstream_timeout("x").status_code == 504
     assert unavailable("x").status_code == 503
+    assert client_closed("x").status_code == 499
     assert not_found("x").detail == "x"
+
+
+def test_reading_unavailable_maps_domain_categories_to_helpers():
+    for status_code, category, expected in (
+        (404, "not_found", 404),
+        (409, "conflict", 409),
+        (413, "payload_too_large", 413),
+        (422, "unprocessable_entity", 422),
+    ):
+        exc = ReadingUnavailable(status_code, "reading failed")
+        assert exc.category == category
+        error = reading_unavailable(exc)
+        assert error.status_code == expected
+        assert error.detail == "reading failed"
+    assert ReadingUnavailable(500, "unknown").category == ""
+    assert reading_unavailable(ReadingUnavailable(500, "unknown")).status_code == 500
 
 
 def test_typed_response_models_are_published_in_openapi():

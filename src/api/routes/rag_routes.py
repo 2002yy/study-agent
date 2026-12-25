@@ -6,9 +6,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 
-from src.api.errors import bad_request, not_found, unavailable
+from src.api.errors import bad_request, not_found, reading_unavailable, unavailable
 from src.api.models.rag import (
     KnowledgeDocumentDeleteResponse,
     KnowledgeDocumentEvidenceStatusRequest,
@@ -262,7 +262,7 @@ def read_knowledge_base_document(
             expected_revision=expected_revision,
         )
     except ReadingUnavailable as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise reading_unavailable(exc) from exc
 
 
 @router.patch(
