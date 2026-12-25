@@ -245,7 +245,7 @@ function ModelReasoningSettings({
           单聊 {storage.chat_turns} 条 · 群聊 {storage.group_messages} 条 · 思考文本约 {formatStorageSize(storage.reasoning_bytes)} · 数据库约 {formatStorageSize(storage.database_bytes)}
         </small>
       ) : null}
-      {storageError ? <small className="field-hint" role="alert">{storageError}</small> : null}
+      {storageError ? <small className="field-hint" role="status">{storageError}</small> : null}
       <button
         className="ghost-action compact reasoning-clear-button"
         disabled={disabled || isClearing || !storage || storage.reasoning_bytes === 0}

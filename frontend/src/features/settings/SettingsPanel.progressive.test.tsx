@@ -143,6 +143,15 @@ describe("SettingsPanel progressive disclosure", () => {
     );
   });
 
+  it("renders reasoning storage read failures as status, not a workspace alert", async () => {
+    vi.mocked(loadReasoningStorage).mockRejectedValueOnce(new Error("unauthorized"));
+    renderPanel();
+
+    const warning = await screen.findByText(/暂时无法读取思考过程占用/);
+    expect(warning).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps all existing engineering controls reachable after opening advanced settings", () => {
     renderPanel();
     fireEvent.click(screen.getByText("高级设置", { exact: true }));
