@@ -580,7 +580,7 @@ test("personal memories link an indirect reference only after opting in and stay
   const path = API_BASE + "/memory/personal";
   const snapshot = await (await request.get(path)).json();
   expect(snapshot.association_enabled).toBe(false);
-  const save = await request.post(path, {data:{
+  const save = await request.patch(path, {data:{
     revision:snapshot.revision, replacement:{topic:"自动化脚本", text:"脚本每天省两秒"},
   }});
   expect(save.ok()).toBe(true);
@@ -619,7 +619,7 @@ test("personal memories respect off, ask and revoke even with the memory panel u
     expect((await result.json()).settings.memory_policy).toBe(value);
   };
   const snapshot = await (await request.get(API_BASE + "/memory/personal")).json();
-  const create = await request.post(API_BASE + "/memory/personal", {data:{
+  const create = await request.patch(API_BASE + "/memory/personal", {data:{
     revision:snapshot.revision, replacement:{topic:"自动化脚本", text:"脚本每天省两秒"},
   }});
   expect(create.ok()).toBe(true);

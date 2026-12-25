@@ -269,7 +269,7 @@ def run_live(options, root: Path) -> dict[str, Any]:
         record(
             "access_control", public.status_code == 401, status_code=public.status_code
         )
-        sid = request("POST", "/sessions/new")["session_id"]
+        sid = request("POST", "/sessions")["session_id"]
         chat(
             "nahida",
             sid,
@@ -283,14 +283,14 @@ def run_live(options, root: Path) -> dict[str, Any]:
             "nahida",
             "费曼",
         )
-        march = request("POST", "/sessions/new")["session_id"]
+        march = request("POST", "/sessions")["session_id"]
         chat(
             "march7",
             march,
             "游戏服务器有1000个Player，每个有血量，但在线人数只有一份。用轻松自然的语言讲清static，不要列长提纲。",
             "march7",
         )
-        firefly = request("POST", "/sessions/new")["session_id"]
+        firefly = request("POST", "/sessions")["session_id"]
         chat(
             "firefly",
             firefly,
