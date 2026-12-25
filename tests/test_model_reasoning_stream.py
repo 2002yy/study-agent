@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +31,34 @@ def _reasoning_chunks():
         chunk(reasoning="再算结果。"),
         chunk(content="答案"),
     ]
+
+
+def test_research_real_stack_wrapper_accepts_reasoning_callback():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "tools"
+        / "real_stack_research_test_server.py"
+    )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    service = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and node.name == "_ResearchChatService"
+    )
+    method = next(
+        node
+        for node in service.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "stream_async"
+    )
+    assert "on_reasoning" in [arg.arg for arg in method.args.args]
+    super_call = next(
+        node
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "stream_async"
+    )
+    assert any(kw.arg == "on_reasoning" for kw in super_call.keywords)
 
 
 def test_sync_stream_forwards_reasoning_only_to_the_callback(monkeypatch):
