@@ -95,6 +95,60 @@ function ComposerSendKeySettings({
   );
 }
 
+// Display-only opt-in: stream the model's reasoning beside the live answer.
+function ModelReasoningSettings({
+  runtimeSettings,
+  disabled,
+  onSaved,
+}: {
+  runtimeSettings: unknown;
+  disabled?: boolean;
+  onSaved: () => Promise<void> | void;
+}) {
+  const settings = asRecord(asRecord(runtimeSettings).settings);
+  const [showReasoning, setShowReasoning] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    setShowReasoning(settings.show_model_reasoning === true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.show_model_reasoning]);
+
+  const update = async (checked: boolean) => {
+    setShowReasoning(checked);
+    setIsSaving(true);
+    try {
+      await saveRuntimeSettings({ show_model_reasoning: checked });
+      await onSaved();
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <section className="side-section" aria-labelledby="answer-reasoning-settings">
+      <div className="section-title" id="answer-reasoning-settings">
+        <Settings size={15} />
+        回答展示
+      </div>
+      <label className="toggle-row">
+        <input
+          checked={showReasoning}
+          disabled={disabled || isSaving}
+          onChange={(event) => void update(event.target.checked)}
+          type="checkbox"
+        />
+        <span>显示模型思考过程</span>
+      </label>
+      <small className="field-hint">
+        {showReasoning
+          ? "当前：单聊回答时会实时展示模型的思考过程，默认折叠，展开可看；内容只留在本页，不保存到会话记录。"
+          : "当前：只显示最终回答。开启后可看到模型的思考过程，默认折叠，不保存到会话记录。"}
+      </small>
+    </section>
+  );
+}
+
 export const modeOptions = [
   ["auto", "自动"],
   ["普通", "直接讲解"],
@@ -325,6 +379,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
       </section>
 
       <ComposerSendKeySettings
+        runtimeSettings={snapshot.runtimeSettings}
+        disabled={isSending}
+        onSaved={refresh}
+      />
+
+      <ModelReasoningSettings
         runtimeSettings={snapshot.runtimeSettings}
         disabled={isSending}
         onSaved={refresh}

@@ -643,6 +643,16 @@ export function useChatController(options: ControllerOptions) {
             const reply = (extraOpts.partialReply ?? "") + suffix;
             settleStop(reply ? "interrupted" : "cancelled", reply);
           },
+          onReasoning: (text) => {
+            if (!isCurrent() || settled) return;
+            setMessages((current) =>
+              current.map((message, index) =>
+                index === assistantIndex
+                  ? { ...message, reasoning: `${message.reasoning ?? ""}${text}` }
+                  : message
+              )
+            );
+          },
           onToken: (token) => {
             if (!isCurrent() || settled) return;
             streamedReply += token;

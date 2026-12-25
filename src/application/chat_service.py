@@ -1574,9 +1574,15 @@ class ChatService:
         return int(budget["max_tokens"])
 
     def stream(
-        self, prepared: PreparedChatTurn, *, should_cancel=None
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        should_cancel=None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> Iterator[str]:
-        source = self._stream(prepared, should_cancel=should_cancel)
+        source = self._stream(
+            prepared, should_cancel=should_cancel, on_reasoning=on_reasoning
+        )
         try:
             while True:
                 with repair_scope(
@@ -1593,7 +1599,11 @@ class ChatService:
                 source.close()
 
     def _stream(
-        self, prepared: PreparedChatTurn, *, should_cancel=None
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        should_cancel=None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> Generator[str, None, None]:
         remaining_seconds(prepared.research_deadline)
         if answer_validation_active(prepared) and prepared.answer_validation is None:
@@ -1601,6 +1611,7 @@ class ChatService:
         max_tokens = self._answer_max_tokens(prepared)
         if not self._begin_generation_call(prepared):
             return
+        reasoning_option = {"on_reasoning": on_reasoning} if on_reasoning is not None else {}
         try:
             with self._spend_scope(prepared):
                 source = self._stream_source(prepared)
@@ -1615,6 +1626,7 @@ class ChatService:
                         on_completion=lambda reason: record_finish(prepared.route, reason),
                         request_max_retries=0,
                         extra_body=_answer_generation_extra_body(prepared),
+                        **reasoning_option,
                         **self._usage_run_kwargs(source, prepared),
                         **request_options(prepared.research_deadline),
                     ),
@@ -1645,8 +1657,13 @@ class ChatService:
             resume_requested=True,
         )
 
-    async def stream_async(self, prepared: PreparedChatTurn) -> AsyncIterator[str]:
-        source = self._stream_async(prepared)
+    async def stream_async(
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        on_reasoning: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        source = self._stream_async(prepared, on_reasoning=on_reasoning)
         try:
             while True:
                 with repair_scope(
@@ -1663,7 +1680,10 @@ class ChatService:
                 await source.aclose()
 
     async def _stream_async(
-        self, prepared: PreparedChatTurn
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[str, None]:
         remaining_seconds(prepared.research_deadline)
         if answer_validation_active(prepared) and prepared.answer_validation is None:
@@ -1676,6 +1696,7 @@ class ChatService:
         # bound with an explicit token instead of a context manager.
         scope_token = push_scope(self._scope_for(prepared))
         source = self._async_stream_source(prepared)
+        reasoning_option = {"on_reasoning": on_reasoning} if on_reasoning is not None else {}
         try:
             async with asyncio.timeout(remaining_seconds(prepared.research_deadline)):
                 async for token in source(
@@ -1686,6 +1707,7 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
+                    **reasoning_option,
                     **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),
                 ):

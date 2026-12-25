@@ -26,6 +26,7 @@ class RuntimeSettingsPatch(BaseModel):
     memory_policy: str | None = None
     memory_association: bool | None = Field(default=None, strict=True)
     cloud_context_policy: str | None = None
+    show_model_reasoning: bool | None = Field(default=None, strict=True)
 
 
 class RuntimeSettingsResponse(BaseModel):

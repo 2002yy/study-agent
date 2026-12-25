@@ -141,6 +141,24 @@ describe("sendChatStream", () => {
     expect(response.route.generation).toEqual({ status: "output_limit", finish_reason: "length" });
   });
 
+  it("streams reasoning separately from the answer text", async () => {
+    const onReasoning = vi.fn();
+    const onToken = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
+      'event: reasoning\ndata: {"text":"先核对条件"}\n\n',
+      'event: token\ndata: {"text":"最终回答"}\n\n',
+      'event: done\ndata: {"session_id":"s","reply":"最终回答"}\n\n',
+    ])));
+
+    const response = await sendChatStream(
+      "test", [], { ragEnabled: false, chatSettings, ragSettings }, { onReasoning, onToken }
+    );
+
+    expect(onReasoning).toHaveBeenCalledWith("先核对条件");
+    expect(onToken).toHaveBeenCalledWith("最终回答");
+    expect(response.reply).toBe("最终回答");
+  });
+
   it("does not report an EOF without a terminal event as a completed answer", async () => {
     const onError = vi.fn();
     const onToken = vi.fn();

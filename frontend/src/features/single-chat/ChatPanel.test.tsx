@@ -35,6 +35,7 @@ type RenderOptions = {
   onOpenDrawer?: ReturnType<typeof vi.fn>;
   onSubmit?: ReturnType<typeof vi.fn>;
   onRetry?: ReturnType<typeof vi.fn>;
+  showModelReasoning?: boolean;
   onAbandonInterruptedReply?: ReturnType<typeof vi.fn>;
   streamRecovery?: {
     question: string;
@@ -61,6 +62,7 @@ function panelElement(options: RenderOptions = {}) {
       attachmentSelection={options.attachmentSelection}
       onSelectRole={options.onSelectRole}
       isSending={options.isSending ?? false}
+      showModelReasoning={options.showModelReasoning}
       canSteer={options.canSteer}
       canQueue={options.canQueue}
       onQueue={options.onQueue}
@@ -127,6 +129,21 @@ function findByRoleAndText(container: HTMLElement, role: string, text: string) {
     (el.textContent ?? "").includes(text),
   );
 }
+
+it("shows live model reasoning only when the display setting is enabled", () => {
+  const messages: ChatMessage[] = [
+    { role: "assistant", content: "最终回答", reasoning: "先核对条件，再作答。", turnStatus: "completed" },
+  ];
+  const hidden = renderPanel({ messages });
+  expect(hidden.container.querySelector(".model-reasoning")).toBeNull();
+  hidden.unmount();
+
+  const shown = renderPanel({ messages, showModelReasoning: true });
+  const block = shown.container.querySelector("details.model-reasoning");
+  expect(block).toBeInTheDocument();
+  expect(block?.querySelector("summary")?.textContent).toBe("思考过程");
+  expect(block?.textContent).toContain("先核对条件，再作答。");
+});
 
 it("keeps the fish research expression on the pending reply across supplements and restores the final face", () => {
   const messages: ChatMessage[] = [

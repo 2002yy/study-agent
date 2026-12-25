@@ -560,6 +560,22 @@ def effective_attempts(provider_profile: str | None = None) -> int:
     return _effective_attempts(provider_profile, None)
 
 
+def _delta_reasoning(delta: Any) -> str:
+    """Return the provider's reasoning delta, if it exposes one.
+
+    DeepSeek thinking mode streams ``reasoning_content`` beside ``content``.
+    The OpenAI SDK keeps unknown fields on the model (directly and/or under
+    ``model_extra``), so accept both shapes.
+    """
+
+    value = getattr(delta, "reasoning_content", None)
+    if not isinstance(value, str):
+        extra = getattr(delta, "model_extra", None)
+        if isinstance(extra, Mapping):
+            value = extra.get("reasoning_content")
+    return value if isinstance(value, str) else ""
+
+
 def stream_chat(
     messages: list[dict],
     temperature: float | None = 0.7,
@@ -576,6 +592,7 @@ def stream_chat(
     request_key: str | None = None,
     on_completion: Callable[[str | None], None] | None = None,
     usage_run_id: str | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> Iterator[str]:
     if not messages:
         return
@@ -630,6 +647,9 @@ def stream_chat(
             choice = chunk.choices[0]
             finish_reason = getattr(choice, "finish_reason", None) or finish_reason
             delta = choice.delta
+            reasoning = _delta_reasoning(delta)
+            if reasoning and on_reasoning is not None:
+                on_reasoning(reasoning)
             if delta.content:
                 if not first_token_seen:
                     first_token_seen = True
@@ -670,6 +690,7 @@ async def async_stream_chat(
     request_key: str | None = None,
     on_completion: Callable[[str | None], None] | None = None,
     usage_run_id: str | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> AsyncIterator[str]:
     """Stream provider output without blocking the server event loop."""
 
@@ -718,6 +739,9 @@ async def async_stream_chat(
             choice = chunk.choices[0]
             finish_reason = getattr(choice, "finish_reason", None) or finish_reason
             delta = choice.delta
+            reasoning = _delta_reasoning(delta)
+            if reasoning and on_reasoning is not None:
+                on_reasoning(reasoning)
             if delta.content:
                 if not first_token_seen:
                     first_token_seen = True

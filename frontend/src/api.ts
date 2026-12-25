@@ -117,6 +117,8 @@ type ChatStreamHandlers = {
   onResearch?: (progress: ChatResearchProgress) => void;
   // Slice B: a server-validated, evidence-bound computation result.
   onComputation?: (payload: ComputationPayload) => void;
+  // Live model reasoning (separate from answer text; never part of `reply`).
+  onReasoning?: (text: string) => void;
   onToken?: (token: string) => void;
   onUsage?: (usage: Record<string, unknown>) => void;
   onDone?: (done: Record<string, unknown>) => void;
@@ -914,6 +916,11 @@ export async function sendChatStream(
     }
     if (message.event === "computation") {
       handlers.onComputation?.(message.data as ComputationPayload);
+      return;
+    }
+    if (message.event === "reasoning") {
+      const text = typeof message.data.text === "string" ? message.data.text : "";
+      if (text) handlers.onReasoning?.(text);
       return;
     }
     if (message.event === "token") {

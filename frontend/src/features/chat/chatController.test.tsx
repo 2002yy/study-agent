@@ -149,6 +149,24 @@ describe("continuous research conversation", () => {
     expect(result.current.messages[0]?.content).toBe("saved");
   });
 
+  it("keeps live model reasoning separate from the answer content", async () => {
+    const { result } = controllerHarness();
+    await act(async () => { void result.current.send("显示思考过程"); });
+    act(() => {
+      callbacks.onReasoning?.("先核对条件");
+      callbacks.onReasoning?.("，再作答");
+      callbacks.onToken?.("候选回答");
+    });
+    const streaming = result.current.messages.find(m => m.role === "assistant");
+    expect(streaming?.reasoning).toBe("先核对条件，再作答");
+    expect(streaming?.content).toBe("候选回答");
+
+    await act(async () => { finish(); });
+    const done = result.current.messages.find(m => m.role === "assistant");
+    expect(done?.reasoning).toBe("先核对条件，再作答");
+    expect(done?.content).toBe("final answer");
+  });
+
   it.each(["restoreSession", "hydrateSession"] as const)("ignores an older %s response after navigation", async method => {
     const first = deferred<unknown>();
     apiMocks.loadSessionDetail.mockReturnValueOnce(first.promise)

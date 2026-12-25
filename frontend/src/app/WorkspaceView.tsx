@@ -396,6 +396,7 @@ export function WorkspaceView({
           useResearchInChat={webLookupController.useInChat}
           onSelectResearch={webLookupController.canUse ? webLookupController.setUseInChat : undefined}
           enterToSend={snapshot.runtimeSettings?.settings?.enter_to_send !== false}
+          showModelReasoning={snapshot.runtimeSettings?.settings?.show_model_reasoning === true}
           onRetryResearch={() => void webLookupController.retry()}
           onResumeResearch={() => void webLookupController.resume()}
           firstUseNotice={snapshot.runtimeSettings?.settings ? (

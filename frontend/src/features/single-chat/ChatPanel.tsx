@@ -226,6 +226,8 @@ type ChatPanelProps = {
   onResumeResearch: () => void;
   firstUseNotice?: ReactNode;
   enterToSend?: boolean;
+  /** Settings opt-in: show the model's live reasoning stream beside an answer. */
+  showModelReasoning?: boolean;
   onEnsureSession?: () => Promise<string | undefined>;
   /** This message's attachment selection (ids), owned by the workspace. */
   attachmentSelection?: string[];
@@ -357,6 +359,7 @@ export function ChatPanel(props: ChatPanelProps) {
     onResumeResearch,
     firstUseNotice,
     enterToSend = true,
+    showModelReasoning = false,
   } = props;
   const [busyInputMode, setBusyInputMode] = useState<"steer" | "queue">("steer");
   const [answerSize, setAnswerSize] = useState(savedAnswerSize);
@@ -892,6 +895,15 @@ export function ChatPanel(props: ChatPanelProps) {
                       {sentReply && <details className="sent-passage">
                         <summary>引用 · {sentReply.speaker}</summary><div>{sentReply.text}</div>
                       </details>}
+                      {message.role === "assistant" && showModelReasoning && message.reasoning?.trim() ? (
+                        <details
+                          className="model-reasoning"
+                          open={active && !message.content.trim()}
+                        >
+                          <summary>{active && !message.content.trim() ? "思考中…" : "思考过程"}</summary>
+                          <div>{message.reasoning}</div>
+                        </details>
+                      ) : null}
                       <MarkdownMessage content={plain} interactive={message.role === "assistant"}
                         onSource={url => {
                           const evidence = message.evidence;

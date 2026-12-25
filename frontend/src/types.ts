@@ -171,6 +171,8 @@ export type DrawerId =
 export type ChatMessage = {
   role: "user" | "assistant" | "system";
   content: string;
+  // Live model reasoning stream (display-only, never persisted by the server).
+  reasoning?: string;
   avatarRole?: string;
   transient?: boolean;
   turnId?: string;
@@ -271,6 +273,7 @@ export type RuntimeSettingsResponse = {
     deep_research_sensitivity?: "conservative" | "balanced" | "eager";
     attachment_vision_enabled?: boolean;
     enter_to_send?: boolean;
+    show_model_reasoning?: boolean;
   };
   options: {
     roles: RuntimeOption[];

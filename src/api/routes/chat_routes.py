@@ -265,7 +265,10 @@ async def chat_stream_endpoint(
             raise
 
         reply_parts: list[str] = []
-        stream = service.stream_async(prepared)
+        reasoning_queue: asyncio.Queue[str] = asyncio.Queue()
+        stream = service.stream_async(
+            prepared, on_reasoning=reasoning_queue.put_nowait
+        )
         buffered_validation = answer_validation_active(prepared)
         cancel_poll = (
             _make_cancel_poll(
@@ -314,14 +317,20 @@ async def chat_stream_endpoint(
                 if preview and not buffered_validation:
                     reply_parts.append(preview)
                     yield sse_event("token", {"text": preview})
-            async for token in _tokens_until_disconnected(
+            async for kind, payload in _stream_events_until_disconnected(
                 stream,
                 None if finish_on_disconnect else http_request,
+                reasoning_queue=reasoning_queue,
                 cancel_poll=cancel_poll,
             ):
-                reply_parts.append(token)
+                if kind == "reasoning":
+                    # Display-only live stream: never persisted, never part of
+                    # the candidate answer, citations or publication gate.
+                    yield sse_event("reasoning", {"text": payload})
+                    continue
+                reply_parts.append(payload)
                 if not buffered_validation:
-                    yield sse_event("token", {"text": token})
+                    yield sse_event("token", {"text": payload})
 
             # A provider stream may end without yielding when cancellation won
             # the generation-start CAS. Durable cancellation outranks the
@@ -711,16 +720,34 @@ def _settle_disconnected_preparation(
     asyncio.create_task(settle())
 
 
-async def _tokens_until_disconnected(
+async def _stream_events_until_disconnected(
     stream: AsyncIterator[str],
     request: Request | None,
     *,
+    reasoning_queue: asyncio.Queue[str] | None = None,
     poll_interval: float = 0.05,
     cancel_poll: Any = None,
-) -> AsyncIterator[str]:
-    """Wait for provider tokens while keeping client disconnects and cancellation observable."""
+) -> AsyncIterator[tuple[str, str]]:
+    """Yield live reasoning and answer events while disconnects/cancel stay observable.
+
+    ``reasoning_queue`` receives provider reasoning deltas through the
+    ``on_reasoning`` callback. Reasoning is drained between waits so it can be
+    shown during a long thinking phase before any answer token arrives.
+    """
+
+    def pending_reasoning() -> list[str]:
+        if reasoning_queue is None:
+            return []
+        items: list[str] = []
+        while True:
+            try:
+                items.append(reasoning_queue.get_nowait())
+            except asyncio.QueueEmpty:
+                return items
 
     while True:
+        for text in pending_reasoning():
+            yield ("reasoning", text)
         next_token: asyncio.Task[str] = asyncio.create_task(
             _next_stream_token(stream)
         )
@@ -729,6 +756,8 @@ async def _tokens_until_disconnected(
                 done, _ = await asyncio.wait({next_token}, timeout=poll_interval)
                 if done:
                     break
+                for text in pending_reasoning():
+                    yield ("reasoning", text)
                 if cancel_poll is not None and cancel_poll():
                     next_token.cancel()
                     with suppress(asyncio.CancelledError):
@@ -740,9 +769,14 @@ async def _tokens_until_disconnected(
                         await next_token
                     raise _ClientDisconnected
             try:
-                yield next_token.result()
+                token = next_token.result()
             except StopAsyncIteration:
+                for text in pending_reasoning():
+                    yield ("reasoning", text)
                 return
+            for text in pending_reasoning():
+                yield ("reasoning", text)
+            yield ("token", token)
         finally:
             if not next_token.done():
                 next_token.cancel()

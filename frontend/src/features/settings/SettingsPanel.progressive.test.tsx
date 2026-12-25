@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiSnapshot, ChatSettings, RagSettings } from "../../types";
+import { saveRuntimeSettings } from "../../api";
 import { SettingsPanel } from "./SettingsPanel";
 
 vi.mock("../../api", () => ({
@@ -80,6 +81,18 @@ describe("SettingsPanel progressive disclosure", () => {
     expect(screen.getByRole("combobox", { name: "个人记忆读取范围", hidden: true })).not.toBeVisible();
     expect(screen.getByRole("combobox", { name: "检索方式", hidden: true })).not.toBeVisible();
     expect(screen.getByRole("textbox", { name: "本会话微调", hidden: true })).not.toBeVisible();
+  });
+
+  it("saves the model reasoning display toggle", async () => {
+    renderPanel();
+    const toggle = screen.getByRole("checkbox", { name: "显示模型思考过程" });
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(saveRuntimeSettings).toHaveBeenCalledWith({ show_model_reasoning: true }),
+    );
   });
 
   it("keeps all existing engineering controls reachable after opening advanced settings", () => {

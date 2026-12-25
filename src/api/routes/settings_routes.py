@@ -155,6 +155,8 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
             CLOUD_CONTEXT_POLICIES,
             "cloud_context_policy",
         )
+    if request.show_model_reasoning is not None:
+        frontend_settings["show_model_reasoning"] = request.show_model_reasoning
     write_frontend_settings(frontend_settings)
 
     if request.relationship_mode is not None:
