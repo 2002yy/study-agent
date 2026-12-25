@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Response
 
-from src.api.errors import bad_request, conflict, forbidden, unavailable
+from src.api.errors import bad_request, conflict, forbidden, not_found, unavailable
 from src.api.models.common import MemoryAvailabilityResponse
 from src.api.models.memory import (
     PersonalNote, PersonalNoteChange, PersonalNotes,
@@ -41,10 +41,10 @@ def get_memory_status(context_mode: str | None = None) -> MemoryStatusResponse:
     from src.application.helpers import resolve_context_mode
 
     if context_mode and context_mode not in CONTEXT_FILE_GROUPS:
-        raise HTTPException(status_code=400, detail=f"Invalid context_mode: {context_mode}")
+        raise bad_request(f"Invalid context_mode: {context_mode}")
     resolved_context_mode = resolve_context_mode(context_mode, modes.context_mode)
     if resolved_context_mode not in CONTEXT_FILE_GROUPS:
-        raise HTTPException(status_code=400, detail=f"Invalid context_mode: {resolved_context_mode}")
+        raise bad_request(f"Invalid context_mode: {resolved_context_mode}")
     writable = is_memory_write_allowed(modes)
     file_names = list(dict.fromkeys(CONTEXT_FILE_GROUPS["archive"]))
     files = [memory_file_row(name) for name in file_names]
@@ -71,7 +71,7 @@ def create_memory_run(
             service.create([update.model_dump() for update in request.updates])
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
 
 
 @router.get("/memory-runs", response_model=MemoryRunListResponse)
@@ -92,7 +92,7 @@ def get_memory_run(
     try:
         return _run_response(service.get(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.post("/memory-runs/{run_id}/commit", response_model=MemoryRunResponse)
@@ -103,7 +103,7 @@ def commit_memory_run(
     try:
         return _run_response(service.commit(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
 
 @router.get("/memory/availability", response_model=MemoryAvailabilityResponse)
