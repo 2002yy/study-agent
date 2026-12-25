@@ -13,6 +13,15 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock("../../api", () => ({
   saveRuntimeSettings: vi.fn().mockResolvedValue({}),
   checkSearchProviderHealth: apiMocks.checkSearchProviderHealth,
+  loadReasoningStorage: vi.fn().mockResolvedValue({
+    chat_turns: 0,
+    group_messages: 0,
+    chat_reasoning_bytes: 0,
+    group_reasoning_bytes: 0,
+    reasoning_bytes: 0,
+    database_bytes: 0,
+  }),
+  clearReasoningStorage: vi.fn(),
 }));
 
 const snapshot = {

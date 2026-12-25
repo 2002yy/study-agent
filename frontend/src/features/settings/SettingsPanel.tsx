@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, CheckCircle2, Database, Loader2, SearchCheck, Settings, SlidersHorizontal } from "lucide-react";
 
-import { checkSearchProviderHealth, saveRuntimeSettings } from "../../api";
+import {
+  checkSearchProviderHealth,
+  clearReasoningStorage,
+  loadReasoningStorage,
+  saveRuntimeSettings,
+} from "../../api";
 import { humanizeUiError, labelFor } from "../../utils/uiLabels";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { StatusDot } from "../../components/StatusDot";
@@ -14,6 +19,7 @@ import type {
   ChatResponse,
   ChatSettings,
   RagSettings,
+  ReasoningStorageStats,
   RoleResponse,
   SearchProviderHealthItem,
   SearchProviderHealthResponse,
@@ -95,6 +101,19 @@ function ComposerSendKeySettings({
   );
 }
 
+function formatStorageSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+const RETENTION_OPTIONS = [
+  [0, "永久保留"],
+  [7, "保留 7 天"],
+  [30, "保留 30 天"],
+  [90, "保留 90 天"],
+] as const;
+
 // Display-only opt-in: stream the model's reasoning beside the live answer.
 function ModelReasoningSettings({
   runtimeSettings,
@@ -108,11 +127,35 @@ function ModelReasoningSettings({
   const settings = asRecord(asRecord(runtimeSettings).settings);
   const [showReasoning, setShowReasoning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [storage, setStorage] = useState<ReasoningStorageStats | null>(null);
+  const [storageError, setStorageError] = useState("");
+  const [isClearing, setIsClearing] = useState(false);
+  const [clearNote, setClearNote] = useState("");
+
+  const retention =
+    typeof settings.reasoning_retention_days === "number"
+      ? settings.reasoning_retention_days
+      : 0;
 
   useEffect(() => {
     setShowReasoning(settings.show_model_reasoning === true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.show_model_reasoning]);
+
+  const loadStorage = async () => {
+    try {
+      const stats = await loadReasoningStorage();
+      setStorage(stats);
+      setStorageError("");
+    } catch {
+      setStorageError("暂时无法读取思考过程占用。");
+    }
+  };
+
+  useEffect(() => {
+    void loadStorage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const update = async (checked: boolean) => {
     setShowReasoning(checked);
@@ -122,6 +165,41 @@ function ModelReasoningSettings({
       await onSaved();
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const updateRetention = async (days: number) => {
+    setIsSaving(true);
+    setClearNote("");
+    try {
+      await saveRuntimeSettings({ reasoning_retention_days: days });
+      await loadStorage();
+      await onSaved();
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const clearAll = async () => {
+    if (
+      !window.confirm(
+        "清除所有会话中保存的模型思考过程？回答正文、引用和群聊消息都会保留。",
+      )
+    ) {
+      return;
+    }
+    setIsClearing(true);
+    setClearNote("");
+    try {
+      const result = await clearReasoningStorage();
+      setStorage(result.stats);
+      setClearNote(
+        `已清除 ${result.chat_turns_cleared + result.group_messages_cleared} 条思考记录，释放约 ${formatStorageSize(result.bytes_cleared)}${result.vacuumed ? "（已整理数据库）" : "（未整理数据库）"}。`,
+      );
+    } catch {
+      setClearNote("清除失败，请稍后重试。");
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -145,6 +223,38 @@ function ModelReasoningSettings({
           ? "当前：单聊回答旁会显示「思考」折叠栏，点击箭头或标题展开；思考过程随回答保存在本机会话中。"
           : "当前：只显示最终回答。开启后，每个回答旁可用「思考」折叠栏展开模型思考过程。"}
       </small>
+
+      <label className="field-row reasoning-retention-row">
+        <span>历史思考保留</span>
+        <select
+          aria-label="思考过程保留期限"
+          disabled={disabled || isSaving}
+          onChange={(event) => void updateRetention(Number(event.target.value))}
+          value={retention}
+        >
+          {RETENTION_OPTIONS.map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </label>
+      <small className="field-hint">
+        超过期限的思考过程会在启动、修改设置或打开这里时自动清除；回答正文和引用不会删除。
+      </small>
+      {storage ? (
+        <small className="field-hint reasoning-storage-summary">
+          单聊 {storage.chat_turns} 条 · 群聊 {storage.group_messages} 条 · 思考文本约 {formatStorageSize(storage.reasoning_bytes)} · 数据库约 {formatStorageSize(storage.database_bytes)}
+        </small>
+      ) : null}
+      {storageError ? <small className="field-hint" role="alert">{storageError}</small> : null}
+      <button
+        className="ghost-action compact reasoning-clear-button"
+        disabled={disabled || isClearing || !storage || storage.reasoning_bytes === 0}
+        onClick={() => void clearAll()}
+        type="button"
+      >
+        {isClearing ? "正在清除…" : "清除历史思考过程"}
+      </button>
+      {clearNote ? <small className="field-hint" role="status">{clearNote}</small> : null}
     </section>
   );
 }

@@ -57,6 +57,8 @@ DEFAULT_FRONTEND_SETTINGS = {
     "enter_to_send": True,
     # Display-only opt-in: stream the provider's reasoning_content live.
     "show_model_reasoning": False,
+    # Days to keep stored reasoning; 0 keeps it until the user clears it.
+    "reasoning_retention_days": 0,
 }
 
 ROLE_DESCRIPTIONS = {
@@ -152,6 +154,11 @@ def _normalize_frontend_settings(settings: dict[str, Any]) -> dict[str, Any]:
     normalized["show_model_reasoning"] = (
         settings.get("show_model_reasoning", normalized["show_model_reasoning"]) is True
     )
+    retention = settings.get(
+        "reasoning_retention_days", normalized["reasoning_retention_days"]
+    )
+    if type(retention) is int and 0 <= retention <= 3650:
+        normalized["reasoning_retention_days"] = retention
     return normalized
 
 

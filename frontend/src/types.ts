@@ -276,6 +276,7 @@ export type RuntimeSettingsResponse = {
     attachment_vision_enabled?: boolean;
     enter_to_send?: boolean;
     show_model_reasoning?: boolean;
+    reasoning_retention_days?: number;
   };
   options: {
     roles: RuntimeOption[];
@@ -291,6 +292,30 @@ export type RuntimeSettingsResponse = {
   };
   runtime_profile: Record<string, unknown>;
   warnings: string[];
+};
+
+export type ReasoningStorageStats = {
+  chat_turns: number;
+  group_messages: number;
+  chat_reasoning_bytes: number;
+  group_reasoning_bytes: number;
+  reasoning_bytes: number;
+  database_bytes: number;
+  oldest_created_at?: string | null;
+  retention_days?: number;
+  pruned?: {
+    chat_turns_cleared: number;
+    group_messages_cleared: number;
+    bytes_cleared: number;
+  } | null;
+};
+
+export type ReasoningClearResponse = {
+  chat_turns_cleared: number;
+  group_messages_cleared: number;
+  bytes_cleared: number;
+  vacuumed: boolean;
+  stats: ReasoningStorageStats;
 };
 
 export type RoleResponse = {

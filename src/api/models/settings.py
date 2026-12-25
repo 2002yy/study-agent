@@ -29,6 +29,9 @@ class RuntimeSettingsPatch(BaseModel):
     show_model_reasoning: bool | None = Field(default=None, strict=True)
     enter_to_send: bool | None = Field(default=None, strict=True)
     attachment_vision_enabled: bool | None = Field(default=None, strict=True)
+    reasoning_retention_days: int | None = Field(
+        default=None, ge=0, le=3650, strict=True
+    )
 
 
 class RuntimeSettingsResponse(BaseModel):
@@ -36,3 +39,23 @@ class RuntimeSettingsResponse(BaseModel):
     options: dict
     runtime_profile: dict
     warnings: list[str]
+
+
+class ReasoningStorageStatsResponse(BaseModel):
+    chat_turns: int = 0
+    group_messages: int = 0
+    chat_reasoning_bytes: int = 0
+    group_reasoning_bytes: int = 0
+    reasoning_bytes: int = 0
+    database_bytes: int = 0
+    oldest_created_at: str | None = None
+    retention_days: int = 0
+    pruned: dict | None = None
+
+
+class ReasoningClearResponse(BaseModel):
+    chat_turns_cleared: int = 0
+    group_messages_cleared: int = 0
+    bytes_cleared: int = 0
+    vacuumed: bool = False
+    stats: ReasoningStorageStatsResponse

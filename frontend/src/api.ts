@@ -12,6 +12,8 @@ import type {
   MemoryUpdate,
   WebLookupRunResponse,
   RagSettings,
+  ReasoningClearResponse,
+  ReasoningStorageStats,
   RagStatusResponse,
   RagRunResponse,
   KnowledgeDocumentListResponse,
@@ -297,6 +299,16 @@ export async function saveRuntimeSettings(payload: Partial<RuntimeSettingsRespon
   return requestJson<RuntimeSettingsResponse>("/runtime/settings", {
     method: "PATCH",
     body: JSON.stringify(payload)
+  });
+}
+
+export async function loadReasoningStorage(): Promise<ReasoningStorageStats> {
+  return requestJson<ReasoningStorageStats>("/runtime/reasoning-storage");
+}
+
+export async function clearReasoningStorage(): Promise<ReasoningClearResponse> {
+  return requestJson<ReasoningClearResponse>("/runtime/reasoning-storage/clear", {
+    method: "POST"
   });
 }
 
