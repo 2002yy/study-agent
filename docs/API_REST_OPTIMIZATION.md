@@ -23,6 +23,7 @@
 - `GET /knowledge-base/documents`、`GET/PATCH/DELETE /knowledge-base/documents/{id}`
 - `GET /sessions`、`POST /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}/title`
 - `GET/PATCH /memory/personal`、`DELETE /sessions/{id}/memory-consent`
+- `GET /wechat/messages`、`POST /wechat/threads`、`PATCH /wechat/threads/{id}`
 - `GET/PUT /sessions/{id}/interactive-state`
 - `POST/GET /research-runs`、`GET /research-runs/{id}`
 - `POST/GET /rag-runs`、`GET /rag-runs/{id}`
@@ -36,8 +37,8 @@
 | P1 | `POST /sessions/new` | 集合外造 `/new` 路径 | `POST /sessions`，旧路径兼容别名 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
 | P1 | `GET/POST /memory/personal` | 更新用 POST 整体提交语义不清 | 更新改为 `PATCH /memory/personal`，旧 POST 兼容 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
 | P1 | `POST /sessions/{id}/memory-consent/revoke` | 撤销授权是动作路径 | `DELETE /sessions/{id}/memory-consent`，旧路径兼容 | **Slice 2 已完成**（PR #893 `0fc82eab`） |
-| P2 | `POST /wechat/search` | 只读搜索用 POST | `GET /wechat/messages?keyword=&limit=`，旧路径兼容 | Slice 3 待做 |
-| P2 | `POST /wechat/reset`、`POST /wechat/mark-read` | 动词路径、语义混合 | 新建群聊/已读游标资源化，旧路径兼容 | Slice 3 待做 |
+| P2 | `POST /wechat/search` | 只读搜索用 POST | `GET /wechat/messages?keyword=&limit=`，旧路径兼容 | **Slice 3 已完成**（PR #894 `335677e0`） |
+| P2 | `POST /wechat/reset`、`POST /wechat/mark-read` | 动词路径、语义混合 | 新建群聊/已读游标资源化，旧路径兼容 | **Slice 3 已完成**（PR #894 `335677e0`） |
 | P2 | `POST /memory-runs/{id}/commit` | 状态推进写成动作 | 评估 `PATCH` 或文档明确动作例外 | 待评估 |
 
 ### 保留动作风格（不强改）
