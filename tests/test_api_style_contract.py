@@ -1,0 +1,52 @@
+"""API style helpers and typed response contracts."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from src.api import app
+from src.api.errors import (
+    bad_request,
+    conflict,
+    forbidden,
+    not_found,
+    unavailable,
+    upstream_timeout,
+)
+
+
+def test_error_helpers_use_consistent_status_codes():
+    assert not_found("x").status_code == 404
+    assert conflict("x").status_code == 409
+    assert bad_request("x").status_code == 400
+    assert forbidden("x").status_code == 403
+    assert upstream_timeout("x").status_code == 504
+    assert unavailable("x").status_code == 503
+    assert not_found("x").detail == "x"
+
+
+def test_typed_response_models_are_published_in_openapi():
+    schemas = app.openapi()["paths"]
+    abandon = schemas["/sessions/{session_id}/turns/{turn_id}/abandon"]["post"]
+    revoke = schemas["/sessions/{session_id}/memory-consent/revoke"]["post"]
+    memory = schemas["/memory/availability"]["get"]
+    archive_queue = schemas["/sessions/{session_id}/archive-queue"]["delete"]
+    revalidate = schemas["/sessions/{session_id}/claims/{claim_id}/revalidate"]["post"]
+
+    for operation, model_name in (
+        (abandon, "AbandonTurnResponse"),
+        (revoke, "MemoryConsentRevokeResponse"),
+        (memory, "MemoryAvailabilityResponse"),
+        (archive_queue, "CancelArchiveQueueResponse"),
+        (revalidate, "RevalidateClaimResponse"),
+    ):
+        ref = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+        assert ref.endswith("/" + model_name), (operation, ref)
+
+
+def test_memory_availability_returns_typed_boolean(runtime_test_context):
+    client = TestClient(app)
+    response = client.get("/memory/availability?context_mode=light")
+    assert response.status_code == 200
+    assert set(response.json()) == {"available"}
+    assert isinstance(response.json()["available"], bool)

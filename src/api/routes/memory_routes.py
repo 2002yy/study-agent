@@ -7,6 +7,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
+from src.api.errors import bad_request, conflict, forbidden, unavailable
+from src.api.models.common import MemoryAvailabilityResponse
 from src.api.models.memory import (
     PersonalNote, PersonalNoteChange, PersonalNotes,
     MemoryRunCreateRequest,
@@ -104,8 +106,8 @@ def commit_memory_run(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.get("/memory/availability")
-def memory_availability(response: Response, context_mode: str | None = None) -> dict[str, bool]:
+@router.get("/memory/availability", response_model=MemoryAvailabilityResponse)
+def memory_availability(response: Response, context_mode: str | None = None) -> MemoryAvailabilityResponse:
     """Only check file metadata before consent. Never fetch note text for this prompt."""
     from src import memory
     from src.application.helpers import resolve_context_mode
@@ -116,7 +118,8 @@ def memory_availability(response: Response, context_mode: str | None = None) -> 
     files = [memory.MEMORY_DIR / name for name in memory.CONTEXT_FILE_GROUPS.get(scope, [])]
     if scope in {"light", "deep", "archive"}:
         files.append(note_path())
-    return {"available": any(not path.is_symlink() and path.is_file() and path.stat().st_size > 0 for path in files)}
+    available = any(not path.is_symlink() and path.is_file() and path.stat().st_size > 0 for path in files)
+    return MemoryAvailabilityResponse(available=available)
 
 
 @router.get("/memory/personal", response_model=PersonalNotes)
@@ -128,7 +131,7 @@ def personal_notes(response: Response) -> PersonalNotes:
     try:
         revision, notes = read_notes()
     except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=409, detail="无法读取共同记忆，原文件已保留。") from exc
+        raise conflict("无法读取共同记忆，原文件已保留。") from exc
     modes = load_runtime_modes()
     return PersonalNotes(
         association_enabled=load_frontend_settings().get("memory_association") is True,
@@ -155,10 +158,10 @@ def update_personal_note(
             )
             return personal_notes(response)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="当前记忆只读。") from exc
+        raise forbidden("当前记忆只读。") from exc
     except FileExistsError as exc:
-        raise HTTPException(status_code=409, detail="记忆已变化，请重新打开。") from exc
+        raise conflict("记忆已变化，请重新打开。") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail="请检查话题、内容及重复项。") from exc
+        raise bad_request("请检查话题、内容及重复项。") from exc
     except OSError as exc:
-        raise HTTPException(status_code=503, detail="未能写入共同记忆。") from exc
+        raise unavailable("未能写入共同记忆。") from exc

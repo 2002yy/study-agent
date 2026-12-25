@@ -11,6 +11,7 @@ from typing import Annotated, AsyncIterator
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from src.api.errors import conflict, not_found
 from src.api.models.wechat import (
     WechatMessageRequest,
     WechatMessageResponse,
@@ -46,7 +47,7 @@ def get_wechat_state(
     try:
         return WechatStateResponse(**service.get_state(group_thread_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.post("/wechat/threads", response_model=WechatStateResponse)
@@ -59,7 +60,7 @@ def reset_wechat_state_endpoint(
         created = service.reset(group_thread_id)
         return WechatStateResponse(**service.get_state(created.id))
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
 
 @router.patch("/wechat/threads/{group_thread_id}", response_model=WechatStateResponse)
@@ -71,7 +72,7 @@ def mark_wechat_thread_read_endpoint(
         thread = service.mark_read(group_thread_id)
         return WechatStateResponse(**service.get_state(thread.id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.post("/wechat/mark-read", response_model=WechatStateResponse, deprecated=True)
@@ -85,7 +86,7 @@ def mark_wechat_read_endpoint(
         thread = service.mark_read(target)
         return WechatStateResponse(**service.get_state(thread.id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.post("/wechat/opening", response_model=WechatStateResponse)
@@ -107,7 +108,7 @@ def create_wechat_opening(
         )
         return WechatStateResponse(**service.get_state(thread.id))
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
 
 @router.post("/wechat/message", response_model=WechatMessageResponse)
@@ -337,7 +338,7 @@ def _search_wechat(
     try:
         results = service.search(group_thread_id, keyword, max_results)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     return WechatSearchResponse(keyword=keyword, results=results)
 
 
