@@ -8,7 +8,7 @@ from threading import Event
 import time
 from typing import Annotated, AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from src.api.errors import conflict, not_found
@@ -390,4 +390,4 @@ def _prepare(request: WechatMessageRequest, service: GroupChatService):
             rag_min_score=request.rag_min_score,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc

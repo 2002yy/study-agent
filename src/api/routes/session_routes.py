@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from src.api.errors import conflict, not_found
 from src.api.models.common import (
@@ -63,17 +63,17 @@ def start_review_prompt(
     session_service: SessionServiceDependency,
 ) -> StartReviewPromptResponse:
     if session_service.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     try:
         turn = service.start_review_prompt(
             session_id, revision_id, turn_id=request.turn_id, operation_id=request.operation_id
         )
     except ReviewUnavailable as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     except TurnCancelled as exc:
-        raise HTTPException(status_code=409, detail="Review prompt cancelled") from exc
+        raise conflict("Review prompt cancelled") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     return StartReviewPromptResponse(
         thread_id=session_id, prompt_turn_id=turn.id, question=turn.assistant_message,
         status="completed",
@@ -90,7 +90,7 @@ def get_learning_reviews(
     due_only: bool = False,
 ) -> LearningReviewPageResponse:
     if session_service.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     return LearningReviewPageResponse(
         **service.build(session_id, limit=limit, offset=offset, due_only=due_only).to_dict()
     )
@@ -107,15 +107,15 @@ def preview_review_prompt(
     session_service: SessionServiceDependency,
 ) -> ReviewPromptPreviewResponse:
     if session_service.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     try:
         return ReviewPromptPreviewResponse(
             **service.preview_prompt(session_id, revision_id).to_dict()
         )
     except ReviewUnavailable as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
 
 
 @router.get("/sessions", response_model=SessionListResponse)
@@ -145,7 +145,7 @@ def get_session_detail(
 ) -> SessionDetailResponse:
     detail = service.get_session(session_id)
     if detail is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     return SessionDetailResponse(**detail)
 
 
@@ -166,7 +166,7 @@ def get_learning_resume(
     # never fall back to legacy learning_state, even if all Goals are terminal.
     detail = service.get_session(session_id)
     if detail is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     navigation = detail.get("navigation")
     return resume_service.build(
         session_id,
@@ -186,7 +186,7 @@ def get_learner_model_snapshot(
     """Expose the bounded learner-model projection without adding a write owner."""
 
     if session_service.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     return LearnerModelSnapshotResponse(
         **learner_model_service.build(session_id).to_dict()
     )
@@ -238,7 +238,7 @@ def update_session_title(
     try:
         session = service.rename_session(session_id, request.title)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     return SessionTitleUpdateResponse(session=session)
 
 
@@ -253,7 +253,7 @@ def archive_session(
     try:
         outcome = service.request_archive(session_id)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     if outcome.get("status") == "queued":
         # G12 decision 15: persisted server-side; executes when the cancelled
         # operation settles (or on restart via the startup sweep).
@@ -266,9 +266,9 @@ def archive_session(
         )
     thread = service.repository.get_chat_thread(session_id)
     if thread is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise not_found("Session not found")
     if thread.status != "archived":
-        raise HTTPException(status_code=404, detail="Session has no messages to archive")
+        raise not_found("Session has no messages to archive")
     return SessionArchiveResponse(
         session_id=thread.id,
         kind="archived",
