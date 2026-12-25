@@ -84,6 +84,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await region.getByRole("button", { name: "带着当前状态继续问" }).click();
         await expect(page.getByLabel("输入学习问题")).toHaveValue(/"volume":12/);
       } else {
+        await page.evaluate(() => document.fonts.ready);
+        const footer = region.locator(".interactive-footer");
+        const footerHeightBeforeSave = await footer.evaluate(el => el.getBoundingClientRect().height);
         await nested.locator("#frequency").fill("2");
         await nested.locator("#phase").fill("1.5707963267948966");
         await expect(nested.locator("#reading")).toHaveText("t = 0.000 s; x = 2.000");
@@ -101,6 +104,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
           return last?.playing === false && Number(last.time) > 0.05;
         }).toBe(true);
         await expect(region.getByRole("button", { name: "恢复上次状态" })).toBeVisible();
+        const footerHeightAfterSave = await footer.evaluate(el => el.getBoundingClientRect().height);
+        expect(Math.abs(footerHeightAfterSave - footerHeightBeforeSave)).toBeLessThanOrEqual(1);
         const pausedTime = Number(savedStates.at(-1)?.time);
         await checkPixels(inner);
         await nested.getByRole("button", { name: "播放", exact: true }).click();

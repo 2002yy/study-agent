@@ -7,7 +7,6 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| AF-013 | P3 | `frontend/src/features/answer-ui/InteractiveDocument.tsx` 页脚 | 首次状态保存响应到达后渲染「恢复上次状态」按钮，窄屏页脚换行引起页面 reflow（CI trace 中第二次播放点击因此落空；e2e 已在 PR #903 同步等待稳定） | 评估预留按钮空间/固定页脚布局或延后挂载，避免交互过程中的布局抖动 | open |
 | AF-003 | P2 | `D:\AgentGamePipeline\repos\3Dgame-p12-canonical\AGENTS.md`、`D:\AgentGamePipeline\repos\VectorBreach-godot\AGENTS.md` | 项目本地 AGENTS 未包含新增的“信任与守护 / 邻近发现必须记账”条款；全局 OpenCode/Codex/WorkBuddy 规则已覆盖 | 等项目工作树干净且授权后，把这两条加入项目本地契约；VectorBreach 当前有无关脏工作区，不触碰 | open |
 | AF-005 | P3 | `/wechat/opening` 及其他工作流动作端点 | 这些接口仍是 `POST /动作` 风格（流式/状态机动作例外） | 保持动作语义，确保幂等键与状态码；新接口遵循 `docs/API_STYLE.md` | accepted exception |
 | AF-006 | P2 | `C:\Users\Zhang\.agent-rules\GLOBAL_CORE.md` / `CODEX_CORE.md` 等全局规则 | 规则同步只能证明文本一致，不能证明模型实际遵守 | 用真实任务观察 + PR 检查“邻近发现”栏是否填写；发现遗漏时继续改规则 | open |
@@ -16,6 +15,7 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-013 | `frontend/src/features/answer-ui/interactiveDocument.css`、`frontend/e2e/acceptance/controlledThree.spec.ts` | 首次状态保存响应到达后渲染「恢复上次状态」按钮，窄屏页脚换行引起页面 reflow；PR #905 把页脚提示/更多按钮的窄容器断点从 335px 提前到 420px，窄屏页脚固定为两行布局、恢复按钮出现不再改变高度；`controlledThree` 增加保存前后页脚高度差 ≤1px 断言。本地 desktop `--repeat-each=3` 18 passed、`InteractiveDocument.test.tsx` 18 passed、`tsc -b` 通过 | resolved 2026-12-26 |
 | AF-009 | `frontend/e2e/acceptance/controlledThree.spec.ts`、`frontend/e2e/real-stack*.spec.ts`（CI browser job） | video notes 竞态由 PR #897 `3569330e` 修复（等新会话快照后再打开对话设置）；`controlledThree` 偶发超时由 PR #903 `ef00e1c6` 修复：artifact trace/video 证实暂停后 800ms 首次状态保存响应在第二次播放点击命中检测与派发之间渲染「恢复上次状态」按钮，页脚 reflow 导致点击落空（按钮仍为「播放」、无后续 PUT、`spec.ts:98` 超时）；测试改为等待暂停态保存与恢复按钮可见后再点击，并等待第二次暂停保存时间前进。本地 desktop `--repeat-each=3` 18 passed，PR CI run `51828247536` 全绿（browser 17m42s pass）；剩余产品侧页脚 reflow 另记 AF-013 | resolved 2026-12-26 |
 | AF-001 | `src/api/routes/*.py`、`src/application/document_reading.py`、`src/api/errors.py` | 固定状态码路由已由 #898/#899 迁到 helper；剩余 7 处动态透传/499 由 `ReadingUnavailable.category` + `reading_unavailable(exc)` 和 `client_closed(detail)` 统一收敛，路由不再直接 `raise HTTPException` | resolved 2026-12-26 |
 | AF-007 | `C:\Users\Zhang\.agent-rules\GLOBAL_CORE.md` 与 OpenCode/WorkBuddy 目标 | 目标里存在 `D:\video` 规则段而源文件缺失，第一次同步会删除该段；已把该段补回源文件并重新同步，三端哈希核对一致 | resolved 2026-12-25 |
