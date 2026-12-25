@@ -8,7 +8,7 @@ from threading import Event
 import time
 from typing import Annotated, AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from src.api.models.wechat import (
@@ -49,7 +49,8 @@ def get_wechat_state(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/wechat/reset", response_model=WechatStateResponse)
+@router.post("/wechat/threads", response_model=WechatStateResponse)
+@router.post("/wechat/reset", response_model=WechatStateResponse, deprecated=True)
 def reset_wechat_state_endpoint(
     service: GroupServiceDependency,
     group_thread_id: str | None = None,
@@ -61,7 +62,19 @@ def reset_wechat_state_endpoint(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/wechat/mark-read", response_model=WechatStateResponse)
+@router.patch("/wechat/threads/{group_thread_id}", response_model=WechatStateResponse)
+def mark_wechat_thread_read_endpoint(
+    group_thread_id: str,
+    service: GroupServiceDependency,
+) -> WechatStateResponse:
+    try:
+        thread = service.mark_read(group_thread_id)
+        return WechatStateResponse(**service.get_state(thread.id))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/wechat/mark-read", response_model=WechatStateResponse, deprecated=True)
 def mark_wechat_read_endpoint(
     service: GroupServiceDependency,
     group_thread_id: str | None = None,
@@ -314,18 +327,46 @@ async def _next_wechat_stream_token(stream: AsyncIterator[str]) -> str:
     return await anext(stream)
 
 
-@router.post("/wechat/search", response_model=WechatSearchResponse)
+def _search_wechat(
+    service: GroupChatService,
+    *,
+    keyword: str,
+    max_results: int,
+    group_thread_id: str | None,
+) -> WechatSearchResponse:
+    try:
+        results = service.search(group_thread_id, keyword, max_results)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return WechatSearchResponse(keyword=keyword, results=results)
+
+
+@router.get("/wechat/messages", response_model=WechatSearchResponse)
+def list_wechat_messages_endpoint(
+    service: GroupServiceDependency,
+    keyword: str = Query(min_length=1),
+    max_results: int = Query(default=10, ge=1, le=50),
+    group_thread_id: str | None = None,
+) -> WechatSearchResponse:
+    return _search_wechat(
+        service,
+        keyword=keyword,
+        max_results=max_results,
+        group_thread_id=group_thread_id,
+    )
+
+
+@router.post("/wechat/search", response_model=WechatSearchResponse, deprecated=True)
 def search_wechat_endpoint(
     request: WechatSearchRequest,
     service: GroupServiceDependency,
 ) -> WechatSearchResponse:
-    try:
-        results = service.search(
-            request.group_thread_id, request.keyword, request.max_results
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return WechatSearchResponse(keyword=request.keyword, results=results)
+    return _search_wechat(
+        service,
+        keyword=request.keyword,
+        max_results=request.max_results,
+        group_thread_id=request.group_thread_id,
+    )
 
 
 def _prepare(request: WechatMessageRequest, service: GroupChatService):
