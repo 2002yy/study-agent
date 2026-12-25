@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from src.api.errors import bad_gateway, conflict, not_found, unprocessable_entity
 from src.api.models.github import (
     GitHubPRReviewContextQueryRequest,
     GitHubSnapshotResultResponse,
@@ -36,24 +37,20 @@ GitHubWorkItemServiceDependency = Annotated[
 ]
 
 
-def _http_error(result: dict) -> HTTPException:
+def _http_error(result: dict):
     status = str(result.get("status") or "")
+    detail = {
+        "error": str(result.get("error") or "GitHub review context failed"),
+        "status": status,
+        "result": result,
+    }
     if status == "ambiguous":
-        code = 409
-    elif status in {"invalid", "invalid_ref", "unresolved_ref"}:
-        code = 422
-    elif status == "not_found":
-        code = 404
-    else:
-        code = 502
-    return HTTPException(
-        status_code=code,
-        detail={
-            "error": str(result.get("error") or "GitHub review context failed"),
-            "status": status,
-            "result": result,
-        },
-    )
+        return conflict(detail)
+    if status in {"invalid", "invalid_ref", "unresolved_ref"}:
+        return unprocessable_entity(detail)
+    if status == "not_found":
+        return not_found(detail)
+    return bad_gateway(detail)
 
 
 @router.post(

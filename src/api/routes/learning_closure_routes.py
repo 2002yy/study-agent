@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
+from src.api.errors import conflict, not_found
 from src.api.models.learning_closure import (
     LearningClosureRunListResponse,
     LearningClosureRunResponse,
@@ -30,10 +31,9 @@ def _response(
     return LearningClosureRunResponse(**service.response_payload(run))
 
 
-def _not_found_or_conflict(exc: ValueError) -> HTTPException:
+def _not_found_or_conflict(exc: ValueError):
     detail = str(exc)
-    status = 404 if "not found" in detail.lower() else 409
-    return HTTPException(status_code=status, detail=detail)
+    return not_found(detail) if "not found" in detail.lower() else conflict(detail)
 
 
 @router.post(
@@ -47,7 +47,7 @@ def create_learning_closure_run(
     try:
         return _response(service, service.create_and_execute(session_id))
     except LearningClosureNotEligible as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     except ValueError as exc:
         raise _not_found_or_conflict(exc) from exc
 

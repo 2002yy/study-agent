@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
+from src.api.errors import bad_request, not_found, unavailable
 from src.api.models.rag import (
     KnowledgeDocumentDeleteResponse,
     KnowledgeDocumentEvidenceStatusRequest,
@@ -92,9 +93,9 @@ def create_rag_index_run(
             overlap_chars=request.overlap_chars,
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
 
     return _run_response(run)
 
@@ -103,7 +104,7 @@ async def _save_uploads(files: list[UploadFile]):
     from src.application import helpers
 
     if not files:
-        raise HTTPException(status_code=400, detail="No files uploaded")
+        raise bad_request("No files uploaded")
     upload_dir = helpers.RAG_UPLOAD_DIR_DEFAULT
     upload_dir.mkdir(parents=True, exist_ok=True)
     candidates = [
@@ -141,13 +142,13 @@ async def _create_upload_run(
     overlap_chars: int,
 ) -> RagRunResponse:
     if max_chars <= 0 or max_chars > 10_000:
-        raise HTTPException(status_code=400, detail="max_chars out of range")
+        raise bad_request("max_chars out of range")
     if overlap_chars < 0 or overlap_chars > 5_000:
-        raise HTTPException(status_code=400, detail="overlap_chars out of range")
+        raise bad_request("overlap_chars out of range")
     try:
         saved_paths = await _save_uploads(files)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
     try:
         run = service.index(
             saved_paths,
@@ -157,7 +158,7 @@ async def _create_upload_run(
             overlap_chars=overlap_chars,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
     return _run_response(run)
 
 
@@ -200,9 +201,9 @@ def create_rag_query_run(
             index_path=_index_path(request.index_path),
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="RAG index not found") from exc
+        raise not_found("RAG index not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
     return _run_response(run)
 
 
@@ -228,7 +229,7 @@ def get_rag_run(
     try:
         return _run_response(service.get(run_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
 
 
 @router.get(
@@ -284,11 +285,11 @@ def set_knowledge_base_document_evidence_status(
             )
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="RAG index not found") from exc
+        raise not_found("RAG index not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise unavailable(str(exc)) from exc
 
 
 @router.delete(
@@ -308,11 +309,11 @@ def delete_knowledge_base_document(
             )
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="RAG index not found") from exc
+        raise not_found("RAG index not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise not_found(str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise unavailable(str(exc)) from exc
 
 
 @router.post("/rag/local-knowledge", response_model=LocalKnowledgeResponse)

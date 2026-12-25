@@ -10,6 +10,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from src.api.errors import bad_request, conflict, not_found, payload_too_large
+
 from src.application.runtime_repository import (
     get_session_attachment_service,
 )
@@ -107,9 +109,9 @@ async def upload_session_attachment(
             content_type=file.content_type or "",
         )
     except AttachmentLimitError as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise payload_too_large(str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise bad_request(str(exc)) from exc
     return _response(attachment)
 
 
@@ -163,10 +165,7 @@ def delete_session_attachment(
     service: SessionAttachmentServiceDependency,
 ) -> AttachmentDeleteResponse:
     if service.repository.get(attachment_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Session attachment not found: {attachment_id}",
-        )
+        raise not_found(f"Session attachment not found: {attachment_id}")
     service.delete_attachment(attachment_id)
     return AttachmentDeleteResponse(deleted=True, attachment_id=attachment_id)
 
@@ -180,14 +179,11 @@ def retry_session_attachment(
     service: SessionAttachmentServiceDependency,
 ) -> SessionAttachmentResponse:
     if service.repository.get(attachment_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Session attachment not found: {attachment_id}",
-        )
+        raise not_found(f"Session attachment not found: {attachment_id}")
     try:
         attachment = service.retry(attachment_id)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     return _response(attachment)
 
 
@@ -200,14 +196,11 @@ def promote_session_attachment(
     service: SessionAttachmentServiceDependency,
 ) -> AttachmentPromoteResponse:
     if service.repository.get(attachment_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Session attachment not found: {attachment_id}",
-        )
+        raise not_found(f"Session attachment not found: {attachment_id}")
     try:
         result = service.promote(attachment_id)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise conflict(str(exc)) from exc
     return AttachmentPromoteResponse(
         status=str(result.get("status", "")),
         attachment_id=str(result.get("attachment_id", attachment_id)),

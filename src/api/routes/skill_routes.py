@@ -1,7 +1,8 @@
 """Authenticated local skill text management; no executable installation."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
+from src.api.errors import bad_request, not_found
 from src.api.models.skills import (
     SkillEnabledRequest,
     SkillImportRequest,
@@ -13,10 +14,10 @@ from src.skills import SkillNotFoundError, SkillStore
 router = APIRouter(tags=["skills"])
 
 
-def _error(exc: ValueError | SkillNotFoundError) -> HTTPException:
+def _error(exc: ValueError | SkillNotFoundError):
     if isinstance(exc, SkillNotFoundError):
-        return HTTPException(status_code=404, detail="Local skill not found")
-    return HTTPException(status_code=400, detail=str(exc))
+        return not_found("Local skill not found")
+    return bad_request(str(exc))
 
 
 @router.get("/skills", response_model=SkillListResponse)

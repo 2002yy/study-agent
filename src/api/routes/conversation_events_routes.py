@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from src.api.errors import bad_request, conflict, forbidden, not_found, payload_too_large, request_timeout, unavailable, unprocessable_entity
 from src.application.conversation_loop_session import (
     ConversationLoopSession,
     LoopReceipt,
@@ -42,32 +43,32 @@ async def _read_command(request: Request) -> ConversationEventsRequest:
     length = request.headers.get("content-length")
     if length is not None:
         if not length.isascii() or not length.isdecimal():
-            raise HTTPException(400, "Invalid conversation request")
+            raise bad_request("Invalid conversation request")
         # Compare strings first: arbitrarily long decimal headers never reach int().
         normalized = length.lstrip("0") or "0"
         if len(normalized) > 4 or int(normalized) > _MAX_REQUEST_BYTES:
-            raise HTTPException(413, "Conversation request too large")
+            raise payload_too_large("Conversation request too large")
 
     async def read() -> bytes:
         body = bytearray()
         async for chunk in request.stream():
             if len(chunk) > _MAX_REQUEST_BYTES - len(body):
-                raise HTTPException(413, "Conversation request too large")
+                raise payload_too_large("Conversation request too large")
             body.extend(chunk)
         return bytes(body)
 
     try:
         body = await asyncio.wait_for(read(), timeout=_BODY_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        raise HTTPException(408, "Conversation request timed out") from None
+        raise request_timeout("Conversation request timed out") from None
     try:
         value = json.loads(body)
     except (ValueError, UnicodeError):
-        raise HTTPException(400, "Invalid conversation request") from None
+        raise bad_request("Invalid conversation request") from None
     try:
         return ConversationEventsRequest.model_validate(value)
     except ValidationError:
-        raise HTTPException(422, "Invalid conversation request") from None
+        raise unprocessable_entity("Invalid conversation request") from None
 
 
 def _discard(task: asyncio.Task[None]) -> None:
@@ -150,17 +151,17 @@ def create_conversation_events_router(
     ):
         try:
             if enabled() is not True:
-                raise HTTPException(404, "Conversation events unavailable")
+                raise not_found("Conversation events unavailable")
             command = await _read_command(request)
             allowed = await authorize(request, thread_id, turn_id, command.operation_id)
         except HTTPException:
             raise
         except Exception:
-            raise HTTPException(503, "Conversation events unavailable") from None
+            raise unavailable("Conversation events unavailable") from None
         if allowed is not True:
-            raise HTTPException(403, "Conversation events unavailable")
+            raise forbidden("Conversation events unavailable")
         if request.headers.get("last-event-id"):
-            raise HTTPException(409, "Conversation event replay is unavailable")
+            raise conflict("Conversation event replay is unavailable")
         try:
             session = start_run(thread_id, turn_id, command.operation_id)
             if not isinstance(session, ConversationLoopSession):
@@ -171,8 +172,8 @@ def create_conversation_events_router(
 
             return _OwnedEventsResponse(session, notify)
         except OwnedConversationUnavailable:
-            raise HTTPException(409, "Conversation operation unavailable") from None
+            raise conflict("Conversation operation unavailable") from None
         except Exception:
-            raise HTTPException(503, "Conversation events unavailable") from None
+            raise unavailable("Conversation events unavailable") from None
 
     return router

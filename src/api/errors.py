@@ -7,28 +7,50 @@ through one place.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import HTTPException
 
 
-def not_found(detail: str) -> HTTPException:
+def not_found(detail: Any) -> HTTPException:
     return HTTPException(status_code=404, detail=detail)
 
 
-def conflict(detail: str) -> HTTPException:
+def conflict(detail: Any) -> HTTPException:
     return HTTPException(status_code=409, detail=detail)
 
 
-def bad_request(detail: str) -> HTTPException:
+def bad_request(detail: Any) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
 
 
-def forbidden(detail: str) -> HTTPException:
+def forbidden(detail: Any) -> HTTPException:
     return HTTPException(status_code=403, detail=detail)
 
 
-def upstream_timeout(detail: str) -> HTTPException:
+def request_timeout(detail: Any) -> HTTPException:
+    return HTTPException(status_code=408, detail=detail)
+
+
+def gone(detail: Any) -> HTTPException:
+    return HTTPException(status_code=410, detail=detail)
+
+
+def payload_too_large(detail: Any) -> HTTPException:
+    return HTTPException(status_code=413, detail=detail)
+
+
+def unprocessable_entity(detail: Any) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+def bad_gateway(detail: Any) -> HTTPException:
+    return HTTPException(status_code=502, detail=detail)
+
+
+def upstream_timeout(detail: Any) -> HTTPException:
     return HTTPException(status_code=504, detail=detail)
 
 
-def unavailable(detail: str) -> HTTPException:
+def unavailable(detail: Any) -> HTTPException:
     return HTTPException(status_code=503, detail=detail)

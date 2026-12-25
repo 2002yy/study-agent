@@ -23,6 +23,11 @@
 | 状态冲突 / 重复 / 版本变化 | `conflict(detail)` | 409 |
 | 请求格式/字段错误 | `bad_request(detail)` | 400（schema 校验由 FastAPI 返回 422） |
 | 无权限 | `forbidden(detail)` | 403 |
+| 请求超时 | `request_timeout(detail)` | 408 |
+| 资源已移除/旧路径 | `gone(detail)` | 410 |
+| 请求体过大 | `payload_too_large(detail)` | 413 |
+| 语义校验失败 | `unprocessable_entity(detail)` | 422 |
+| 上游网关错误 | `bad_gateway(detail)` | 502 |
 | 上游超时 | `upstream_timeout(detail)` | 504 |
 | 依赖暂不可用 | `unavailable(detail)` | 503 |
 
