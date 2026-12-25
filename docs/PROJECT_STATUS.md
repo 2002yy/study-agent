@@ -6,6 +6,13 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 AF-009 收口（controlledThree 偶发点击落空）
+
+- 根因：下载 run `51799838696` artifact trace/video 后确认 `controlledThree.spec.ts:98` 失败不是动画或 WebGL 问题，而是暂停后 800ms 首次状态保存响应在第二次「播放」点击的命中检测与派发之间渲染「恢复上次状态」按钮，页脚 reflow 使点击落空（失败时按钮仍为「播放」，trace 显示 click 已派发但之后没有新的 PUT，saved state 仍为暂停态）。
+- 修复：PR #903 `ef00e1c6` 只在 e2e 测试中同步真实 UI 状态——暂停后等待暂停态保存落盘及「恢复上次状态」按钮可见，再点击恢复播放；并等待第二次暂停保存的时间前进后再收尾。产品侧页脚 reflow 作为 P3 邻近距离记录为 AF-013（未改产品代码）。
+- 验证：本地 `npx playwright test e2e/acceptance/controlledThree.spec.ts --project=desktop-chromium --repeat-each=3` 18 passed（1.0m；部分 suite 的 global teardown 因缺全量 golden/narrow 证据报错，与本次改动无关）；`npx tsc -b`、`git diff --check` 通过；PR CI run `51828247536` 全绿（browser 17m42s pass）。#901/#902 合并后的 `main` `d70e7d1a` push CI run `51826815912` 已确认 **success**；#903 合并后的新 `main` push CI 需查一次。未跑 L3、付费模型或 ChatGPT 对照。
+- 邻近发现：AF-009 resolved；AF-003 / AF-005（accepted exception）/ AF-006 / AF-013（InteractiveDocument 页脚 reflow）继续 open。下一步：查一次最新 `main` push CI；按 `docs/PRODUCT_ITERATION_POLICY.md` 优先级选择下一产品能力切片，或经授权处理 AF-003/AF-013。
+
 ### 2026-12-26 AF-001 收口（路由错误 helper 全部迁移）
 
 - 结果：`ReadingUnavailable` 增加语义 `category`（404/409/413/422），`src/api/errors.py` 新增 `reading_unavailable(exc)` 与 `client_closed(detail)`（499 客户端在途取消）；rag/attachment/reading/chat 路由剩余 7 处直接 `HTTPException` 全部迁移，状态码与 detail 不变。`src/api/routes/*.py` 已无 `HTTPException(` 构造，契约测试禁止回归。`docs/API_STYLE.md` 补充 499 与领域异常映射，`docs/ADJACENT_FINDINGS.md` 将 AF-001 移入 Resolved。
