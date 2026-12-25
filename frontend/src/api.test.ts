@@ -7,6 +7,9 @@ import {
   cancelChatResearchRuns,
   cancelChatTurn,
   checkSearchProviderHealth,
+  createNewSession,
+  personalNotes,
+  revokeSessionMemoryConsent,
   loadApiSnapshot,
   createToolRun,
   createRagQueryRun,
@@ -799,5 +802,37 @@ describe("checkSearchProviderHealth", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toContain("/health/providers/probe");
     expect((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.method).toBe("POST");
     expect((fetchMock.mock.calls[0]?.[1] as RequestInit).signal).toBe(controller.signal);
+  });
+});
+
+describe("REST resource methods", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("creates sessions and updates memory with resource methods", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await createNewSession();
+    await personalNotes({
+      revision: "r1",
+      original: null,
+      replacement: { topic: "脚本", text: "每天省两秒" },
+    });
+    await revokeSessionMemoryConsent("session/1");
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe("/sessions");
+    expect(calls[0][1].method).toBe("POST");
+    expect(calls[1][0]).toBe("/memory/personal");
+    expect(calls[1][1].method).toBe("PATCH");
+    expect(calls[2][0]).toBe("/sessions/session%2F1/memory-consent");
+    expect(calls[2][1].method).toBe("DELETE");
   });
 });

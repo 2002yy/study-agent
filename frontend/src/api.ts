@@ -541,7 +541,7 @@ export async function loadSessionDetail(sessionId: string): Promise<SessionDetai
 }
 
 export async function createNewSession(): Promise<SessionNewResponse> {
-  return requestJson<SessionNewResponse>("/sessions/new", { method: "POST" });
+  return requestJson<SessionNewResponse>("/sessions", { method: "POST" });
 }
 
 export async function archiveSession(sessionId: string): Promise<SessionArchiveResponse> {
@@ -723,8 +723,8 @@ export async function sendChat(
 // G16 decision 11: revoke the per-session memory grant.
 export async function revokeSessionMemoryConsent(sessionId: string): Promise<void> {
   await requestJson(
-    `/sessions/${encodeURIComponent(sessionId)}/memory-consent/revoke`,
-    { method: "POST" }
+    `/sessions/${encodeURIComponent(sessionId)}/memory-consent`,
+    { method: "DELETE" }
   );
 }
 
@@ -1084,7 +1084,7 @@ export function personalNotes(change?: {
 }) {
   return requestJson<PersonalNotes>("/memory/personal", {
     cache: "no-store",
-    ...(change && {method: "POST", body: JSON.stringify(change)}),
+    ...(change && {method: "PATCH", body: JSON.stringify(change)}),
   });
 }
 

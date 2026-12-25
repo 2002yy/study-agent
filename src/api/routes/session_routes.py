@@ -212,7 +212,8 @@ def revalidate_claim(
     }
 
 
-@router.post("/sessions/new", response_model=SessionNewResponse)
+@router.post("/sessions", response_model=SessionNewResponse)
+@router.post("/sessions/new", response_model=SessionNewResponse, deprecated=True)
 def create_new_session(service: SessionServiceDependency) -> SessionNewResponse:
     settings = runtime_settings_payload().settings
     thread = service.create_session(dict(settings))
@@ -280,7 +281,8 @@ def cancel_queued_archive(
     return {"session_id": session_id, "cancelled": changed}
 
 
-@router.post("/sessions/{session_id}/memory-consent/revoke")
+@router.delete("/sessions/{session_id}/memory-consent")
+@router.post("/sessions/{session_id}/memory-consent/revoke", deprecated=True)
 def revoke_memory_consent(
     session_id: str,
     service: SessionServiceDependency,
