@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 AF-013 收口（InteractiveDocument 页脚 reflow）
+
+- 结果：`interactiveDocument.css` 把页脚提示/更多按钮的窄容器断点从 `335px` 提前到 `420px`，窄屏页脚固定为两行，首次保存后「恢复上次状态」按钮出现不再改变页脚高度；`controlledThree` 增加保存前后页脚高度差 ≤1px 回归断言。
+- 合并：PR #905 `bc168223`（候选 head `db11b946`）；PR CI run `51833609787` 全绿（browser 17m51s pass）。此前 #904 合并后的 `main` `b0ab6604` push CI run `51831010654` 已确认 **success**；受跟踪工作树干净，原有未跟踪 `_evidence/t1/attribution/run_export.json` 未触碰。
+- 验证（静态，无付费模型）：本地 `controlledThree.spec.ts` desktop `--repeat-each=3` 18 passed（部分 suite global teardown 缺全量 golden 证据报错与本次无关）、`InteractiveDocument.test.tsx` 18 passed、`tsc -b` 与 `git diff --check` 通过；未跑 L3/真实模型/ChatGPT 对照。#905 合并后的新 `main` push CI 需查一次。
+- AF-003 只读核查（未改动）：`3Dgame-p12-canonical` 在 `main` 干净；`VectorBreach-godot` 在 `fix/objective-owner-lifetime` 有无关 `.import` 修改与未跟踪 `.gd.uid`；跨项目契约改动需用户明确授权。邻近台账：AF-013 resolved；AF-003（待授权）/AF-005（accepted exception）/AF-006 继续 open。
+- 下一项：查一次最新 `main` push CI；按 `docs/PRODUCT_ITERATION_POLICY.md` 优先级选择下一产品能力切片，或获得授权后处理 AF-003。
+
 ### 2026-12-26 AF-009 收口（controlledThree 偶发点击落空）
 
 - 根因：下载 run `51799838696` artifact trace/video 后确认 `controlledThree.spec.ts:98` 失败不是动画或 WebGL 问题，而是暂停后 800ms 首次状态保存响应在第二次「播放」点击的命中检测与派发之间渲染「恢复上次状态」按钮，页脚 reflow 使点击落空（失败时按钮仍为「播放」，trace 显示 click 已派发但之后没有新的 PUT，saved state 仍为暂停态）。
