@@ -480,6 +480,10 @@ test("video notes reopen the chosen part and start a fresh review only on send",
   if (!(await fresh.isVisible())) await page.getByLabel("打开会话历史").click();
   await fresh.click();
   await page.getByRole("button",{name:"仍然开始新会话"}).click();
+  // Wait for the new session snapshot before opening role settings: the
+  // sessionId effect resets roleSettingsOpen, so an early click can detach the
+  // role picker mid-refresh (observed as an occasional 75s click timeout).
+  await expect(page.locator("article.message.user")).toHaveCount(0);
   await page.getByRole("button",{name:"对话设置",exact:true}).click();
   await page.getByRole("button",{name:"大肥鱼",exact:true}).click();
   const welcome = page.getByRole("region",{name:"大肥鱼的开场"});
