@@ -292,14 +292,14 @@ def _resolve_deterministic_research(
 
 
 class _ResearchChatService(ExternalDataPolicyChatService):
-    async def stream_async(self, prepared):
+    async def stream_async(self, prepared, on_reasoning=None):
         # Stand in for losing the writer after durable reads, before the first
         # token. The restart test separately terminates an actual subprocess.
         if prepared.turn.user_message.endswith(" [interrupt-answer]") and not prepared.is_continuation:
             from src.api.routes.chat_routes import _ClientDisconnected
 
             raise _ClientDisconnected()
-        async for token in super().stream_async(prepared):
+        async for token in super().stream_async(prepared, on_reasoning=on_reasoning):
             yield token
 
 

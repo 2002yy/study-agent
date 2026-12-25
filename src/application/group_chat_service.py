@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import asyncio
+import inspect
 from threading import Event
+import time
 from typing import Any, AsyncIterator, Callable, Iterator
 
 from src.domain.runtime_entities import GroupMessage, GroupThread, new_id
@@ -90,6 +92,25 @@ class GroupChatService:
                 "mode": thread.settings_snapshot.get("mode", "interactive_group"),
             },
             "content": content,
+            "messages": [
+                {
+                    "id": message.id,
+                    "speaker": message.speaker,
+                    "content": message.content,
+                    "message_type": message.message_type,
+                    "status": message.status,
+                    "created_at": message.created_at,
+                    **(
+                        {
+                            "reasoning": message.reasoning,
+                            "reasoning_ms": message.reasoning_ms,
+                        }
+                        if message.reasoning
+                        else {}
+                    ),
+                }
+                for message in visible
+            ],
             "unread": _format_messages(unread_messages),
             "has_unread": thread.unread_count > 0,
             "started": bool(visible),
@@ -233,6 +254,13 @@ class GroupChatService:
 
     def generate(self, prepared: PreparedGroupMessage) -> str:
         try:
+            reasoning_parts: list[str] = []
+            started_at = time.monotonic()
+            options = (
+                {"on_reasoning": reasoning_parts.append}
+                if _accepts_keyword(self.dependencies.generate_reply, "on_reasoning")
+                else {}
+            )
             reply = self.dependencies.generate_reply(
                 prepared.user_text,
                 model_profile=prepared.model_profile,
@@ -241,13 +269,34 @@ class GroupChatService:
                 performance_mode=prepared.performance_mode,
                 history_text=prepared.history_text,
                 first_reaction_done=bool(prepared.history_text),
+                **options,
             )
-            return self.complete(prepared, reply)
+            reasoning = "".join(reasoning_parts)
+            reasoning_ms = (
+                max(1, int((time.monotonic() - started_at) * 1000))
+                if reasoning
+                else 0
+            )
+            return self.complete(
+                prepared, reply, reasoning=reasoning, reasoning_ms=reasoning_ms
+            )
         except Exception as exc:
             self.fail(prepared, str(exc))
             raise
 
-    def stream(self, prepared: PreparedGroupMessage, *, should_cancel=None) -> Iterator[str]:
+    def stream(
+        self,
+        prepared: PreparedGroupMessage,
+        *,
+        should_cancel=None,
+        on_reasoning: Callable[[str], None] | None = None,
+    ) -> Iterator[str]:
+        options = (
+            {"on_reasoning": on_reasoning}
+            if on_reasoning is not None
+            and _accepts_keyword(self.dependencies.generate_reply_stream, "on_reasoning")
+            else {}
+        )
         stream, _ = self.dependencies.generate_reply_stream(
             prepared.user_text,
             model_profile=prepared.model_profile,
@@ -257,16 +306,34 @@ class GroupChatService:
             should_cancel=should_cancel,
             history_text=prepared.history_text,
             first_reaction_done=bool(prepared.history_text),
+            **options,
         )
         return stream
 
     async def stream_async(
-        self, prepared: PreparedGroupMessage, *, cancel_event: Event | None = None
+        self,
+        prepared: PreparedGroupMessage,
+        *,
+        cancel_event: Event | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> AsyncIterator[str]:
         """Bridge the synchronous provider iterator without blocking the event loop."""
 
         stopped = cancel_event or Event()
-        iterator = iter(self.stream(prepared, should_cancel=stopped.is_set))
+        forward: Callable[[str], None] | None = None
+        if on_reasoning is not None:
+            loop = asyncio.get_running_loop()
+
+            def emit_reasoning(text: str) -> None:
+                loop.call_soon_threadsafe(on_reasoning, text)
+
+            forward = emit_reasoning
+
+        iterator = iter(
+            self.stream(
+                prepared, should_cancel=stopped.is_set, on_reasoning=forward
+            )
+        )
         try:
             while not stopped.is_set():
                 token, done = await asyncio.to_thread(_next_token, iterator)
@@ -282,32 +349,59 @@ class GroupChatService:
                 except (RuntimeError, ValueError):
                     pass
 
-    def complete(self, prepared: PreparedGroupMessage, reply: str) -> str:
+    def complete(
+        self,
+        prepared: PreparedGroupMessage,
+        reply: str,
+        *,
+        reasoning: str = "",
+        reasoning_ms: int = 0,
+    ) -> str:
         normalized = self.dependencies.normalize_reply(reply.strip())
         self._settle(
             prepared.message,
             prepared.operation_id,
             normalized,
             "committed",
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
         )
         return normalized
 
-    def interrupt(self, prepared: PreparedGroupMessage, partial: str) -> list[GroupMessage]:
+    def interrupt(
+        self,
+        prepared: PreparedGroupMessage,
+        partial: str,
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> list[GroupMessage]:
         return self._settle(
             prepared.message,
             prepared.operation_id,
             partial.strip(),
             "interrupted",
             error="generation interrupted",
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
         )
 
-    def fail(self, prepared: PreparedGroupMessage, error: str) -> list[GroupMessage]:
+    def fail(
+        self,
+        prepared: PreparedGroupMessage,
+        error: str,
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> list[GroupMessage]:
         return self._settle(
             prepared.message,
             prepared.operation_id,
             "",
             "failed",
             error=error,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
         )
 
     def mark_read(self, thread_id: str | None) -> GroupThread:
@@ -444,6 +538,8 @@ class GroupChatService:
         status: str,
         *,
         error: str = "",
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> list[GroupMessage]:
         messages = (
             _reply_messages(
@@ -463,6 +559,8 @@ class GroupChatService:
             content=content,
             status=status,
             error=error,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
         )
 
     def _resolve_thread(self, thread_id: str | None, *, create: bool) -> GroupThread:
@@ -487,6 +585,17 @@ class GroupChatService:
             return
         self.importer.import_once(self.repository)
         self._legacy_imported = True
+
+
+def _accepts_keyword(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        parameters = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
 
 
 def _format_messages(messages: list[GroupMessage]) -> str:

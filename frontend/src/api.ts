@@ -12,6 +12,8 @@ import type {
   MemoryUpdate,
   WebLookupRunResponse,
   RagSettings,
+  ReasoningClearResponse,
+  ReasoningStorageStats,
   RagStatusResponse,
   RagRunResponse,
   KnowledgeDocumentListResponse,
@@ -22,6 +24,7 @@ import type {
   SessionRow,
   ToolRunResponse,
   ToolSpec,
+  WechatMessageItem,
   WechatMessageResponse,
   WechatSearchResponse,
   WechatStateResponse,
@@ -117,6 +120,8 @@ type ChatStreamHandlers = {
   onResearch?: (progress: ChatResearchProgress) => void;
   // Slice B: a server-validated, evidence-bound computation result.
   onComputation?: (payload: ComputationPayload) => void;
+  // Live model reasoning (separate from answer text; never part of `reply`).
+  onReasoning?: (text: string) => void;
   onToken?: (token: string) => void;
   onUsage?: (usage: Record<string, unknown>) => void;
   onDone?: (done: Record<string, unknown>) => void;
@@ -126,6 +131,7 @@ type ChatStreamHandlers = {
 type WechatStreamHandlers = {
   onSession?: (meta: { groupThreadId: string; messageId?: string; operationId?: string }) => void;
   onRag?: (rag: Record<string, unknown>) => void;
+  onReasoning?: (text: string) => void;
   onToken?: (token: string) => void;
   onDone?: (done: Record<string, unknown>) => void;
   onError?: (error: Record<string, unknown>) => void;
@@ -297,6 +303,16 @@ export async function saveRuntimeSettings(payload: Partial<RuntimeSettingsRespon
   });
 }
 
+export async function loadReasoningStorage(): Promise<ReasoningStorageStats> {
+  return requestJson<ReasoningStorageStats>("/runtime/reasoning-storage");
+}
+
+export async function clearReasoningStorage(): Promise<ReasoningClearResponse> {
+  return requestJson<ReasoningClearResponse>("/runtime/reasoning-storage", {
+    method: "DELETE"
+  });
+}
+
 export async function loadRole(roleId: string): Promise<RoleResponse> {
   return requestJson<RoleResponse>(`/roles/${encodeURIComponent(roleId)}`);
 }
@@ -445,6 +461,9 @@ export async function sendWechatMessageStream(
   let reply = "";
   let sessionId = options.groupThreadId ?? "";
   let content = "";
+  let messages: WechatMessageItem[] = [];
+  let reasoning = "";
+  let reasoningMs = 0;
   let state: Record<string, unknown> = {};
   let rag: Record<string, unknown> = {};
 
@@ -465,6 +484,11 @@ export async function sendWechatMessageStream(
       handlers.onRag?.(rag);
       return;
     }
+    if (sseMessage.event === "reasoning") {
+      const text = typeof sseMessage.data.text === "string" ? sseMessage.data.text : "";
+      if (text) handlers.onReasoning?.(text);
+      return;
+    }
     if (sseMessage.event === "token") {
       const text = typeof sseMessage.data.text === "string" ? sseMessage.data.text : "";
       reply += text;
@@ -480,6 +504,15 @@ export async function sendWechatMessageStream(
       }
       if (typeof sseMessage.data.content === "string") {
         content = sseMessage.data.content;
+      }
+      if (Array.isArray(sseMessage.data.messages)) {
+        messages = sseMessage.data.messages as WechatMessageItem[];
+      }
+      if (typeof sseMessage.data.reasoning === "string") {
+        reasoning = sseMessage.data.reasoning;
+      }
+      if (typeof sseMessage.data.reasoning_ms === "number") {
+        reasoningMs = sseMessage.data.reasoning_ms;
       }
       if (sseMessage.data.state && typeof sseMessage.data.state === "object") {
         state = sseMessage.data.state as Record<string, unknown>;
@@ -502,6 +535,9 @@ export async function sendWechatMessageStream(
   return {
     reply,
     content,
+    messages,
+    reasoning,
+    reasoning_ms: reasoningMs,
     state,
     session_id: sessionId,
     group_thread_id: sessionId,
@@ -915,6 +951,11 @@ export async function sendChatStream(
     }
     if (message.event === "computation") {
       handlers.onComputation?.(message.data as ComputationPayload);
+      return;
+    }
+    if (message.event === "reasoning") {
+      const text = typeof message.data.text === "string" ? message.data.text : "";
+      if (text) handlers.onReasoning?.(text);
       return;
     }
     if (message.event === "token") {

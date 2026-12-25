@@ -37,6 +37,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ExampleGallery } from "../answer-ui/examples/ExampleGallery";
 import { AnswerQuote } from "./AnswerQuote";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
+import { ModelReasoning } from "../../components/ModelReasoning";
 import { AnswerProgress } from "../answer-ui/AnswerProgress";
 import { InteractiveComputation } from "../answer-ui/InteractiveComputation";
 import { answerCopyText, safeLinkUrl, splitAnswerContent } from "../answer-ui/answerUiProtocol";
@@ -226,6 +227,8 @@ type ChatPanelProps = {
   onResumeResearch: () => void;
   firstUseNotice?: ReactNode;
   enterToSend?: boolean;
+  /** Settings opt-in: show the model's live reasoning stream beside an answer. */
+  showModelReasoning?: boolean;
   onEnsureSession?: () => Promise<string | undefined>;
   /** This message's attachment selection (ids), owned by the workspace. */
   attachmentSelection?: string[];
@@ -357,6 +360,7 @@ export function ChatPanel(props: ChatPanelProps) {
     onResumeResearch,
     firstUseNotice,
     enterToSend = true,
+    showModelReasoning = false,
   } = props;
   const [busyInputMode, setBusyInputMode] = useState<"steer" | "queue">("steer");
   const [answerSize, setAnswerSize] = useState(savedAnswerSize);
@@ -892,6 +896,13 @@ export function ChatPanel(props: ChatPanelProps) {
                       {sentReply && <details className="sent-passage">
                         <summary>引用 · {sentReply.speaker}</summary><div>{sentReply.text}</div>
                       </details>}
+                      {message.role === "assistant" && showModelReasoning ? (
+                        <ModelReasoning
+                          text={message.reasoning ?? ""}
+                          reasoningMs={message.reasoningMs}
+                          thinkingNow={active && !message.content.trim()}
+                        />
+                      ) : null}
                       <MarkdownMessage content={plain} interactive={message.role === "assistant"}
                         onSource={url => {
                           const evidence = message.evidence;

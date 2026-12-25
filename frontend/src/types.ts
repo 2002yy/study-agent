@@ -171,6 +171,10 @@ export type DrawerId =
 export type ChatMessage = {
   role: "user" | "assistant" | "system";
   content: string;
+  // Model reasoning shown beside an assistant answer (collapsed by default;
+  // display-only, persisted with the turn and never sent back to the model).
+  reasoning?: string;
+  reasoningMs?: number;
   avatarRole?: string;
   transient?: boolean;
   turnId?: string;
@@ -271,6 +275,8 @@ export type RuntimeSettingsResponse = {
     deep_research_sensitivity?: "conservative" | "balanced" | "eager";
     attachment_vision_enabled?: boolean;
     enter_to_send?: boolean;
+    show_model_reasoning?: boolean;
+    reasoning_retention_days?: number;
   };
   options: {
     roles: RuntimeOption[];
@@ -286,6 +292,25 @@ export type RuntimeSettingsResponse = {
   };
   runtime_profile: Record<string, unknown>;
   warnings: string[];
+};
+
+export type ReasoningStorageStats = {
+  chat_turns: number;
+  group_messages: number;
+  chat_reasoning_bytes: number;
+  group_reasoning_bytes: number;
+  reasoning_bytes: number;
+  database_bytes: number;
+  oldest_created_at?: string | null;
+  retention_days?: number;
+};
+
+export type ReasoningClearResponse = {
+  chat_turns_cleared: number;
+  group_messages_cleared: number;
+  bytes_cleared: number;
+  vacuumed: boolean;
+  stats: ReasoningStorageStats;
 };
 
 export type RoleResponse = {
@@ -373,10 +398,25 @@ export type MemoryRunResponse = {
   updated_at: string;
 };
 
+export type WechatMessageItem = {
+  id?: string;
+  speaker: string;
+  content: string;
+  status?: string;
+  message_type?: string;
+  created_at?: string;
+  reasoning?: string;
+  reasoning_ms?: number;
+};
+
 export type WechatStateResponse = {
   group_thread_id: string;
   state: Record<string, unknown>;
   content: string;
+  messages?: WechatMessageItem[];
+  // Live reasoning while the next group reply is still streaming.
+  streaming_reasoning?: string;
+  streaming_reasoning_ms?: number;
   unread: string;
   has_unread: boolean;
   started: boolean;
@@ -388,6 +428,9 @@ export type WechatStateResponse = {
 export type WechatMessageResponse = {
   reply: string;
   content: string;
+  messages?: WechatMessageItem[];
+  reasoning?: string;
+  reasoning_ms?: number;
   state: Record<string, unknown>;
   session_id: string;
   group_thread_id: string;
@@ -414,6 +457,8 @@ export type ChatResponse = {
   reply: string;
   session_id: string;
   turn_id?: string | null;
+  reasoning?: string;
+  reasoning_ms?: number;
   route: Record<string, unknown>;
   rag: {
     status: string;
@@ -546,6 +591,8 @@ export type SessionDetailResponse = {
     operation_id?: string | null;
     user_message: string;
     assistant_message: string;
+    reasoning?: string;
+    reasoning_ms?: number;
     role: string;
     mode: string;
     model: string;

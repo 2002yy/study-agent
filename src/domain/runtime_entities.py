@@ -73,6 +73,10 @@ class ChatTurn:
     thread_id: str = ""
     user_message: str = ""
     assistant_message: str = ""
+    # Model reasoning stream shown beside the answer (display-only; never a
+    # prompt input, citation or part of the published answer).
+    reasoning: str = ""
+    reasoning_ms: int = 0
     status: str = "pending"
     role: str = ""
     mode: str = ""
@@ -225,6 +229,8 @@ class GroupMessage:
     thread_id: str = ""
     speaker: str = ""
     content: str = ""
+    reasoning: str = ""
+    reasoning_ms: int = 0
     status: str = "committed"
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)

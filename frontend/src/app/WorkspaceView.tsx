@@ -396,6 +396,7 @@ export function WorkspaceView({
           useResearchInChat={webLookupController.useInChat}
           onSelectResearch={webLookupController.canUse ? webLookupController.setUseInChat : undefined}
           enterToSend={snapshot.runtimeSettings?.settings?.enter_to_send !== false}
+          showModelReasoning={snapshot.runtimeSettings?.settings?.show_model_reasoning === true}
           onRetryResearch={() => void webLookupController.retry()}
           onResumeResearch={() => void webLookupController.resume()}
           firstUseNotice={snapshot.runtimeSettings?.settings ? (
@@ -449,7 +450,11 @@ export function WorkspaceView({
         {state.activeDrawer === "settings" ? <SkillPanel /> : null}
       </SlideOver>
 
-      <ExtensionDrawers view={extensionView} onClose={closeDrawer} />
+      <ExtensionDrawers
+        view={extensionView}
+        onClose={closeDrawer}
+        showModelReasoning={snapshot.runtimeSettings?.settings?.show_model_reasoning === true}
+      />
 
       <SlideOver open={state.activeDrawer === "memory"} title="学习成果" onClose={closeDrawer}>
         <MemoryPanel

@@ -144,6 +144,24 @@ describe("sendChatStream", () => {
     expect(response.route.generation).toEqual({ status: "output_limit", finish_reason: "length" });
   });
 
+  it("streams reasoning separately from the answer text", async () => {
+    const onReasoning = vi.fn();
+    const onToken = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => sseResponse([
+      'event: reasoning\ndata: {"text":"先核对条件"}\n\n',
+      'event: token\ndata: {"text":"最终回答"}\n\n',
+      'event: done\ndata: {"session_id":"s","reply":"最终回答"}\n\n',
+    ])));
+
+    const response = await sendChatStream(
+      "test", [], { ragEnabled: false, chatSettings, ragSettings }, { onReasoning, onToken }
+    );
+
+    expect(onReasoning).toHaveBeenCalledWith("先核对条件");
+    expect(onToken).toHaveBeenCalledWith("最终回答");
+    expect(response.reply).toBe("最终回答");
+  });
+
   it("does not report an EOF without a terminal event as a completed answer", async () => {
     const onError = vi.fn();
     const onToken = vi.fn();
@@ -644,6 +662,33 @@ describe("wechat API calls", () => {
     expect(response.reply).toBe("【纳西妲】\n先看结构。");
     expect(response.content).toBe("group content");
     expect(response.session_id).toBe("wechat-session");
+  });
+
+  it("parses streaming group reasoning separately from reply tokens", async () => {
+    const tokens: string[] = [];
+    const reasoning: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      sseResponse([
+        'event: reasoning\ndata: {"text":"先看上下文"}\n\n',
+        'event: token\ndata: {"text":"【纳西妲】\\n答案"}\n\n',
+        'event: done\ndata: {"reply":"【纳西妲】\\n答案","content":"group content","messages":[{"speaker":"纳西妲","content":"答案","reasoning":"先看上下文","reasoning_ms":1500}],"reasoning":"先看上下文","reasoning_ms":1500,"state":{},"session_id":"wechat-session","rag":{}}\n\n'
+      ])
+    ));
+
+    const response = await sendWechatMessageStream(
+      "hello",
+      { groupThreadId: "group-1", ragEnabled: false, chatSettings, ragSettings },
+      { onToken: (token) => tokens.push(token), onReasoning: (text) => reasoning.push(text) }
+    );
+
+    expect(reasoning).toEqual(["先看上下文"]);
+    expect(tokens).toEqual(["【纳西妲】\n答案"]);
+    expect(response.reply).toBe("【纳西妲】\n答案");
+    expect(response.reasoning).toBe("先看上下文");
+    expect(response.reasoning_ms).toBe(1500);
+    expect(response.messages).toEqual([
+      { speaker: "纳西妲", content: "答案", reasoning: "先看上下文", reasoning_ms: 1500 },
+    ]);
   });
 });
 

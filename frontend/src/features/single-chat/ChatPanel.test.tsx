@@ -35,6 +35,7 @@ type RenderOptions = {
   onOpenDrawer?: ReturnType<typeof vi.fn>;
   onSubmit?: ReturnType<typeof vi.fn>;
   onRetry?: ReturnType<typeof vi.fn>;
+  showModelReasoning?: boolean;
   onAbandonInterruptedReply?: ReturnType<typeof vi.fn>;
   streamRecovery?: {
     question: string;
@@ -61,6 +62,7 @@ function panelElement(options: RenderOptions = {}) {
       attachmentSelection={options.attachmentSelection}
       onSelectRole={options.onSelectRole}
       isSending={options.isSending ?? false}
+      showModelReasoning={options.showModelReasoning}
       canSteer={options.canSteer}
       canQueue={options.canQueue}
       onQueue={options.onQueue}
@@ -127,6 +129,39 @@ function findByRoleAndText(container: HTMLElement, role: string, text: string) {
     (el.textContent ?? "").includes(text),
   );
 }
+
+it("shows a collapsed OpenCode-style reasoning disclosure only when enabled", () => {
+  const messages: ChatMessage[] = [
+    {
+      role: "assistant",
+      content: "最终回答",
+      reasoning: "先核对条件，再作答。",
+      reasoningMs: 2000,
+      turnStatus: "completed",
+    },
+  ];
+  const hidden = renderPanel({ messages });
+  expect(hidden.container.querySelector(".model-reasoning")).toBeNull();
+  hidden.unmount();
+
+  const shown = renderPanel({ messages, showModelReasoning: true });
+  const block = shown.container.querySelector("details.model-reasoning");
+  expect(block).toBeInTheDocument();
+  expect(block).not.toHaveAttribute("open");
+  expect(block?.querySelector("summary")?.textContent).toContain("思考 2 秒");
+  expect(block?.querySelector(".reasoning-chevron")).toBeInTheDocument();
+  expect(block?.textContent).toContain("先核对条件，再作答。");
+  shown.unmount();
+
+  const streaming = renderPanel({
+    messages: [{ role: "assistant", content: "", reasoning: "正在想", turnStatus: "streaming" }],
+    showModelReasoning: true,
+    isSending: true,
+  });
+  const streamingBlock = streaming.container.querySelector("details.model-reasoning");
+  expect(streamingBlock).not.toHaveAttribute("open");
+  expect(streamingBlock?.querySelector("summary")?.textContent).toContain("思考中…");
+});
 
 it("keeps the fish research expression on the pending reply across supplements and restores the final face", () => {
   const messages: ChatMessage[] = [

@@ -107,12 +107,17 @@ export function useGroupChatController(options: GroupControllerOptions) {
     setIsBusy(true);
     setError("");
     let streamedReply = "";
+    let streamedReasoning = "";
+    let reasoningStartedAt: number | null = null;
+    let reasoningElapsedMs = 0;
+    let streamedContent = "";
     try {
       const baseContent = baseWechat?.content ?? "";
       if (baseWechat) {
+        streamedContent = `${baseContent}${baseContent.trim() ? "\n\n" : ""}【用户】\n${question}\n\n【群聊】\n她们正在输入…`;
         options.setWechat({
           ...baseWechat,
-          content: `${baseContent}${baseContent.trim() ? "\n\n" : ""}【用户】\n${question}\n\n【群聊】\n她们正在输入…`,
+          content: streamedContent,
           message_count: baseWechat.message_count + 1,
         });
       }
@@ -128,13 +133,34 @@ export function useGroupChatController(options: GroupControllerOptions) {
           onSession: (meta) => {
             if (isCurrent()) setThreadId(meta.groupThreadId);
           },
-          onToken: (token) => {
+          onReasoning: (text) => {
             if (!isCurrent() || !baseWechat) return;
-            streamedReply += token;
+            if (reasoningStartedAt === null) reasoningStartedAt = performance.now();
+            streamedReasoning += text;
             options.setWechat({
               ...baseWechat,
-              content: `${baseContent}${baseContent.trim() ? "\n\n" : ""}【用户】\n${question}\n\n${streamedReply}`,
+              content: streamedContent,
               message_count: baseWechat.message_count + 1,
+              streaming_reasoning: streamedReasoning,
+            });
+          },
+          onToken: (token) => {
+            if (!isCurrent() || !baseWechat) return;
+            if (reasoningStartedAt !== null && reasoningElapsedMs === 0) {
+              reasoningElapsedMs = Math.max(1, Math.round(performance.now() - reasoningStartedAt));
+            }
+            streamedReply += token;
+            streamedContent = `${baseContent}${baseContent.trim() ? "\n\n" : ""}【用户】\n${question}\n\n${streamedReply}`;
+            options.setWechat({
+              ...baseWechat,
+              content: streamedContent,
+              message_count: baseWechat.message_count + 1,
+              ...(streamedReasoning
+                ? {
+                    streaming_reasoning: streamedReasoning,
+                    streaming_reasoning_ms: reasoningElapsedMs,
+                  }
+                : {}),
             });
           },
         },

@@ -7,7 +7,12 @@ from fastapi import APIRouter
 from src import llm_spend_guard as spend
 from src.llm_usage import process_usage
 from src.api.models.common import RoleListResponse, RoleResponse
-from src.api.models.settings import RuntimeSettingsPatch, RuntimeSettingsResponse
+from src.api.models.settings import (
+    ReasoningClearResponse,
+    ReasoningStorageStatsResponse,
+    RuntimeSettingsPatch,
+    RuntimeSettingsResponse,
+)
 from src.constants import (
     ATMOS_OPTIONS,
     ENTRY_OPTIONS,
@@ -155,7 +160,30 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
             CLOUD_CONTEXT_POLICIES,
             "cloud_context_policy",
         )
+    if request.show_model_reasoning is not None:
+        frontend_settings["show_model_reasoning"] = request.show_model_reasoning
+    if request.enter_to_send is not None:
+        frontend_settings["enter_to_send"] = request.enter_to_send
+    if request.attachment_vision_enabled is not None:
+        frontend_settings["attachment_vision_enabled"] = (
+            request.attachment_vision_enabled
+        )
+    if request.reasoning_retention_days is not None:
+        frontend_settings["reasoning_retention_days"] = request.reasoning_retention_days
     write_frontend_settings(frontend_settings)
+
+    if request.reasoning_retention_days is not None and request.reasoning_retention_days > 0:
+        try:
+            from src.application.reasoning_storage import apply_reasoning_retention
+            from src.application.runtime_repository import get_runtime_repository
+
+            apply_reasoning_retention(
+                get_runtime_repository().database,
+                request.reasoning_retention_days,
+            )
+        except Exception:
+            # Saving the preference succeeds; retention retries on next open/startup.
+            pass
 
     if request.relationship_mode is not None:
         update_interaction_mode(
@@ -180,6 +208,49 @@ def patch_runtime_settings(request: RuntimeSettingsPatch) -> RuntimeSettingsResp
     if request.safe_mode is not None:
         update_safe_mode(request.safe_mode)
     return _runtime_settings_with_external_policy()
+
+
+@router.get(
+    "/runtime/reasoning-storage", response_model=ReasoningStorageStatsResponse
+)
+def get_reasoning_storage() -> ReasoningStorageStatsResponse:
+    """Safe, read-only view of the reasoning-storage resource."""
+
+    from src.application.reasoning_storage import reasoning_storage_stats
+    from src.application.runtime_repository import get_runtime_repository
+
+    database = get_runtime_repository().database
+    retention = int(load_frontend_settings().get("reasoning_retention_days") or 0)
+    stats = reasoning_storage_stats(database)
+    stats["retention_days"] = retention
+    return ReasoningStorageStatsResponse(**stats)
+
+
+@router.delete(
+    "/runtime/reasoning-storage", response_model=ReasoningClearResponse
+)
+def delete_reasoning_storage() -> ReasoningClearResponse:
+    """Idempotent collection DELETE: clears stored reasoning, keeps answers."""
+
+    from src.application.reasoning_storage import (
+        clear_reasoning,
+        reasoning_storage_stats,
+        reclaim_reasoning_space,
+    )
+    from src.application.runtime_repository import get_runtime_repository
+
+    database = get_runtime_repository().database
+    cleared = clear_reasoning(database)
+    vacuumed = reclaim_reasoning_space(database)
+    stats = reasoning_storage_stats(database)
+    stats["retention_days"] = int(
+        load_frontend_settings().get("reasoning_retention_days") or 0
+    )
+    return ReasoningClearResponse(
+        **cleared,
+        vacuumed=vacuumed,
+        stats=ReasoningStorageStatsResponse(**stats),
+    )
 
 
 @router.get("/roles", response_model=RoleListResponse)

@@ -88,15 +88,17 @@ class GroupRepository:
             connection.execute(
                 """
                 INSERT INTO group_messages(
-                    id, thread_id, speaker, content, status, created_at,
-                    updated_at, message_type, operation_id, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, thread_id, speaker, content, reasoning, reasoning_ms,
+                    status, created_at, updated_at, message_type, operation_id, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     message.id,
                     message.thread_id,
                     message.speaker,
                     message.content,
+                    message.reasoning,
+                    message.reasoning_ms,
                     message.status,
                     message.created_at,
                     message.updated_at,
@@ -289,6 +291,8 @@ class GroupRepository:
         content: str = "",
         error: str = "",
         count_unread: bool = True,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> list[GroupMessage]:
         """Atomically settle the user row, assistant placeholder, and thread lease."""
 
@@ -323,7 +327,9 @@ class GroupRepository:
                     """
                     UPDATE group_messages
                     SET speaker = ?, content = ?, status = 'committed',
-                        message_type = ?, error = '', updated_at = ?
+                        message_type = ?, error = '', updated_at = ?,
+                        reasoning = COALESCE(?, reasoning),
+                        reasoning_ms = COALESCE(?, reasoning_ms)
                     WHERE id = ? AND operation_id = ? AND status = 'streaming'
                     """,
                     (
@@ -331,6 +337,8 @@ class GroupRepository:
                         first.content,
                         first.message_type,
                         now,
+                        reasoning,
+                        reasoning_ms,
                         placeholder_id,
                         operation_id,
                     ),
@@ -343,6 +351,12 @@ class GroupRepository:
                         thread_id=thread_id,
                         speaker=first.speaker,
                         content=first.content,
+                        reasoning=reasoning or placeholder["reasoning"] or "",
+                        reasoning_ms=(
+                            reasoning_ms
+                            if reasoning_ms is not None
+                            else int(placeholder["reasoning_ms"] or 0)
+                        ),
                         status="committed",
                         created_at=placeholder["created_at"],
                         updated_at=now,
@@ -357,10 +371,21 @@ class GroupRepository:
                 cursor = connection.execute(
                     """
                     UPDATE group_messages
-                    SET content = ?, status = ?, error = ?, updated_at = ?
+                    SET content = ?, status = ?, error = ?, updated_at = ?,
+                        reasoning = COALESCE(?, reasoning),
+                        reasoning_ms = COALESCE(?, reasoning_ms)
                     WHERE id = ? AND operation_id = ? AND status = 'streaming'
                     """,
-                    (content, status, error, now, placeholder_id, operation_id),
+                    (
+                        content,
+                        status,
+                        error,
+                        now,
+                        reasoning,
+                        reasoning_ms,
+                        placeholder_id,
+                        operation_id,
+                    ),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError(f"Group message operation ownership lost: {placeholder_id}")
@@ -616,15 +641,17 @@ class GroupRepository:
         connection.execute(
             """
             INSERT INTO group_messages(
-                id, thread_id, speaker, content, status, created_at,
-                updated_at, message_type, operation_id, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, thread_id, speaker, content, reasoning, reasoning_ms,
+                status, created_at, updated_at, message_type, operation_id, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message.id,
                 message.thread_id,
                 message.speaker,
                 message.content,
+                message.reasoning,
+                message.reasoning_ms,
                 message.status,
                 message.created_at,
                 message.updated_at,
@@ -661,6 +688,8 @@ def _message_from_row(row) -> GroupMessage:
         thread_id=row["thread_id"],
         speaker=row["speaker"],
         content=row["content"],
+        reasoning=row["reasoning"] or "",
+        reasoning_ms=int(row["reasoning_ms"] or 0),
         status=row["status"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

@@ -21,7 +21,7 @@ from src.infrastructure.sqlite.spend_settlement_schema import (
     LLM_SPEND_SETTLEMENT_MIGRATION_V30,
 )
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 34
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
@@ -621,6 +621,24 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         CREATE INDEX idx_web_lookup_runs_turn ON web_lookup_runs(
             json_extract(research_context, '$.owner.turn_id'), created_at DESC
         ) WHERE json_valid(research_context);
+        """,
+    ),
+    # 33 stores the model's own reasoning alongside the assistant answer so the
+    # collapsible thinking block can be restored after reload. Display-only:
+    # never sent back to the model, cited or treated as published answer text.
+    (
+        33,
+        """
+        ALTER TABLE chat_turns ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';
+        ALTER TABLE chat_turns ADD COLUMN reasoning_ms INTEGER NOT NULL DEFAULT 0;
+        """,
+    ),
+    # 34 mirrors the display-only reasoning block on group messages.
+    (
+        34,
+        """
+        ALTER TABLE group_messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';
+        ALTER TABLE group_messages ADD COLUMN reasoning_ms INTEGER NOT NULL DEFAULT 0;
         """,
     ),
 )

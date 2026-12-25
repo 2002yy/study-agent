@@ -594,6 +594,30 @@ export async function installApiFixture(
       } : settings);
       return;
     }
+    if (path === "/runtime/reasoning-storage") {
+      const stats = {
+        chat_turns: 0,
+        group_messages: 0,
+        chat_reasoning_bytes: 0,
+        group_reasoning_bytes: 0,
+        reasoning_bytes: 0,
+        database_bytes: 0,
+        oldest_created_at: null,
+        retention_days: 0,
+      };
+      if (request.method() === "DELETE") {
+        await fulfillJson(route, {
+          chat_turns_cleared: 0,
+          group_messages_cleared: 0,
+          bytes_cleared: 0,
+          vacuumed: false,
+          stats,
+        });
+      } else {
+        await fulfillJson(route, stats);
+      }
+      return;
+    }
     if (path === "/memory") {
       await fulfillJson(route, {
         writable: true,

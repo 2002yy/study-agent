@@ -85,6 +85,33 @@
 .sent-passage { font-size: 13px; margin-bottom: 6px; }
 .sent-passage summary { cursor: pointer; }
 .sent-passage div, .reading-passage details div { max-height: 18dvh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; margin-top: 8px; }
+.model-reasoning { margin: 0 0 10px; padding: 0; }
+.model-reasoning summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  list-style: none;
+  cursor: pointer;
+  color: #5d6b7d;
+  font-size: 13px;
+  font-weight: 600;
+}
+.model-reasoning summary::-webkit-details-marker { display: none; }
+.model-reasoning .reasoning-chevron { transition: transform .15s ease; color: #6b7a8c; }
+.model-reasoning[open] .reasoning-chevron { transform: rotate(180deg); }
+.model-reasoning > div {
+  max-height: 32dvh;
+  overflow: auto;
+  margin-top: 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid #d6dee8;
+  color: #55657a;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .reading-passage button { width: 42px; height: 42px; padding: 0; color: inherit; background: transparent; border: 0; }
 .reading-passage.follow-indicator { align-items: center; }
 .follow-indicator span { padding: 8px 12px; flex: 1; }

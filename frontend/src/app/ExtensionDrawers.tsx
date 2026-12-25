@@ -18,9 +18,11 @@ const CAPABILITY_TITLES: Record<ExtensionCapabilityId, string> = {
 export function ExtensionDrawers({
   view,
   onClose,
+  showModelReasoning = false,
 }: {
   view: ExtensionViewModel;
   onClose: () => void;
+  showModelReasoning?: boolean;
 }) {
   const lastCapability = useRef<ExtensionCapabilityId | null>(null);
   const groupController = view.group.controller;
@@ -82,6 +84,7 @@ export function ExtensionDrawers({
           onStopWechat={groupController.stop}
           isWechatBusy={groupController.isBusy}
           error={groupController.error}
+          showModelReasoning={showModelReasoning}
         />
       ) : null}
 

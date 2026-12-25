@@ -2,15 +2,24 @@ import { AlertTriangle, Loader2, MessageSquare, Search, Send, Sparkles } from "l
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { searchWechat } from "../../api";
+import { ModelReasoning } from "../../components/ModelReasoning";
 import { RoleAvatar } from "../../components/RoleAvatar";
-import type { WechatSearchResponse, WechatStateResponse } from "../../types";
+import type { WechatMessageItem, WechatSearchResponse, WechatStateResponse } from "../../types";
 import { displayValue } from "../../utils/format";
 import { speakerToRole } from "../roles/roleCatalog";
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
 import "./wechatLookup.css";
 
-export function parseWechatMessages(content: string): Array<{ speaker: string; roleId: string; text: string }> {
-  const blocks: Array<{ speaker: string; roleId: string; text: string }> = [];
+export type WechatBubble = {
+  speaker: string;
+  roleId: string;
+  text: string;
+  reasoning?: string;
+  reasoningMs?: number;
+};
+
+export function parseWechatMessages(content: string): WechatBubble[] {
+  const blocks: WechatBubble[] = [];
   const pattern = /【([^】]+)】\s*\n?([\s\S]*?)(?=\n*【[^】]+】\s*$|\n*【[^】]+】\s*\n|$)/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(content)) !== null) {
@@ -26,6 +35,56 @@ export function parseWechatMessages(content: string): Array<{ speaker: string; r
     });
   }
   return blocks;
+}
+
+export function bubblesFromStructuredMessages(messages: WechatMessageItem[]): WechatBubble[] {
+  const bubbles: WechatBubble[] = [];
+  for (const item of messages) {
+    const text = (item.content ?? "").trim();
+    if (!text) continue;
+    const reasoning = item.reasoning?.trim() ? item.reasoning : undefined;
+    if (item.speaker === "群聊") {
+      const parsed = parseWechatMessages(item.content);
+      if (parsed.length) {
+        parsed.forEach((block, index) => {
+          bubbles.push({
+            ...block,
+            ...(index === 0 && reasoning
+              ? { reasoning, reasoningMs: item.reasoning_ms }
+              : {}),
+          });
+        });
+        continue;
+      }
+    }
+    bubbles.push({
+      speaker: item.speaker,
+      roleId: speakerToRole[item.speaker] ?? "",
+      text,
+      ...(reasoning ? { reasoning, reasoningMs: item.reasoning_ms } : {}),
+    });
+  }
+  return bubbles;
+}
+
+function withStreamingReasoning(
+  bubbles: WechatBubble[],
+  wechat: WechatStateResponse | null,
+): WechatBubble[] {
+  const live = wechat?.streaming_reasoning?.trim();
+  if (!live || !bubbles.length) return bubbles;
+  let target = bubbles.length - 1;
+  for (let index = bubbles.length - 1; index >= 0; index -= 1) {
+    if (bubbles[index].speaker !== "用户" && bubbles[index].speaker !== "系统") {
+      target = index;
+      break;
+    }
+  }
+  return bubbles.map((bubble, index) =>
+    index === target
+      ? { ...bubble, reasoning: live, reasoningMs: wechat?.streaming_reasoning_ms }
+      : bubble,
+  );
 }
 
 function lookupItemUrl(item: Record<string, unknown>): string {
@@ -133,6 +192,7 @@ export function WechatPanel({
   onStopWechat,
   isWechatBusy,
   error,
+  showModelReasoning = false,
 }: {
   wechat: WechatStateResponse | null;
   webLookup: ResearchLookupResponse | null;
@@ -148,6 +208,7 @@ export function WechatPanel({
   onStopWechat?: () => void;
   isWechatBusy: boolean;
   error: string;
+  showModelReasoning?: boolean;
 }) {
   const [wechatSearchQuery, setWechatSearchQuery] = useState("");
   const [wechatSearch, setWechatSearch] = useState<WechatSearchResponse | null>(null);
@@ -160,7 +221,14 @@ export function WechatPanel({
   }, [wechat?.content]);
 
   const latestLookupItems = webLookup?.news_items.slice(0, 4) ?? [];
-  const wechatMessages = parseWechatMessages(wechat?.content ?? "");
+  const structuredBubbles =
+    !isWechatBusy && wechat?.messages?.length
+      ? bubblesFromStructuredMessages(wechat.messages)
+      : [];
+  const wechatMessages = withStreamingReasoning(
+    structuredBubbles.length ? structuredBubbles : parseWechatMessages(wechat?.content ?? ""),
+    wechat,
+  );
 
   const handleWechatSearch = async (event: FormEvent) => {
     event.preventDefault();
@@ -218,6 +286,14 @@ export function WechatPanel({
                 <RoleAvatar fallback={message.roleId === "user" ? "user" : "assistant"} roleId={message.roleId} />
                 <div className="wechat-bubble-body">
                   <strong>{message.speaker}</strong>
+                  {showModelReasoning ? (
+                    <ModelReasoning
+                      className="wechat-reasoning"
+                      text={message.reasoning ?? ""}
+                      reasoningMs={message.reasoningMs}
+                      thinkingNow={isWechatBusy && index === wechatMessages.length - 1}
+                    />
+                  ) : null}
                   <p>{message.text}</p>
                 </div>
               </div>

@@ -437,7 +437,12 @@ class ChatService:
         )
 
     def finish_cancelled_turn(
-        self, prepared: PreparedChatTurn, partial: str
+        self,
+        prepared: PreparedChatTurn,
+        partial: str,
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> ChatTurn | None:
         reply = (
             f"{prepared.base_reply}{partial}" if prepared.is_continuation else partial
@@ -448,6 +453,8 @@ class ChatService:
             stage="generation",
             reason="user_cancelled",
             assistant_message=reply,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
         )
 
     def start_review_prompt(
@@ -1383,6 +1390,8 @@ class ChatService:
             )
         try:
             messages = self._messages_with_citation_scope(prepared)
+            reasoning_parts: list[str] = []
+            started_at = time.monotonic()
             suffix = bounded_model_call(
                 prepared.research_deadline,
                 lambda: self._chat_within_scope(prepared)(
@@ -1391,10 +1400,17 @@ class ChatService:
                     max_tokens=max_tokens,
                     task_name="single_chat",
                     request_max_retries=0,
+                    on_reasoning=reasoning_parts.append,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
                     **request_options(prepared.research_deadline),
                 ),
+            )
+            reasoning = "".join(reasoning_parts)
+            reasoning_ms = (
+                max(1, int((time.monotonic() - started_at) * 1000))
+                if reasoning
+                else 0
             )
         except TurnCancelled:
             self._settle_generation_cancel(prepared, "generate_pre")
@@ -1409,7 +1425,9 @@ class ChatService:
             self._settle_generation_cancel(prepared, "generate_post")
             raise
         try:
-            return self.complete_turn(prepared, suffix).assistant_message
+            return self.complete_turn(
+                prepared, suffix, reasoning=reasoning, reasoning_ms=reasoning_ms
+            ).assistant_message
         except TurnCancelled as exc:
             self._settle_generation_cancel(prepared, exc.stage)
             raise
@@ -1574,9 +1592,15 @@ class ChatService:
         return int(budget["max_tokens"])
 
     def stream(
-        self, prepared: PreparedChatTurn, *, should_cancel=None
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        should_cancel=None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> Iterator[str]:
-        source = self._stream(prepared, should_cancel=should_cancel)
+        source = self._stream(
+            prepared, should_cancel=should_cancel, on_reasoning=on_reasoning
+        )
         try:
             while True:
                 with repair_scope(
@@ -1593,7 +1617,11 @@ class ChatService:
                 source.close()
 
     def _stream(
-        self, prepared: PreparedChatTurn, *, should_cancel=None
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        should_cancel=None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> Generator[str, None, None]:
         remaining_seconds(prepared.research_deadline)
         if answer_validation_active(prepared) and prepared.answer_validation is None:
@@ -1601,6 +1629,7 @@ class ChatService:
         max_tokens = self._answer_max_tokens(prepared)
         if not self._begin_generation_call(prepared):
             return
+        reasoning_option = {"on_reasoning": on_reasoning} if on_reasoning is not None else {}
         try:
             with self._spend_scope(prepared):
                 source = self._stream_source(prepared)
@@ -1615,6 +1644,7 @@ class ChatService:
                         on_completion=lambda reason: record_finish(prepared.route, reason),
                         request_max_retries=0,
                         extra_body=_answer_generation_extra_body(prepared),
+                        **reasoning_option,
                         **self._usage_run_kwargs(source, prepared),
                         **request_options(prepared.research_deadline),
                     ),
@@ -1645,8 +1675,13 @@ class ChatService:
             resume_requested=True,
         )
 
-    async def stream_async(self, prepared: PreparedChatTurn) -> AsyncIterator[str]:
-        source = self._stream_async(prepared)
+    async def stream_async(
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        on_reasoning: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        source = self._stream_async(prepared, on_reasoning=on_reasoning)
         try:
             while True:
                 with repair_scope(
@@ -1663,7 +1698,10 @@ class ChatService:
                 await source.aclose()
 
     async def _stream_async(
-        self, prepared: PreparedChatTurn
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[str, None]:
         remaining_seconds(prepared.research_deadline)
         if answer_validation_active(prepared) and prepared.answer_validation is None:
@@ -1676,6 +1714,7 @@ class ChatService:
         # bound with an explicit token instead of a context manager.
         scope_token = push_scope(self._scope_for(prepared))
         source = self._async_stream_source(prepared)
+        reasoning_option = {"on_reasoning": on_reasoning} if on_reasoning is not None else {}
         try:
             async with asyncio.timeout(remaining_seconds(prepared.research_deadline)):
                 async for token in source(
@@ -1686,6 +1725,7 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
+                    **reasoning_option,
                     **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),
                 ):
@@ -2361,11 +2401,27 @@ class ChatService:
             },
         }
 
-    def complete_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
+    def complete_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        reasoning: str = "",
+        reasoning_ms: int = 0,
+    ) -> ChatTurn:
         with repair_scope(prepared.thread.id, prepared.route.get("interactive_repair")):
-            return self._complete_turn(prepared, suffix)
+            return self._complete_turn(
+                prepared, suffix, reasoning=reasoning, reasoning_ms=reasoning_ms
+            )
 
-    def _complete_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
+    def _complete_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        reasoning: str = "",
+        reasoning_ms: int = 0,
+    ) -> ChatTurn:
         reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
         gate_blocked_pedagogy = False
         if answer_validation_active(prepared) and prepared.answer_validation is None:
@@ -2490,7 +2546,7 @@ class ChatService:
         if not reply.strip():
             failure = RuntimeError("模型本轮没有可发布的回答正文；请重试。")
             prepared.route["generation"] = error_outcome(failure)
-            self.fail_turn(prepared)
+            self.fail_turn(prepared, reasoning=reasoning, reasoning_ms=reasoning_ms)
             raise failure
         evaluation = self.dependencies.pedagogy_engine.evaluate_response(
             reply,
@@ -2548,6 +2604,8 @@ class ChatService:
             thread_id=prepared.thread.id,
             user_message=prepared.turn.user_message,
             assistant_message=reply,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
             status="completed",
             role=prepared.route["role"],
             mode=prepared.route["mode"],
@@ -2562,6 +2620,8 @@ class ChatService:
         updated = self.repository.complete_chat_turn_with_pedagogy(
             prepared.turn.id,
             assistant_message=reply,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
             learning_state=committed_payload,
             route_snapshot={
                 **prepared.route,
@@ -2579,14 +2639,46 @@ class ChatService:
         )
         return updated
 
-    def interrupt_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
-        return self._finish_incomplete_turn(prepared, suffix, status="interrupted")
+    def interrupt_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> ChatTurn:
+        return self._finish_incomplete_turn(
+            prepared,
+            suffix,
+            status="interrupted",
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
+        )
 
-    def fail_turn(self, prepared: PreparedChatTurn, suffix: str = "") -> ChatTurn:
-        return self._finish_incomplete_turn(prepared, suffix, status="failed")
+    def fail_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str = "",
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> ChatTurn:
+        return self._finish_incomplete_turn(
+            prepared,
+            suffix,
+            status="failed",
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
+        )
 
     def _finish_incomplete_turn(
-        self, prepared: PreparedChatTurn, suffix: str, *, status: Literal["interrupted", "failed"]
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        status: Literal["interrupted", "failed"],
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
     ) -> ChatTurn:
         reply = f"{prepared.base_reply}{suffix}" if prepared.is_continuation else suffix
         if _official_publication_required(prepared):
@@ -2600,6 +2692,8 @@ class ChatService:
             thread_id=prepared.thread.id,
             user_message=prepared.turn.user_message,
             assistant_message=reply,
+            reasoning=reasoning or "",
+            reasoning_ms=reasoning_ms or 0,
             status=status,
             role=prepared.route["role"],
             mode=prepared.route["mode"],
@@ -2614,6 +2708,8 @@ class ChatService:
         updated = self.repository.update_chat_turn(
             prepared.turn.id,
             assistant_message=reply,
+            reasoning=reasoning,
+            reasoning_ms=reasoning_ms,
             status=status,
             route_snapshot=truth.route_snapshot,
             rag_snapshot=truth.rag_snapshot,
@@ -2821,6 +2917,8 @@ def _normalized_turn_truth(
     parent_turn_id: str | None,
     operation_id: str | None,
     conversation_instruction: str,
+    reasoning: str = "",
+    reasoning_ms: int = 0,
 ) -> ChatTurn:
     normalized_rag = deepcopy(rag_snapshot)
     raw_claims = normalized_rag.get("answer_claim_snapshot")
@@ -2832,6 +2930,8 @@ def _normalized_turn_truth(
         thread_id=thread_id,
         user_message=user_message,
         assistant_message=assistant_message,
+        reasoning=reasoning,
+        reasoning_ms=reasoning_ms,
         status=status,
         role=role,
         mode=mode,

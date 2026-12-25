@@ -342,6 +342,7 @@ def generate_interactive_wechat_reply(
     memory_bundle: dict[str, str] | None = None,
     history_text: str | None = None,
     first_reaction_done: bool | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> str:
     messages, _is_first = _build_interactive_messages(
         user_text,
@@ -358,6 +359,7 @@ def generate_interactive_wechat_reply(
         model_profile=model_profile,
         max_tokens=wechat_reply_max_tokens(performance_mode or load_runtime_modes().performance_mode),
         task_name="wechat_interactive",
+        on_reasoning=on_reasoning,
     )
     return _ensure_all_roles_reply(raw.strip())
 
@@ -373,6 +375,7 @@ def generate_interactive_wechat_reply_stream(
     memory_bundle: dict[str, str] | None = None,
     history_text: str | None = None,
     first_reaction_done: bool | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ):
     messages, is_first = _build_interactive_messages(
         user_text,
@@ -391,6 +394,7 @@ def generate_interactive_wechat_reply_stream(
             max_tokens=wechat_reply_max_tokens(performance_mode or load_runtime_modes().performance_mode),
             task_name="wechat_interactive",
             should_cancel=should_cancel,
+            on_reasoning=on_reasoning,
         ),
         is_first,
     )

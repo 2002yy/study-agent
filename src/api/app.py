@@ -54,6 +54,18 @@ async def _app_lifespan(_app: FastAPI):
         logger.warning(
             "video-study skill interface probe failed: %s", type(exc).__name__,
         )
+    try:
+        from src.application.helpers import load_frontend_settings
+        from src.application.reasoning_storage import apply_reasoning_retention
+        from src.application.runtime_repository import get_runtime_repository
+
+        retention = load_frontend_settings().get("reasoning_retention_days", 0)
+        if type(retention) is int and retention > 0:
+            apply_reasoning_retention(get_runtime_repository().database, retention)
+    except Exception as exc:  # pragma: no cover - startup maintenance only
+        logger.warning(
+            "reasoning retention sweep failed: %s", type(exc).__name__,
+        )
     yield
 
 

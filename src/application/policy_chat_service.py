@@ -711,14 +711,41 @@ class ExternalDataPolicyChatService(ChatService):
         self._record_answer_call(prepared, "attempted")
         return {"rag_snapshot": prepared.rag}
 
-    def complete_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
+    def complete_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        reasoning: str = "",
+        reasoning_ms: int = 0,
+    ) -> ChatTurn:
         self._record_answer_call(prepared, "completed")
-        return super().complete_turn(prepared, suffix)
+        return super().complete_turn(
+            prepared, suffix, reasoning=reasoning, reasoning_ms=reasoning_ms
+        )
 
-    def interrupt_turn(self, prepared: PreparedChatTurn, suffix: str) -> ChatTurn:
+    def interrupt_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str,
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> ChatTurn:
         self._record_answer_call(prepared, "interrupted")
-        return super().interrupt_turn(prepared, suffix)
+        return super().interrupt_turn(
+            prepared, suffix, reasoning=reasoning, reasoning_ms=reasoning_ms
+        )
 
-    def fail_turn(self, prepared: PreparedChatTurn, suffix: str = "") -> ChatTurn:
+    def fail_turn(
+        self,
+        prepared: PreparedChatTurn,
+        suffix: str = "",
+        *,
+        reasoning: str | None = None,
+        reasoning_ms: int | None = None,
+    ) -> ChatTurn:
         self._record_answer_call(prepared, "failed")
-        return super().fail_turn(prepared, suffix)
+        return super().fail_turn(
+            prepared, suffix, reasoning=reasoning, reasoning_ms=reasoning_ms
+        )
