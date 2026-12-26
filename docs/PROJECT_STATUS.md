@@ -6,7 +6,16 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 控件遍历与修复
+
+- PR #912 feat/composer-ux-trial，基线 e5eb334c，接 facac337，代码 6ee330d0。HTTP 非安全上下文缺少 randomUUID 导致发送和搜索抛错，改用安全随机字节兜底。重命名时隐藏遮挡取消键的归档按钮。角色与预测设置分页，恢复角色面板高度约束。测试夹具只在顶层初始化存储。
+- frontend 下先运行 npx vite build --outDir test-results/sweep-build，再运行 npx playwright test --config=playwright.buttons.config.ts。隔离浏览器五种起点按控件标签和样式去重。桌面 131、手机模拟 118 条路径通过，未见未捕获异常或横向溢出。手机取消重命名应保留历史抽屉，已修正测试。未启用项各 11、12，未验证真实写入或真机。明细 %LOCALAPPDATA%/StudyAgent/ux-trials/button-sweep-facac337/buttons.csv。
+- Ruff 定向、tsc、构建、Vitest 261 通过，新增取消改名后会话组 18 通过。浏览器 80 通过、14 跳过、2 超时单独复测通过，预测组 12 通过。Go Flash 只评审合成交互摘要并提出负例，非实操。无付费产品对比、L3 或合并。保留原未跟踪证据，提交交接后核对新头 CI 与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md，AF-017 P2 候选误配待盲测，AF-018 P3 分页后仍需验证草稿恢复理解，AF-019 P2 模拟接口缺口可能掩盖保存失败，下一项补保存后回读与失败对照。
+
 ### 2026-12-26 预测体验修复与回放
+
+- 已推送 PR #912，pull_request run 51951937850 对应 facac337032e1caa880911b8fa9c2844fdc604bb，首次列表为空，按提交检查确认运行中。仅代表旧提交。
 
 - feat/composer-ux-trial 基线 e5eb334c，接 aae9b2df，功能 ac238225。仅前端与离线回放。UI 增加直接入口、外发和刷新说明，触屏空输入可点灰字，填入不发送。本地按最近问题和回答选固定候选，覆盖区间、排错、比较、证据，未改变模型调用策略。
 - Vitest 156、tsc、浏览器 12、独立回放 2 项通过。Go Flash 读合成截图，首次复测仍疑惑是否发出，补充“不发送”后正确识别操作与隐私范围。最终手机截图易懂性和相关性各 4/5。单场景、不同轮次提示，不代表真人采纳或产品实时模型。证据 %LOCALAPPDATA%/StudyAgent/ux-trials/911-fixed。未跑 L3。提交后跟踪文件干净，原未跟踪证据保留。下一项核对本批 PR 检查与评审。
