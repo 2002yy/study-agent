@@ -712,15 +712,26 @@ class ChatService:
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
         stop_instruction = ""
-        if web_tools.stop_reason in {
-            "deadline", "model_call_budget", "max_rounds", "spend_reserve",
-            "continuation_limit", "unfinished_gap", "access_blocked", "routes_exhausted",
-            "repeated_routes", "search_quota", "read_quota", "tool_quota", "wall_time",
-        }:
+        reason = {
+            "deadline": "已到研究时限",
+            "wall_time": "已到研究时限",
+            "model_call_budget": "已到本轮模型调用上限",
+            "max_rounds": "已到研究轮数上限",
+            "spend_reserve": "为生成回答预留费用后，剩余额度不足以继续研究",
+            "continuation_limit": "已到继续研究的次数上限",
+            "unfinished_gap": "仍有证据缺口",
+            "access_blocked": "资料访问受限",
+            "routes_exhausted": "已尝试可用的检索途径",
+            "repeated_routes": "检索途径重复",
+            "search_quota": "已到搜索次数上限",
+            "read_quota": "已到读取次数上限",
+            "tool_quota": "已到工具调用次数上限",
+        }.get(web_tools.stop_reason)
+        if reason:
             stop_instruction = (
-                f"本轮研究未充分完成（实际停止原因：{web_tools.stop_reason}）。"
+                f"本轮研究未充分完成，{reason}。"
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
-                "必须说明仍未核实的关键问题及实际停止原因。"
+                "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
             )
         visual_instruction = ""
         if any(

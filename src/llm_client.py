@@ -19,7 +19,7 @@ from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import compress_working_context
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
-from src.llm_vision import has_image_parts, request_prompt_upper
+from src.llm_vision import has_image_parts, request_prompt_upper, visual_tool_message
 
 
 def _load_project_dotenv() -> None:
@@ -900,7 +900,7 @@ def _append_tool_results(
             {
                 "role": "tool",
                 "tool_call_id": call_id,
-                "content": json.dumps(result, ensure_ascii=False),
+                "content": json.dumps(visual_tool_message(name, result), ensure_ascii=False),
             }
         )
     transcript.insert(
