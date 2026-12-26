@@ -44,6 +44,7 @@
 - #898 `7653da6b`：`wechat_routes.py`、`memory_routes.py`、`session_routes.py` 剩余 30 处 400/404/409 `HTTPException` 迁到语义 helper，相关后端 178 passed，PR CI run `51818866215` 全绿后合并。
 - #899 `6f95864e`：AF-001 第二批迁移，`src/api/errors.py` 扩展 408/410/413/422/502 helper（详表同步 `docs/API_STYLE.md`），迁移 rag/news/chat/附件/tool/interactive/GitHub/github-review/web-lookup/learning-closure/conversation-events/skill 路由的固定状态 `HTTPException`；相关后端 151 passed，PR CI run `51820475716` 全绿后合并。保留 7 处动态状态透传/499 特例：rag 1、attachment 1、reading 4、chat 499 1。
 - 未跑 L3、付费模型或 ChatGPT 对照；`docs/ADJACENT_FINDINGS.md` 的 AF-001 剩余计数已回填。下一步让领域异常带语义分类收敛剩余 7 处，再按产品优先级选择下一能力切片。
+
 ### 2026-12-21 #888 已合并，后续修复学习状态刷新时机
 
 - [#888](https://github.com/2002yy/study-agent/pull/888) 以 `fabd02d84578f946634f748f873d248b7cfc5501` 合并到 `main ea430f5ae6337733786d3ed99a4d38c3f4933325`。复核了修复增量，合并前 GitHub 无独立评审或待处理线程，[PR CI 50791962671](https://github.com/2002yy/study-agent/actions/runs/50791962671) 5 个检查全部成功。修复后本地普通浏览器套件 285 通过、54 跳过。已核对合并树与候选完全相同。本地 main 与 origin/main 同步，原有未跟踪证据未动。[主线 push CI 50795415153](https://github.com/2002yy/study-agent/actions/runs/50795415153) 首次查询运行中，尚未验收。
@@ -51,6 +52,7 @@
 - 从缓存恢复时，缺少轮次编号的 undefined 与 null 触发了两次学习状态读取，回答保存后又缺少刷新。统一空值，用找回的已提交回答编号触发更新，发送中暂无轮次编号时暂缓读取。沿用原有切换会话取消与手动刷新。会话详情和队列仍在恢复和保存后各取一次，未缓存共享用户内容。
 - 桌面和手机的真实栈负对照均失败，恢复时多读一次，首轮修复后追问仍会在编号暂时清空时多读一次。最终两端追踪中同一流程学习状态请求 6→4（相对于首轮修复），提交后的恢复和追问各刷新一次。Vitest 899、构建、研究与恢复 32 项、Ruff、差异检查通过，浏览器使用模拟模型与外部服务。无付费、无 ChatGPT 对照。未改后端，不借用 #888 的全量结果。首轮失败断言曾让测试库重置与未写完的模拟研究重叠，已将检查移到回答完成后。
 - 下一项在收到 CI 结果后核对上述 main 与独立学习状态修复的准确 HEAD，按需处理失败。
+- 2026-12-26 接手复核：分支重放到 `main 01e0e03d`，仅 `docs/PROJECT_STATUS.md` 冲突（保留新版交接与本节历史）；前端全量 Vitest 911 passed、6 个相关边界套件 28 passed、`npx tsc -b`、`git diff --check` 通过。新 head 待推送后查 PR CI；未重跑本地真实栈浏览器，未改后端/模型。
 
 ### 2026-12-21 #888 合并前复核与两处 CI 修复
 
