@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 #886 重做（视觉跳过批次提醒/提示词精简）与旧 draft 处置
+
+- 按用户“按推荐做”处置旧 open draft：关闭 #887（评论 + close，superseded，comment `8087915758`）；关闭 #886（comment `8087919214`，由本 PR #909 重做替代）；#655 保持实验 draft 不合并（预注册明确实验分支不并入 main）；#889 已合并（见下节）。
+- 新 PR #909 合并 `5e7b4bc7`（候选 head `a1e9f3ee`）：按当前 main 重做 #886 独立价值——`VisualWorkspace` 对未记录跳过批次保留一份图片提醒并在空闲轮重放一次（`_unnoted`/`_reminder`/`_noted`，晚到有效 note 取消提醒，不重新下载）；`visual_tool_message` 精简规划器 wire 的逐帧元数据而证据 admission 仍使用完整 frames；`answer_evidence` 按 view/crop 分组列出采样时间；`chat_service` 将停止原因映射为中文并保留当前 main 视觉指引。
+- 验证（静态，无付费/动态对照）：相关后端影响集 167 passed、补充 `test_chat_service`/`test_persistent_web_agent`/`test_autonomous_research`/`test_research_visual_read` 132 passed；Ruff、`git diff --check` 通过；PR CI run `51917277592` 全绿（backend 8m19s、browser 16m6s、frontend 52s、classify 9s、test 9s）。此前 #889/#908 合并后的 `main 99387794` push CI run `51915621701` 已 **success**；#909 合并后的新 `main` push CI 需查一次。
+- 邻近发现/台账：AF-005 仍是唯一 open（accepted exception）；#887/#886 已关闭，分支保留供追溯；#655 仍是 open draft。外部仓库 AGENTS 本地提交仍未推送（见下节）。
+- 下一项：查一次 #909 合并后 `main 5e7b4bc7` push CI；没有进行中的 PR。
+
 ### 2026-12-26 AF-003 完成与 4 个既有 open draft PR 归属/评审
 
 - **AF-003 完成（已授权）**：两个外部仓库的 `AGENTS.md` 均加入 “Trust and user care” 与 “Adjacent findings” 两节。canonical `main` 本地提交 `52912e6`（文件 SHA256 `F5E6331AC8CB050AAB671B37CAB0406EB781CC0960E69E62D6A43247B32B85CD`；远端 `origin/main` 后继 `#111` 更新非 AGENTS 文件，本地当前 ahead 1/behind 4，未推送/未 rebase）；VectorBreach 提交 `caf64ee` 在其当前 `fix/objective-owner-lifetime` 分支（文件 SHA256 `E8E3CEFDE9A13C1CB6F634A9E5B43ED50149624678446C69ED80E180FDBBE168`），原有 4 个 `.import` 修改与未跟踪 `.gd.uid` 保留未动。两仓仅本地提交，未推送远端。#906 合并后的 `main` `01e0e03d` push CI run `51836552622` 已确认 **success**。AF-006 按用户 2026-12-26 确认已试过成立，不再重试，移入 Resolved。
