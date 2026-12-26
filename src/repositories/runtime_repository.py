@@ -1154,6 +1154,15 @@ class RuntimeRepository:
             return None
         return _chat_turn_from_row(row)
 
+    def draft_context(self, thread_id: str) -> list[sqlite3.Row]:
+        with self.database.connect() as connection:
+            return connection.execute(
+                "SELECT id, status, substr(user_message,1,101) AS prompt, "
+                "substr(assistant_message,-600) AS answer FROM chat_turns "
+                "WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT 4",
+                (thread_id,),
+            ).fetchall()
+
     def list_chat_turns(self, thread_id: str) -> list[ChatTurn]:
         with self.database.connect() as connection:
             rows = connection.execute(

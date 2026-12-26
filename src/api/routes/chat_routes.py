@@ -19,9 +19,14 @@ from src.api.models.chat import (
     ChatResponse,
     CommitTurnRequest,
     CommitTurnResponse,
+    DraftCompletionRequest,
+    DraftCompletionResponse,
     TurnStatusResponse,
 )
 from src.api.errors import bad_gateway, bad_request, client_closed, conflict, not_found, upstream_timeout
+from src import llm_spend_guard as spend
+from src.application import draft_completion
+from src.infrastructure.sqlite.spend_ledger import SpendLedgerConflict
 from src.application.chat_service import (
     ChatService,
     TurnCancelled,
@@ -899,6 +904,36 @@ def cancel_turn_endpoint(
         status=status,
         cancel_requested_at=cancel_at,
     )
+
+
+@router.post("/chat/turns/{turn_id}/draft-completions", response_model=DraftCompletionResponse)
+def draft_completion_endpoint(
+    turn_id: str, body: DraftCompletionRequest, service: ChatServiceDependency,
+) -> DraftCompletionResponse:
+    """Two single-use slots per completed turn, enforced by the shared spend ledger."""
+    rows = service.repository.draft_context(body.session_id)
+    if not rows or turn_id not in {row["id"] for row in rows}:
+        raise not_found("Chat turn not found")
+    latest = rows[0]
+    if latest["id"] != turn_id or latest["status"] != "completed":
+        raise conflict("Chat turn changed")
+    try:
+        if not draft_completion.configured():
+            return DraftCompletionResponse(available=False)
+        key = f"draft:{turn_id}:{body.request_id}"
+        with spend.spend_scope(run_id=turn_id, operation_id=key, purpose="draft_completion",
+                               experiment=spend.experiment_id()):
+            suffix = draft_completion.complete(
+                body.draft, [row["prompt"] for row in reversed(rows) if row["status"] == "completed"],
+                latest["answer"] or "", key,
+            )
+    except SpendLedgerConflict as exc:
+        raise conflict("Draft request already used") from exc
+    except (ValueError, RuntimeError) as exc:
+        if "超时" in str(exc):
+            raise upstream_timeout("Draft completion timeout") from exc
+        return DraftCompletionResponse(available=False)
+    return DraftCompletionResponse(suffix=suffix)
 
 
 @router.get("/chat/turns/{turn_id}/status", response_model=TurnStatusResponse)

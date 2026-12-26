@@ -5,6 +5,8 @@ Extracted from src/api.py — Batch 3 refactor.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.task_intent import TaskIntent
@@ -169,3 +171,16 @@ class ChatResponse(BaseModel):
     pedagogy: dict = Field(default_factory=dict)
     reasoning: str = ""
     reasoning_ms: int = 0
+
+
+class DraftCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=128)
+    request_id: int = Field(strict=True, ge=1, le=2)
+    draft: str = Field(min_length=4, max_length=160, repr=False)
+    consent: Literal[True]
+
+
+class DraftCompletionResponse(BaseModel):
+    suffix: str = ""
+    available: bool = True
