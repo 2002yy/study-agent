@@ -8,13 +8,13 @@
 
 ### 2026-12-26 AF-003 完成与 4 个既有 open draft PR 归属/评审
 
-- **AF-003 完成（已授权）**：两个外部仓库的 `AGENTS.md` 均加入 “Trust and user care” 与 “Adjacent findings” 两节。canonical `main` 提交 `52912e6`（工作树干净，文件 SHA256 `F5E6331AC8CB050AAB671B37CAB0406EB781CC0960E69E62D6A43247B32B85CD`）；VectorBreach 提交 `caf64ee` 在其当前 `fix/objective-owner-lifetime` 分支（文件 SHA256 `E8E3CEFDE9A13C1CB6F634A9E5B43ED50149624678446C69ED80E180FDBBE168`），原有 4 个 `.import` 修改与未跟踪 `.gd.uid` 保留未动。两仓仅本地提交，未推送远端。#906 合并后的 `main` `01e0e03d` push CI run `51836552622` 已确认 **success**。AF-006 按用户 2026-12-26 确认已试过成立，不再重试，移入 Resolved。
+- **AF-003 完成（已授权）**：两个外部仓库的 `AGENTS.md` 均加入 “Trust and user care” 与 “Adjacent findings” 两节。canonical `main` 本地提交 `52912e6`（文件 SHA256 `F5E6331AC8CB050AAB671B37CAB0406EB781CC0960E69E62D6A43247B32B85CD`；远端 `origin/main` 后继 `#111` 更新非 AGENTS 文件，本地当前 ahead 1/behind 4，未推送/未 rebase）；VectorBreach 提交 `caf64ee` 在其当前 `fix/objective-owner-lifetime` 分支（文件 SHA256 `E8E3CEFDE9A13C1CB6F634A9E5B43ED50149624678446C69ED80E180FDBBE168`），原有 4 个 `.import` 修改与未跟踪 `.gd.uid` 保留未动。两仓仅本地提交，未推送远端。#906 合并后的 `main` `01e0e03d` push CI run `51836552622` 已确认 **success**。AF-006 按用户 2026-12-26 确认已试过成立，不再重试，移入 Resolved。
 - **4 个既有 open draft PR 归属**：4 个均为同一 GitHub 账号 `2002yy` 创建；#889 有独立干净工作树 `D:/study-agent-validation/learning-resume-20261221`（head 与 PR 一致），#887/#886/#655 仅有本地与远端同名分支、无活动工作树。
-- **#889 接手**：旧 head `b61e102b` 重放到 `main 01e0e03d` 得到 `cb415af5`（4 commits），仅 `docs/PROJECT_STATUS.md` 冲突，保留新版交接并补记 2026-12-21/26 历史；代码/测试与旧 head 相同（`useLearningSessionRuntime.ts` 9 行、real-stack 用例 18 行）。本地证据：前端全量 Vitest 911 passed、6 个相关边界套件 28 passed、`npx tsc -b`、`git diff --check` 通过；force-with-lease 推送到 PR 后 run `51912757823` 待查（isDraft 仍为 true，mergeable）。
+- **#889 接手并合并**：旧 head `b61e102b` 重放到 `main 01e0e03d` 得到 `cb415af5`（4 commits），仅 `docs/PROJECT_STATUS.md` 冲突，保留新版交接并补记 2026-12-21/26 历史；代码/测试与旧 head 相同（`useLearningSessionRuntime.ts` 9 行、real-stack 用例 18 行）。本地证据：前端全量 Vitest 911 passed、6 个相关边界套件 28 passed、`npx tsc -b`、`git diff --check` 通过；PR CI run `51912757823` 全绿（browser 20m20s pass），改 ready 后合并为 `1562805b`。合并后 `main` push CI run `51915287937` 初始 queued 待查。文档收口 PR #907 `ff3cedb9` 的 push CI run `51913104415` 已 **success**。
 - **#887 评审建议关闭（superseded）**：基线 `dbb0e89a`，10 个文件与当前 main 冲突；其预算核验/峰时计价目标已由 main 的 `dcc42dae`（`llm_flash_receipt` + 预算/结算测试）和后继 `86780945` 等覆盖，分支无独有剩余能力证据；不建议盲目 rebase。
 - **#886 评审建议重做而非直接合并**：基线 `dbb0e89a`，4 个文件冲突（`chat_service.py`、`llm_client.py`、`research_visual.py`、`docs/PROJECT_STATUS.md`）；当前 main 的视觉工作区已重构（`_observed`/`previous_observation`、视觉回答指引、恢复/去重逻辑），分支的跳过批次提醒、帧元数据精简、停止原因中文化仍属未覆盖价值，但旧测试断言与当前行为契约不同，需作为新切片在当前 main 上重写。
 - **#655 评审建议保持 draft/不合并**：A/B/C 实验能力门控与预注册（`src/web/experiment_arm.py`、预注册文档），文档明确“草案，尚未运行，实验分支不并入 main”；基线 `dbf02efe`（2026-11-25）较旧且有 `web_agent.py`/`tool_gateway.py` 冲突，需新一轮付费实验授权而非直接合并。
-- 受跟踪工作树仅本文件与 `docs/ADJACENT_FINDINGS.md` 变更；无 L3、无新增付费模型或 ChatGPT 对照。下一步：查 #889 run `51912757823`；若全绿则改 ready/合并；按用户决定处理 #887/#886/#655 并只保留 AF-005（accepted exception）为 open。
+- 受跟踪工作树仅本文件与 `docs/ADJACENT_FINDINGS.md` 变更；无 L3、无新增付费模型或 ChatGPT 对照。当前 open 仅剩 #887/#886/#655（均为 draft，未改动），台账只保留 AF-005（accepted exception）为 open。下一步：查 #889 合并后的 `main` push CI run `51915287937`；按用户决定关闭/重做 #887/#886/#655，或经授权推送/整合两个外部仓库的 AGENTS 本地提交。
 
 ### 2026-12-26 AF-013 收口（InteractiveDocument 页脚 reflow）
 
