@@ -100,6 +100,15 @@ export function visualHint(question: string) {
       && !/可交互|能拖动|要动画/.test(text)) {
     return "静态图参考。用 svg 围栏，先安排节点，再从边缘连线。箭头用折线，标签避开线段。手机上看不清的说明移至正文，保留图名和核心关系。";
   }
+  if (/象棋/.test(text) && /对弈|复盘|模拟|点击|推演|走子/.test(text)) {
+    return styleGuide + "棋局用同一份盘面计算轮次、合法落点和棋谱，支持点选、回退与改走。说明采用的棋种及规则边界，只支持预设变化时明确标为演示。";
+  }
+  if (/攻略/.test(text) && /分支|跳转|路线|交互/.test(text)) {
+    return styleGuide + "分支攻略按玩家目标列出条件、成本和后果。允许跳转到已到达的节点并恢复当时的资源。区分游戏事实与假设，缺失数值不编造。";
+  }
+  if (/影视|电影|短片|影评/.test(text) && /ppt|幻灯片|翻页/i.test(text)) {
+    return styleGuide + "用内联 SVG 绘制分镜示意，配合 HTML 翻页解读，不依赖外部图片或生图服务，提供目录跳转、页码和当前页追问。分清画面证据和个人解读，未看过素材时说明依据，不虚构时间码。仅有网页时不得声称已生成可下载文件。";
+  }
   if (!/交互|演示|逐行|逐步执行|单步|模拟器|动画|拖动|滑块|可调|可操作|interactive|step[ -]through|animate/i.test(text)) return "";
   const code = /逐行|逐步执行|单步|算法|排序|二分查找|递归|代码|引用传递|传参|指针|堆栈|内存|\bjava\b|python/i.test(text);
   const physics = /振动|振子|简谐|弹簧|抛体|摆动|波形|振幅|相位|加速度|运动轨迹|pendulum|oscillat/i.test(text)

@@ -58,3 +58,11 @@ it("omits the optional example first when lesson context consumes the budget",()
   expect(context.endsWith("结束")).toBe(true);
   expect(context.length).toBeLessThanOrEqual(12000);
 });
+
+it("guides multi-step lessons without promising file creation by the model", () => {
+  expect(unpack("模拟一盘象棋")).toContain("合法落点");
+  expect(unpack("游戏分支攻略")).toContain("恢复当时的资源");
+  expect(unpack("电影解读 PPT")).toContain("内联 SVG 绘制分镜");
+  expect(unpack("电影解读 PPT")).toContain("不得声称已生成可下载文件");
+  expect(unpack("纯文字解释象棋走子")).not.toContain("合法落点");
+});

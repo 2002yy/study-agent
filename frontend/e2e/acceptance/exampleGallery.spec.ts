@@ -105,3 +105,96 @@ test("spring links force, velocity, amplitude and phase without a chat request",
   expect(fixture.chatAttempts).toBe(0);
   expect(fixture.unexpectedApiPaths).toEqual([]);
 });
+
+for (const [prompt, tab] of [
+  ["模拟一盘象棋", "中国象棋"],
+  ["游戏分支攻略", "游戏攻略"],
+  ["电影解读 PPT", "影视解读"],
+]) {
+  test("local lesson " + tab, async ({page}, info) => {
+    const fixture = await installApiFixture(page);
+    await page.goto("/");
+    const input = page.getByLabel("输入学习问题");
+    await input.fill(prompt);
+    await page.getByRole("button", {name:"打开本地范例 · "+tab}).click();
+    const dialog = page.getByRole("dialog", {name:"交互范例"});
+    const frame = dialog.frameLocator("iframe").frameLocator("iframe");
+    const output = process.env.LESSON_OUTPUT;
+    const shot = async (id: string) => {
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth+1)).toBe(true);
+      if (output) await dialog.screenshot({path:output+"/"+info.project.name+"-"+id+".png"});
+    };
+    if (tab === "中国象棋") {
+      await expect(frame.locator("#board button")).toHaveCount(90);
+      await expect(frame.locator("#board b")).toHaveCount(32);
+      const openingMoves = await frame.locator("#board").evaluate(board => {
+        const cells = Array.from(board.querySelectorAll("button"));
+        let count = 0;
+        for (const cell of cells.filter(c => c.classList.contains("red"))) {
+          cell.click();
+          count += board.querySelectorAll(".target").length;
+          cell.click();
+        }
+        return count;
+      });
+      expect(openingMoves).toBe(44);
+      await frame.locator("#sq70").click();
+      await expect(frame.locator("#sq67")).toHaveClass(/target/);
+      await shot("chess");
+      await frame.locator("#sq7").click();
+      await expect(frame.locator("#sq7")).toHaveText("炮");
+      await expect(frame.locator("#board b")).toHaveCount(31);
+      await frame.getByText("悔棋").click();
+      await frame.locator("#sq70").click();
+      await frame.locator("#sq67").click();
+      await expect(frame.locator("#status")).toContainText("黑方走棋");
+      await frame.locator("#sq1").click();
+      await frame.locator("#sq20").click();
+      await frame.getByText("悔棋").click();
+      await expect(frame.locator("#sq1")).toHaveText("马");
+      await frame.locator("#sq7").click();
+      await frame.locator("#sq24").click();
+      await expect(frame.getByRole("button",{name:"下一手"})).toBeDisabled();
+      await frame.getByText("示范开局").click();
+      await expect(frame.locator("#log button")).toHaveCount(7);
+      await frame.getByRole("button",{name:"下一手"}).click();
+      await expect(frame.locator("#sq67")).toHaveText("炮");
+      await dialog.getByRole("button",{name:"带着当前状态继续问"}).click();
+      await expect(input).toHaveValue(/模拟一盘象棋[\s\S]*黑方走棋/);
+    } else if (tab === "游戏攻略") {
+      await frame.getByText("南桥",{exact:true}).click();
+      await frame.getByText("水闸",{exact:true}).first().click();
+      await expect(frame.getByRole("button",{name:/系绳救人/})).toBeDisabled();
+      await frame.getByText("速通",{exact:true}).click();
+      await expect(frame.locator("#scene")).toHaveText("电动撤离");
+      await frame.getByText("起航",{exact:true}).click();
+      await expect(frame.locator("#stats")).toContainText("剩 6 分钟");
+      await frame.getByText("旧船坞",{exact:true}).click();
+      await frame.getByRole("button",{name:/沿防波堤/}).click();
+      await frame.getByText("比较策略").click();
+      await expect(frame.locator("#compare")).toBeInViewport();
+      await shot("route");
+      await frame.getByRole("button",{name:/系绳救人/}).click();
+      await expect(frame.locator("#scene")).toHaveText("全员撤离");
+      await dialog.getByRole("button",{name:"带着当前状态继续问"}).click();
+      await expect(input).toHaveValue(/游戏分支攻略[\s\S]*旧船坞[\s\S]*救援[\s\S]*剩 0 分钟/);
+    } else {
+      await dialog.getByText("下一页").click();
+      await expect(dialog.getByText("空座位留给谁？")).toBeVisible();
+      await dialog.getByRole("button",{name:/第5页/}).click();
+      await dialog.getByText("还会回来",{exact:true}).click();
+      await expect(dialog.getByText("她还会回来",{exact:true})).toBeVisible();
+      await shot("film");
+      const download = page.waitForEvent("download");
+      await dialog.getByRole("button",{name:"下载 PPTX"}).click();
+      const file = await download;
+      expect(file.suggestedFilename()).toMatch(/\.pptx$/);
+      expect(await file.failure()).toBeNull();
+      if (output) await file.saveAs(output+"/"+info.project.name+".pptx");
+      await dialog.getByRole("button",{name:/追问本页/}).click();
+      await expect(input).toHaveValue(/电影解读 PPT[\s\S]*她还会回来/);
+    }
+    expect(fixture.unexpectedApiPaths).toEqual([]);
+    expect(await noHorizontalOverflow(page)).toBe(true);
+  });
+}
