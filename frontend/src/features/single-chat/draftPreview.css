@@ -1,0 +1,39 @@
+.draft-actions {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.draft-actions button {
+  border: 0;
+  background: transparent;
+  color: #536574;
+  font-size: 13px;
+  min-height: 32px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.draft-actions button + button { flex-shrink: 0; }
+.draft-actions button:hover { text-decoration: underline; }
+.draft-touch { display: none; }
+@media (pointer: coarse) {
+  .draft-actions button { min-height: 44px; }
+  .draft-key { display: none; }
+  .draft-touch { display: inline; }
+  .draft-touch-preview { pointer-events: auto; }
+}
+.prediction-controls {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #f5f7f8;
+  border-radius: 12px;
+  color: #284454;
+  font: 400 14px/1.5 var(--font-interface);
+}
+.prediction-controls small { color: #435767; padding-left: 22px; }
+.prediction-controls label { display: flex; align-items: center; gap: 6px; }
+.prediction-controls input { margin: 0; width: 16px; height: 16px; }

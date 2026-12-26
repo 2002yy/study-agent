@@ -222,7 +222,7 @@ export function InteractiveDocument({ card, onDraft, onRestoreBase, sessionId, e
         <span className="interactive-restore-note" role="status">上次状态属于版本 {savedState.revision}，不能直接恢复到版本 {card.revision}。</span>
       ) : null}
       {restoreNote ? <span className="interactive-restore-note" role="status">{restoreNote}</span> : null}
-      <span className="interactive-hint">{exampleContext ? "本地范例 · 追问只填入草稿" : "AI 生成，请核对结果"}</span>
+      <span className="interactive-hint">{exampleContext ? "本地范例 · 追问只填入草稿" : error ? "修复只填入草稿" : "追问只填入草稿 · AI 生成，请核对结果"}</span>
       {!exampleContext && <button type="button" className="interactive-more" title="版本、源码与排版检查"
         aria-label="更多交互操作" aria-controls={instance} aria-expanded={showTools} onClick={() => setShowTools(value => !value)}>
         <Ellipsis size={19} />

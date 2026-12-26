@@ -6,6 +6,40 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 保存回读与智能 UI 体验复测
+
+- feat/composer-ux-trial，基线 e5eb334c，PR #912 接 d0a33e9d。33724009 修复双击标记已读发两次、保存期间仍能改标题、成功后 1.5 秒缓存返回旧列表。离线 503 后重试、回读及刷新四视口共 8 通过。79d01285 明示交互卡追问和修复只填草稿。Go Flash V4.1 订阅内读合成截图，首次不能判断是否发送，提示后读懂并正确识别 SVG 首次命中与左界。非真人或模型自主操作。证据 %LOCALAPPDATA%/StudyAgent/ux-trials/ui-d0a33e9d 和同名 -fixed 目录。
+- 浏览器 interactive-document 6 通过，M4 离线 controlledThree、visualExplanations、visualGuidance、repairFeedback、repairPublication、exampleGallery 17 通过。Vitest 127 通过，最终会话及群聊复测 23 通过，tsc、定向 Ruff、后端交互输出/修复/预算/Three 70 通过。未运行 L3、实时生成或 ChatGPT 对照。M4-D 局部修改和 M4-G 真实选型质量未验证。原未跟踪证据保留，跟踪文件提交后干净。新头待 CI 与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。AF-019 P2 其余模拟写入未覆盖，下一项补资料保存失败及刷新回读。AF-020 P3 库存样例颜色含义可能混淆，建议分色盲测。
+
+### 2026-12-26 控件遍历与修复
+
+- PR #912 feat/composer-ux-trial，基线 e5eb334c，接 facac337，代码 6ee330d0。HTTP 非安全上下文缺少 randomUUID 导致发送和搜索抛错，改用安全随机字节兜底。重命名时隐藏遮挡取消键的归档按钮。角色与预测设置分页，恢复角色面板高度约束。测试夹具只在顶层初始化存储。
+- frontend 下先运行 npx vite build --outDir test-results/sweep-build，再运行 npx playwright test --config=playwright.buttons.config.ts。隔离浏览器五种起点按控件标签和样式去重。桌面 131、手机模拟 118 条路径通过，未见未捕获异常或横向溢出。手机取消重命名应保留历史抽屉，已修正测试。未启用项各 11、12，未验证真实写入或真机。明细 %LOCALAPPDATA%/StudyAgent/ux-trials/button-sweep-facac337/buttons.csv。
+- Ruff 定向、tsc、构建、Vitest 261 通过，新增取消改名后会话组 18 通过。浏览器 80 通过、14 跳过、2 超时单独复测通过，预测组 12 通过。Go Flash 只评审合成交互摘要并提出负例，非实操。无付费产品对比、L3 或合并。保留原未跟踪证据，提交交接后核对新头 CI 与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md，AF-017 P2 候选误配待盲测，AF-018 P3 分页后仍需验证草稿恢复理解，AF-019 P2 模拟接口缺口可能掩盖保存失败，下一项补保存后回读与失败对照。
+
+### 2026-12-26 预测体验修复与回放
+
+- 已推送 PR #912，pull_request run 51951937850 对应 facac337032e1caa880911b8fa9c2844fdc604bb，首次列表为空，按提交检查确认运行中。仅代表旧提交。
+
+- feat/composer-ux-trial 基线 e5eb334c，接 aae9b2df，功能 ac238225。仅前端与离线回放。UI 增加直接入口、外发和刷新说明，触屏空输入可点灰字，填入不发送。本地按最近问题和回答选固定候选，覆盖区间、排错、比较、证据，未改变模型调用策略。
+- Vitest 156、tsc、浏览器 12、独立回放 2 项通过。Go Flash 读合成截图，首次复测仍疑惑是否发出，补充“不发送”后正确识别操作与隐私范围。最终手机截图易懂性和相关性各 4/5。单场景、不同轮次提示，不代表真人采纳或产品实时模型。证据 %LOCALAPPDATA%/StudyAgent/ux-trials/911-fixed。未跑 L3。提交后跟踪文件干净，原未跟踪证据保留。下一项核对本批 PR 检查与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。AF-017 P2 localSuffix 仍有跨任务误配风险，建议盲测。AF-018 P3 ChatRoleSettings 中角色、草稿恢复范围仍可能引起误解，建议核实后分组测试。
+
+### 2026-12-26 输入预测截图体验
+
+- #911 已按 5aee85e4730c656d80a7c0d3ce2a342298625355 保护合并，pull_request run 51942798344 五项成功。main e5eb334cad33e71fbc1c85cced9304b3314cdea5 的 push run 51948993415 首查 in_progress。体验分支 feat/composer-ux-trial 基于该 main，本地实现 bf9f9612，尚未推送，无体验 PR/CI。跟踪文件待本段提交，原未跟踪证据保留。
+- 用户指定 OpenCode Go DeepSeek V4.1 Flash 做体验。Go 订阅内，仅审查后的合成输入框截图和任务。原助手脚本仅支持文本，本机临时副本保留额度与模型检查并按哈希限制图片。首次请求漏图已纠正，一次输出不完整已丢弃。模型读图选动作，人审后本机回放。独立离线工具不接模型，不执行返回代码。未做真人、真机、Study Agent 付费生成或 ChatGPT 对照。
+- frontend 下设置 UX_STEPS=tab,settings,toggle,focus,clear,reload,type 和 UX_TOUCH_STEPS=preview,accept,settings,toggle,focus,clear,reload,type 后运行 npx playwright test --config=playwright.ux-trial.config.ts --project=desktop --project=mobile。2 条回放完成，17 个状态含起点，未触发聊天和动态预测请求。证据在 %LOCALAPPDATA%/StudyAgent/ux-trials/911-visual。Tab 和点按钮可采纳，点灰字无效。给出入口提示后才选对总开关。关闭刷新有效。文字与截图评分分别为相关性 4/5 和 1/5，仅作线索。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。P2 AF-015 ChatRoleSettings 开关外发范围易误读，补充本地说明；P2 AF-016 DraftPreview 手机 Tab 易误导，明确点按；P2 AF-017 localSuffix 泛化提示可能低效，分任务对照。下一项优先验证 AF-015 的隐私理解。
+
+### 2026-12-26 输入预测开关与 PR #911（已合并）
+
+- 用户要求可关闭并推进合并。分支 `feat/composer-prediction-v23`，基线 `bb0f73f9`，从 `01bf5557` 补齐开关至 `5aee85e4730c656d80a7c0d3ce2a342298625355`。设置「输入与发送」与「对话设置」共用浏览器偏好，默认仅本地。关闭清除动态授权，重开需重新选择动态补全。
+- Vitest 189、Playwright 12（四种尺寸，含关闭、刷新、重开）、tsc、Ruff、diff 检查、L3 预检通过。后端沿用下节证据。未跑付费或真机。无新增邻近项。推送时跟踪文件干净，保留原未跟踪证据，本段为本地待收口记录。
+- PR 与合并状态见上节。
+
 ### 2026-12-26 空输入预测（本地候选）
 
 - `feat/composer-prediction-v23` 从 `6cace791` 继续，实现 `eff13af5`。普通单聊最近一轮已完成时，空输入框预览一整句，Tab 或点按接受，Enter 不发送灰字，Esc 隐藏本轮空输入预测。打字从第一字开始匹配，未增加回答下方按钮。

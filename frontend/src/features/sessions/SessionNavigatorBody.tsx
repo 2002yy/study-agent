@@ -55,10 +55,14 @@ function SessionRowView({
         <div className="session-title-editor">
           <input
             aria-label="会话标题"
+            readOnly={navigator.isRenaming}
             autoFocus
             maxLength={120}
             onChange={(event) => navigator.setEditingTitle(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") event.stopPropagation();
+              if (navigator.isRenaming) return;
               if (event.key === "Enter") void navigator.saveRename(session);
               if (event.key === "Escape") navigator.cancelRename();
             }}
@@ -112,14 +116,14 @@ function SessionRowView({
             aria-label="重命名会话"
             title="重命名会话"
             className="icon-button session-sidebar-rename"
-            disabled={isSending}
+            disabled={isSending || navigator.isRenaming}
             onClick={() => navigator.beginRename(session)}
             type="button"
           >
             <Pencil size={13} />
           </button>
         ) : null}
-        {isActive && canArchive ? (
+        {!isEditing && isActive && canArchive ? (
           <button
             aria-label="归档当前会话"
             title="归档当前会话"

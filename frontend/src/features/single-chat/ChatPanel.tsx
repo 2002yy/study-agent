@@ -408,7 +408,7 @@ export function ChatPanel(props: ChatPanelProps) {
   const roleSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const roleSettingsId = useId();
   const [examplesOpen, setExamplesOpen] = useState(false);
-  const [roleSettingsOpen, setRoleSettingsOpen] = useState(false);
+  const [roleSettingsOpen, setRoleSettingsOpen] = useState<false | "roles" | "prediction">(false);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const followLatestRef = useRef(true);
   const [messageCopy, setMessageCopy] = useState<{ index: number; state: CopyState } | null>(null);
@@ -1203,6 +1203,10 @@ export function ChatPanel(props: ChatPanelProps) {
             value={input}
           />
           {prediction.suffix && <DraftPreview composer={composerRef} input={input}
+            settings={props.onSelectRole ? () => {
+              setRoleSettingsOpen("prediction");
+              roleSettingsButtonRef.current?.focus();
+            } : undefined}
             suffix={prediction.suffix} accept={acceptPrediction} />}
           <div className="composer-toolbar">
           <ComposerAttachments
@@ -1228,13 +1232,14 @@ export function ChatPanel(props: ChatPanelProps) {
             <option value="queue" disabled={!props.canQueue}>暂存到下一轮</option>
           </select> : null}
           {!isSending && composerMode === "chat" && props.onSelectRole ? <button className="chat-role-settings-toggle" type="button"
-            aria-label="对话设置" aria-description={props.selectedRole && props.selectedRole !== "auto" ? roleLabel(props.selectedRole) : "自动选择角色"} title="对话设置 · 选择角色" aria-expanded={roleSettingsOpen} aria-controls={roleSettingsId}
+            aria-label="对话设置" aria-description={props.selectedRole && props.selectedRole !== "auto" ? roleLabel(props.selectedRole) : "自动选择角色"} title="对话设置 · 选择角色" aria-expanded={!!roleSettingsOpen} aria-controls={roleSettingsId}
             ref={roleSettingsButtonRef}
             onKeyDown={event => { if (event.key === "Escape" && roleSettingsOpen) {event.preventDefault(); setRoleSettingsOpen(false);} }}
-            onClick={()=>setRoleSettingsOpen(open=>!open)}>{!props.selectedRole || props.selectedRole === "auto"
+            onClick={()=>setRoleSettingsOpen(open=>open ? false : "roles")}>{!props.selectedRole || props.selectedRole === "auto"
               ? <UsersRound size={19} aria-hidden/> : <><RoleAvatar roleId={props.selectedRole} fallback="assistant"/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
+            predictionOpen={roleSettingsOpen === "prediction"} onSwitch={setRoleSettingsOpen}
             completion={sessionId && prediction.predictionsEnabled ? prediction : undefined}
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}
             onSelect={role=>{props.onSelectRole?.(role);setRoleSettingsOpen(false);composerRef.current?.focus();}}

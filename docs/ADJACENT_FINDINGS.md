@@ -7,6 +7,10 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-017 | P2 | useDraftCompletion.ts localSuffix | ac238225 按上下文优先推荐，区间示例截图相关性由 1 到 4 分，单次模拟不能推断整体采纳率 | 用跨任务盲测排查误匹配及低价值推荐 | 部分修复，待扩大验证 |
+| AF-018 | P3 | ChatRoleSettings.tsx | 截图体验仍不确定草稿刷新后是否保留、角色是否影响预测，可能误判设置范围 | 核实草稿恢复行为后测试分组或短说明 | 6ee330d0 分页，待验证理解程度 |
+| AF-019 | P2 | frontend/e2e/api-fixture.ts | 按钮遍历两端各 12 条路径遇到未模拟请求，保存标题、角色详情、资料、记忆、整理和微信操作可能只验证到点击 | 增加成功回读和失败不误报、不重复提交的断言 | 部分覆盖，33724009 补标题和标记已读，待补其余操作 |
+| AF-020 | P3 | frontend/e2e/fixtures/interactive-document.ts 库存样例 | Go Flash 认为可售量条与锁定滑块同色但变化相反，可能混淆。仅单个合成样例 | 分色并标明变化方向，对不同题材再盲测 | open |
 | AF-014 | P3 | `src/web/media_interrupt.py:72` | Windows 原生 mypy 对 Unix 分支的 killpg 和 SIGKILL 报两处属性错误，干扰本地基线判断，既有交接已提及 | 使平台判断可由类型检查器收窄，保留 Windows 进程树清理及 Unix 进程组清理，分别核验 | open，当前按 CI 的 Linux 目标检查 |
 | AF-005 | P3 | `/wechat/opening` 及其他工作流动作端点 | 这些接口仍是 `POST /动作` 风格（流式/状态机动作例外） | 保持动作语义，确保幂等键与状态码；新接口遵循 `docs/API_STYLE.md` | accepted exception |
 
@@ -14,6 +18,8 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-015 | ChatRoleSettings.tsx | P2 入口难找且误读为默认外发。ac238225 增加预测设置入口、区分本地与动态，截图复测正确识别 | 本地已修 |
+| AF-016 | DraftPreview.tsx | P2 手机点灰字无效。ac238225 支持触屏点空输入预览，保留已有草稿编辑，手机模拟验证填入未发送 | 本地已修 |
 | AF-003 | `D:\AgentGamePipeline\repos\3Dgame-p12-canonical\AGENTS.md`、`D:\AgentGamePipeline\repos\VectorBreach-godot\AGENTS.md` | 2026-12-26 用户授权后写入 “Trust and user care” 与 “Adjacent findings” 两节（引用项目根 `docs/ADJACENT_FINDINGS.md` 并保留无关脏改动/显式暂存规则）。canonical `main` 本地提交 `52912e6`、文件 SHA256 `F5E6331AC8CB050AAB671B37CAB0406EB781CC0960E69E62D6A43247B32B85CD`；VectorBreach `fix/objective-owner-lifetime` 本地提交 `caf64ee`、文件 SHA256 `E8E3CEFDE9A13C1CB6F634A9E5B43ED50149624678446C69ED80E180FDBBE168`，原有 `.import` 修改和未跟踪 `.gd.uid` 保留未动。两仓均只本地提交、未推送远端 | resolved 2026-12-26（本地提交） |
 | AF-006 | `C:\Users\Zhang\.agent-rules\GLOBAL_CORE.md` / `CODEX_CORE.md` 等全局规则 | 用户 2026-12-26 确认已试过成立、不需要再试；本会话未新增动态证据或重跑真实任务 | resolved 2026-12-26（用户确认） |
 | AF-013 | `frontend/src/features/answer-ui/interactiveDocument.css`、`frontend/e2e/acceptance/controlledThree.spec.ts` | 首次状态保存响应到达后渲染「恢复上次状态」按钮，窄屏页脚换行引起页面 reflow；PR #905 把页脚提示/更多按钮的窄容器断点从 335px 提前到 420px，窄屏页脚固定为两行布局、恢复按钮出现不再改变高度；`controlledThree` 增加保存前后页脚高度差 ≤1px 断言。本地 desktop `--repeat-each=3` 18 passed、`InteractiveDocument.test.tsx` 18 passed、`tsc -b` 通过 | resolved 2026-12-26 |
