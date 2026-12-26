@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { completeDraft } from "../../api";
+import { usePredictionEnabled } from "../settings/PredictionSetting";
 import type { ChatMessage } from "../../types";
 
 const privateText = /密码|验证码|密钥|口令|token|password|secret|api.?key|bearer|https?:\/\/|@|[\d -]{6,}|[a-z0-9_-]{24,}|[\x00-\x1f]|授权|同意|确认|付款|支付|转账|删除|批准|购买|发布|发送给|执行命令|[<>{}\[\]]/i;
@@ -45,9 +46,10 @@ export function useDraftCompletion(input: string, messages: ChatMessage[], sessi
   const [cached, setCached] = useState({key: "", prefix: "", text: ""});
   const slots = useRef({key: "", count: 0});
   const key = JSON.stringify([session, turn]);
-  const remote = !!session && session === remoteSession;
+  const predictionsEnabled = usePredictionEnabled();
+  const remote = predictionsEnabled && !!session && session === remoteSession;
   const empty = input === "";
-  const active = enabled && !composing && edited === input && input.length <= 160 &&
+  const active = predictionsEnabled && enabled && !composing && edited === input && input.length <= 160 &&
     (empty ? !!session && !!turn && last?.turnStatus === "completed" && !!last.content.trim() &&
       dismissed !== key : !!input.trim()) &&
     !privateText.test(input) && last?.role === "assistant" && !last.transient &&
@@ -59,6 +61,9 @@ export function useDraftCompletion(input: string, messages: ChatMessage[], sessi
       ? cached.text.slice(input.length) : localSuffix(input, messages);
 
   useEffect(() => { setRemote(undefined); setOffline(false); setComposing(false); }, [session]);
+  useEffect(() => {
+    if (!predictionsEnabled) { setRemote(undefined); setOffline(false); }
+  }, [predictionsEnabled]);
   useEffect(() => { setPredictions({key:"", items:[]}); setDismissed(""); }, [key, remote]);
   useEffect(() => { setEdited(""); setCached({key: "", prefix: "", text: ""}); }, [key, enabled, remote]);
   useEffect(() => {
@@ -89,7 +94,7 @@ export function useDraftCompletion(input: string, messages: ChatMessage[], sessi
     return () => { window.clearTimeout(timer); window.clearTimeout(deadline); controller.abort(); };
   }, [key, remote, active, suffix, session, turn, input, offline, cached, empty, match]);
 
-  return {suffix, remote, offline, toggle: (on: boolean) => {
+  return {suffix, predictionsEnabled, remote, offline, toggle: (on: boolean) => {
     setOffline(false);
     setRemote(on ? session : undefined);
   }, escape: () => {

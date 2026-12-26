@@ -1,6 +1,40 @@
 import { expect, test } from "@playwright/test";
 import { installApiFixture, makeLearningSession, seedWorkspaceRecovery } from "./api-fixture";
 
+test("prediction switch survives reload and does not restore remote consent", async ({page}) => {
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  let calls = 0;
+  await page.route("**/draft-completions", route => { calls++; return route.abort(); });
+  await page.goto("/");
+  const settings = page.getByRole("button", {name:"对话设置", exact:true});
+  const toggle = page.getByRole("checkbox", {name:"预测下一句与输入补全"});
+  const dynamic = page.getByRole("checkbox", {name:/动态补全/});
+  const input = page.getByLabel("输入学习问题");
+  const accept = page.getByRole("button", {name:/^接受补全/});
+  await expect(accept).toBeVisible();
+  await settings.click();
+  await dynamic.check();
+  await toggle.uncheck();
+  await expect(dynamic).toHaveCount(0);
+  await input.focus();
+  await expect(accept).toHaveCount(0);
+  await input.fill("能不能举");
+  await expect(accept).toHaveCount(0);
+  await input.fill("");
+  await page.reload();
+  await expect(page.getByText("我们已经确认每轮会缩小搜索区间。", {exact:true})).toBeVisible();
+  await expect(accept).toHaveCount(0);
+  await settings.click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect(dynamic).not.toBeChecked();
+  await input.focus();
+  await expect(accept).toBeVisible();
+  expect(calls).toBe(0);
+});
+
 test("inline completion only edits on acceptance; dynamic drafts require opt-in", async ({page, isMobile}) => {
   const session = makeLearningSession();
   await installApiFixture(page, { session });

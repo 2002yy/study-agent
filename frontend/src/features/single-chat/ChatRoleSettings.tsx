@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PredictionSetting } from "../settings/PredictionSetting";
 import { Check } from "lucide-react";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { roleLabel, roleOptions, roleVoices } from "../roles/roleCatalog";
@@ -36,6 +37,7 @@ export function ChatRoleSettings({ id, selectedRole, disabled, onSelect, onClose
         ))}
       </div>
       <p className="chat-role-hint">{voice !== "auto" && <strong>{roleLabel(voice)} · </strong>}{roleVoices[voice]}</p>
+      <PredictionSetting />
       {completion && <label className="chat-role-hint">
         <input type="checkbox" checked={completion.remote} disabled={disabled}
           onChange={event => completion.toggle(event.target.checked)} /> 本次会话动态补全

@@ -1235,7 +1235,7 @@ export function ChatPanel(props: ChatPanelProps) {
               ? <UsersRound size={19} aria-hidden/> : <><RoleAvatar roleId={props.selectedRole} fallback="assistant"/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
-            completion={sessionId ? prediction : undefined}
+            completion={sessionId && prediction.predictionsEnabled ? prediction : undefined}
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}
             onSelect={role=>{props.onSelectRole?.(role);setRoleSettingsOpen(false);composerRef.current?.focus();}}
             onClose={()=>{setRoleSettingsOpen(false);roleSettingsButtonRef.current?.focus();}}
