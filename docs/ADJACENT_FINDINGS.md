@@ -7,6 +7,9 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-015 | P2 | ChatRoleSettings.tsx、PredictionSetting.tsx | 单次截图体验没找到关闭入口，提示后仍把本地开关误读为外发草稿，影响知情选择 | 标明本浏览器保存、仅本地不会外发，动态说明紧邻对应开关，提供可发现的入口 | open |
+| AF-016 | P2 | DraftPreview.tsx | 手机显示 Tab，模拟用户点灰字后草稿仍为空，可能放弃采纳 | 触屏按钮改用“点按填入”，保留编辑区光标定位并复测误触 | open |
+| AF-017 | P2 | useDraftCompletion.ts localSuffix | 二分边界场景只推荐泛化举例，模型两次相关性打分分歧大，有低价值提示风险 | 加入带具体目标的对照样例，分任务盲测采纳率再决定排序 | open |
 | AF-014 | P3 | `src/web/media_interrupt.py:72` | Windows 原生 mypy 对 Unix 分支的 killpg 和 SIGKILL 报两处属性错误，干扰本地基线判断，既有交接已提及 | 使平台判断可由类型检查器收窄，保留 Windows 进程树清理及 Unix 进程组清理，分别核验 | open，当前按 CI 的 Linux 目标检查 |
 | AF-005 | P3 | `/wechat/opening` 及其他工作流动作端点 | 这些接口仍是 `POST /动作` 风格（流式/状态机动作例外） | 保持动作语义，确保幂等键与状态码；新接口遵循 `docs/API_STYLE.md` | accepted exception |
 

@@ -6,6 +6,19 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 输入预测截图体验
+
+- #911 已按 5aee85e4730c656d80a7c0d3ce2a342298625355 保护合并，pull_request run 51942798344 五项成功。main e5eb334cad33e71fbc1c85cced9304b3314cdea5 的 push run 51948993415 首查 in_progress。体验分支 feat/composer-ux-trial 基于该 main，本地实现 bf9f9612，尚未推送，无体验 PR/CI。跟踪文件待本段提交，原未跟踪证据保留。
+- 用户指定 OpenCode Go DeepSeek V4.1 Flash 做体验。Go 订阅内，仅审查后的合成输入框截图和任务。原助手脚本仅支持文本，本机临时副本保留额度与模型检查并按哈希限制图片。首次请求漏图已纠正，一次输出不完整已丢弃。模型读图选动作，人审后本机回放。独立离线工具不接模型，不执行返回代码。未做真人、真机、Study Agent 付费生成或 ChatGPT 对照。
+- frontend 下设置 UX_STEPS=tab,settings,toggle,focus,clear,reload,type 和 UX_TOUCH_STEPS=preview,accept,settings,toggle,focus,clear,reload,type 后运行 npx playwright test --config=playwright.ux-trial.config.ts --project=desktop --project=mobile。2 条回放完成，17 个状态含起点，未触发聊天和动态预测请求。证据在 %LOCALAPPDATA%/StudyAgent/ux-trials/911-visual。Tab 和点按钮可采纳，点灰字无效。给出入口提示后才选对总开关。关闭刷新有效。文字与截图评分分别为相关性 4/5 和 1/5，仅作线索。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。P2 AF-015 ChatRoleSettings 开关外发范围易误读，补充本地说明；P2 AF-016 DraftPreview 手机 Tab 易误导，明确点按；P2 AF-017 localSuffix 泛化提示可能低效，分任务对照。下一项优先验证 AF-015 的隐私理解。
+
+### 2026-12-26 输入预测开关与 PR #911（已合并）
+
+- 用户要求可关闭并推进合并。分支 `feat/composer-prediction-v23`，基线 `bb0f73f9`，从 `01bf5557` 补齐开关至 `5aee85e4730c656d80a7c0d3ce2a342298625355`。设置「输入与发送」与「对话设置」共用浏览器偏好，默认仅本地。关闭清除动态授权，重开需重新选择动态补全。
+- Vitest 189、Playwright 12（四种尺寸，含关闭、刷新、重开）、tsc、Ruff、diff 检查、L3 预检通过。后端沿用下节证据。未跑付费或真机。无新增邻近项。推送时跟踪文件干净，保留原未跟踪证据，本段为本地待收口记录。
+- PR 与合并状态见上节。
+
 ### 2026-12-26 空输入预测（本地候选）
 
 - `feat/composer-prediction-v23` 从 `6cace791` 继续，实现 `eff13af5`。普通单聊最近一轮已完成时，空输入框预览一整句，Tab 或点按接受，Enter 不发送灰字，Esc 隐藏本轮空输入预测。打字从第一字开始匹配，未增加回答下方按钮。
