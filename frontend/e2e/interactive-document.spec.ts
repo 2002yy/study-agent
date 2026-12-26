@@ -24,6 +24,7 @@ test("free HTML/SVG interaction carries state into a draft, resets and reconstru
   await expect(frame.locator("#free-bar")).toHaveAttribute("width", "250");
   await expect(frame.locator("#explanation")).toContainText("37 − 12 = 25");
   await page.getByLabel("输入学习问题").fill("如果支付失败呢？");
+  await expect(card.getByText(/追问只填入草稿/)).toBeVisible();
   await card.getByRole("button", { name: "带着当前状态继续问" }).click();
   await expect(page.getByLabel("输入学习问题")).toHaveValue(/如果支付失败呢？[\s\S]*"锁定":12[\s\S]*"可售":25/);
   await expect(page.getByLabel("输入学习问题")).toBeFocused();
