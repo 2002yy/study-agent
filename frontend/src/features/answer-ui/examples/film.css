@@ -1,0 +1,22 @@
+.film { padding:16px; color:#223746; }
+.film-stage { display:grid; grid-template-columns:42% 1fr; background:#0e2432; color:#fff9ec; border-radius:13px; overflow:hidden; }
+.film-stage img { width:100%; height:100%; object-fit:cover; min-height:0; max-height:480px; }
+.film-stage article { align-self:center; padding:clamp(20px,4vw,48px); }
+.film-stage small { color:#f3c384; letter-spacing:.12em; }
+.film-stage h3 { font:600 clamp(25px,3vw,38px)/1.4 "Noto Serif SC",SimSun,serif; margin:16px 0; color:inherit; }
+.film-stage p { font-size:17px; line-height:1.8; }
+.film-stage .film-note { color:#bbd3df; font-size:15px; }
+.film-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:12px; }
+.film-actions button { font:inherit; border:1px solid #cad6da; padding:5px 10px; border-radius:8px; min-height:40px; background:white; color:#143f43; cursor:pointer; }
+.film-actions button:is([aria-current], [aria-pressed=true], .film-save) { background:#19604f; color:white; }
+.film-actions button:disabled { opacity:.5; }
+.film-actions button:hover:not(:disabled) { box-shadow:inset 0 0 0 2px #89ac9d; }
+@media(max-width:620px) {
+  .film { padding:10px; }
+  .film-stage { display:block; }
+  .film-stage img { height:216px; object-position:50% 63%; }
+  .film-stage article { padding:14px; }
+  .film-stage h3, .film-stage p { margin:8px 0; }
+  .film-actions { gap:4px; }
+  .film-actions button { font-size:14px; padding:4px 7px; }
+}

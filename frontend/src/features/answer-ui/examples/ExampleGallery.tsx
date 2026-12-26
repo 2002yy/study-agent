@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
-import { Braces, Waves, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Braces, Waves, X, Crown, Map, Film } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InteractiveDocument } from "../InteractiveDocument";
 import "./examples.css";
 
+const FilmLesson = lazy(() => import("./FilmLesson"));
 const examples = [
   {
     id: "java-pass-by-value", label: "Java 传参", icon: Braces,
@@ -20,14 +21,34 @@ const examples = [
     context: "理想水平弹簧无阻尼，质量 1 kg，周期 4 s，x = A cos φ。向右为正。",
     load: () => import("./spring-motion.html?raw"),
   },
+  {
+    id:"xiangqi", label:"中国象棋", icon:Crown, title:"中国象棋对弈与复盘",
+    summary:"红黑双方轮流点选棋子和落点。也可以载入示范开局，逐手推演。",
+    context:"我正在复盘中国象棋。", load:() => import("./xiangqi.html?raw"),
+  },
+  {
+    id:"harbor", label:"游戏攻略", icon:Map, title:"雾港撤离",
+    summary:"点亮起的地点前进，点走过的地点回退。试试怎样在六分钟内带人撤离。",
+    context:"原创游戏《雾港撤离》。初始6分钟、3电量、2船体。船坞拿绳，南桥省时但损失船体。到闸后救人需绳、3分钟和2电量，电动离开需1分钟2电量，手摇需3分钟。",
+    load:() => import("./fog-harbor.html?raw"),
+  },
+  { id:"film", label:"影视解读", icon:Film },
 ];
 
-export function ExampleGallery({ onClose, onDraft }: {
+export function suggestedExample(input: string) {
+  if (/不要|不想|仅用文字|只用文字|纯文字|国际象棋/.test(input)) return;
+  if (/象棋/.test(input) && /下|对弈|模拟|复盘|棋盘|走子|推演/.test(input)) return "中国象棋";
+  if (/攻略/.test(input) && /游戏|跳转|路线|分支/.test(input)) return "游戏攻略";
+  if (/影视|电影|短片|影评/.test(input) && /ppt|幻灯片|分镜|解读/i.test(input)) return "影视解读";
+}
+
+export function ExampleGallery({ onClose, onDraft, initial }: {
+  initial?: string;
   onClose: () => void;
   onDraft: (text: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [selected, setSelected] = useState(examples[0]);
+  const [selected, setSelected] = useState(() => examples.find(item => item.label === initial) ?? examples[0]);
   // Close while the dialog is still mounted so focus returns to the menu trigger.
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -39,16 +60,18 @@ export function ExampleGallery({ onClose, onDraft }: {
     ref={dialog} onCancel={onClose}>
     <header>
       {examples.map(item => <button type="button" key={item.id} aria-pressed={selected === item}
-        onClick={() => setSelected(item)}>
+        onClick={() => { setSelected(item); dialog.current?.scrollTo(0, 0); }}>
         <item.icon size={17} aria-hidden />{item.label}
       </button>)}
       <button type="button" aria-label="关闭交互范例" onClick={onClose}><X size={19}/></button>
     </header>
-    <Example key={selected.id} entry={selected} onDraft={onDraft} />
+    {selected.load ? <Example key={selected.id} entry={selected} onDraft={onDraft} />
+      : <Suspense fallback={<p role="status">载入分镜…</p>}><FilmLesson onDraft={onDraft}/></Suspense>}
+    <small className="example-reset">本地范例，切换或关闭后重置进度。</small>
   </dialog>, document.body);
 }
 
-function Example({ entry, onDraft }: { entry: typeof examples[number]; onDraft: (text: string) => void }) {
+function Example({ entry, onDraft }: { entry: Extract<typeof examples[number], {load: unknown}>; onDraft: (text: string) => void }) {
   const [html, setHtml] = useState("");
   const [failed, setFailed] = useState(false);
   useEffect(() => {

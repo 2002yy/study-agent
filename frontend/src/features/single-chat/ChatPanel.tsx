@@ -34,7 +34,7 @@ import {
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
-import { ExampleGallery } from "../answer-ui/examples/ExampleGallery";
+import { ExampleGallery, suggestedExample } from "../answer-ui/examples/ExampleGallery";
 import { AnswerQuote } from "./AnswerQuote";
 import { MarkdownMessage } from "../../components/MarkdownMessage";
 import { ModelReasoning } from "../../components/ModelReasoning";
@@ -407,7 +407,8 @@ export function ChatPanel(props: ChatPanelProps) {
   }, [input]);
   const roleSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const roleSettingsId = useId();
-  const [examplesOpen, setExamplesOpen] = useState(false);
+  const [examplesOpen, setExamplesOpen] = useState<string | null>(null);
+  const example = suggestedExample(input);
   const [roleSettingsOpen, setRoleSettingsOpen] = useState<false | "roles" | "prediction">(false);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const followLatestRef = useRef(true);
@@ -737,7 +738,7 @@ export function ChatPanel(props: ChatPanelProps) {
     followLatestRef.current = true;
     setComposerMode("chat");
     setRoleSettingsOpen(false);
-    setExamplesOpen(false);
+    setExamplesOpen(null);
   }, [sessionId]);
 
   const restoreCard=<RestoreCard
@@ -755,8 +756,8 @@ export function ChatPanel(props: ChatPanelProps) {
       {memoryDraft !== null && <PersonalMemories initial={memoryDraft} close={() => setMemoryDraft(null)}/>}
       {discussion && props.onSaveDiscussion && <SaveDiscussion discussion={discussion} sessionId={sessionId}
         onClose={() => setDiscussion(null)} onSave={props.onSaveDiscussion} />}
-      {examplesOpen && <ExampleGallery onClose={() => setExamplesOpen(false)} onDraft={text => {
-        setExamplesOpen(false);
+      {examplesOpen && <ExampleGallery initial={examplesOpen} onClose={() => setExamplesOpen(null)} onDraft={text => {
+        setExamplesOpen(null);
         clearPendingRestoreTarget();
         setRestoreTarget(null);
         setPendingRepairTarget(null, sessionId);
@@ -797,7 +798,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 <option value="">默认</option>
                 {answerSizes.map(size => <option key={size} value={size}>{size} px</option>)}
               </select></label>
-              <button type="button" aria-haspopup="dialog" onClick={() => setExamplesOpen(true)}>
+              <button type="button" aria-haspopup="dialog" onClick={() => setExamplesOpen("Java 传参")}>
                 <PanelsTopLeft size={17} aria-hidden/>交互范例
               </button>
               <button aria-label="导出当前对话 Markdown" disabled={!hasTranscript} onClick={exportConversation} title="仅导出当前已加载的对话正文，不含附件" type="button"><Download size={17} />导出 Markdown</button>
@@ -1125,6 +1126,8 @@ export function ChatPanel(props: ChatPanelProps) {
           dropFiles.current?.(event.dataTransfer.files);
         }}
       >
+        {example && !isSending && composerMode === "chat" && <button type="button" className="example-shortcut"
+          aria-haspopup="dialog" onClick={() => setExamplesOpen(example)}>打开本地范例 · {example}</button>}
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
         {offerPremise && usedOpener && <div className="reading-passage premise-offer">
           <button type="button" title={usedOpener.line} onClick={() => {

@@ -33,3 +33,12 @@
   .example-gallery .interactive-summary { padding:0 12px; }
   .example-gallery > header button { font-size:14px; padding:6px 8px; gap:5px; }
 }
+.example-gallery > header { flex-wrap:wrap; }
+.example-reset { display:block; padding:4px 16px 10px; color:#586974; }
+.composer .example-shortcut { align-self:flex-start; width:fit-content; font-size:13px; border:1px solid #c8ded4; color:#185e49; background:#eff8f4; border-radius:10px; padding:6px 10px; cursor:pointer; }
+@media(max-width:760px) {
+  .example-gallery > header { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) 38px; }
+  .example-gallery > header button { white-space:nowrap; font-size:13px; padding:4px; }
+  .example-gallery > header button:last-child { grid-column:4; grid-row:1; min-width:36px; }
+  .example-gallery > header button:not(:last-child) svg { display:none; }
+}

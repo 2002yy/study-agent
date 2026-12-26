@@ -1,0 +1,93 @@
+<style>
+body{padding:12px 16px} main{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+#map{background:radial-gradient(ellipse at 65% 45%,#225757,#102c37);border-radius:14px;padding:22px 12px;color:#e4f6ef}
+#map h3{margin:0 0 14px 8px;font-size:16px;color:#ffdf9d}
+#nodes{position:relative;height:292px}
+svg{position:absolute;width:100%;height:100%}
+#nodes button{position:absolute;transform:translate(-50%,-50%);padding:4px 9px;background:#23434a;border:1px solid #8daaaa;color:#d2eae6;border-radius:7px;font-size:14px}
+#nodes button:disabled{opacity:.6}
+#nodes button.past{background:#427469;color:white}
+#nodes button.now{background:#ffdfa2;color:#20333a;border-color:#ffdfa2;opacity:1}
+#nodes button.next{background:#e3f8ee;color:#153d37}
+aside{align-self:center}h2{font-size:21px;margin:7px 0}p{margin:8px 0}
+#stats{color:#196850;font-weight:650}
+#choices button{display:block;width:100%;text-align:left;margin:6px 0;font-weight:600}
+#choices small{display:block;font-weight:400}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
+#path{font-size:13px;color:#45606d}
+#compare{padding:10px;background:#edf5f3;border-radius:8px}
+@media(max-width:680px){main{display:block}#nodes{height:238px}#map{padding:10px 3px}#map h3{margin:0 9px;font-size:14px}#nodes button{font-size:13px;padding:2px 5px;min-height:34px}aside{padding-top:8px}}
+</style>
+<main>
+<section id="map"><h3>雾港航线　金色为当前位置</h3>
+<div id="nodes"><svg viewBox="0 0 300 300" preserveAspectRatio="none" aria-hidden="true">
+<path d="M150 30L57 111L150 192L243 111L150 30M150 192L57 270M150 192V270M150 192L243 270" fill="none" stroke="#9bc9bd" stroke-dasharray="6 6" stroke-width="2"/>
+<polyline id="trail" fill="none" stroke="#ffdb91" stroke-width="4"/></svg></div>
+</section>
+<aside><div id="stats"></div><h2 id="scene" aria-live="polite"></h2>
+<p id="situation"></p><div id="choices"></div>
+<p id="path"></p>
+<nav><button id="back">退回一步</button><button id="retry">重选路线</button><button id="tips" aria-expanded="false">比较策略</button></nav>
+<p hidden id="compare">想快就走南桥，保留两格电开闸。想带人撤离，先去船坞拿绳，再搜救。只想保住船体，可从船坞绕行后手摇开闸，代价是错过救援窗口。</p>
+</aside></main>
+<script>
+const $=id=>document.getElementById(id);
+const places=[
+  ["起航",50,10,"雾起之前","潮水将在 6 分钟后封港。船体不能降到零。目标是撤离，尽量带回守塔人。"],
+  ["旧船坞",19,37,"旧船坞","找到一卷救援绳。此处没有暗礁，接下来可决定是否冒险搜救。"],
+  ["南桥",81,37,"南桥","穿桥时碰上碎石。你绕过了船坞，船上没有救援绳。"],
+  ["水闸",50,64,"水闸","守塔人还在浮标上。电动开闸最快，手摇更慢。灰色选项会说明缺少什么。"],
+  ["救援",19,90,"全员撤离","你用绳拉回守塔人，赶在潮水封港前离开。"],
+  ["速通",50,90,"电动撤离","电机抬起闸门。船已出港，但守塔人仍在等救援。"],
+  ["节能",81,90,"手摇撤离","你关掉电机，手摇开闸，保留了电量。守塔人仍在浮标上。"]
+];
+// Destination, action, minutes, battery, hull, rope required.
+const edges=[
+  [[1,"进船坞取绳",2,0,0],[2,"穿南桥抄近路",1,1,1]],
+  [[3,"沿防波堤抵达水闸",1,1,0]],
+  [[3,"借潮水滑到水闸",1,0,0]],
+  [[4,"系绳救人再开闸",3,2,0,true],[5,"启动电机开闸",1,2,0],[6,"手摇开闸",3,0,0]]
+];
+let route=[];
+function draw(){
+  const current=route.at(-1);
+  const {at,time,power,hull,rope}=current;
+  const options=edges[at]||[];
+  const visited=route.map(s=>s.at);
+  const reason=([,,t,p,h,r])=>r&&!rope?"缺救援绳，回起点改走船坞":time<t?"时间不够":power<p?"电量不足":hull<=h?"船体会损毁":"";
+  function go(edge){
+    if(!edge||reason(edge))return;
+    const [dest,,t,p,h]=edge;
+    route.push({at:dest,time:time-t,power:power-p,hull:hull-h,rope:rope||dest===1});
+    draw();
+  }
+  $("stats").textContent="剩 "+time+" 分钟　电量 "+power+"　船体 "+hull+(rope?"　有绳":"　无绳");
+  $("scene").textContent=places[at][3];$("situation").textContent=places[at][4];
+  $("trail").setAttribute("points",visited.map(i=>places[i][1]*3+","+places[i][2]*3).join(" "));
+  $("nodes").querySelectorAll("button").forEach(b=>b.remove());
+  places.forEach(([label,x,y],i)=>{
+    const button=document.createElement("button"),index=visited.indexOf(i),edge=options.find(e=>e[0]===i);
+    button.style.left=x+"%";button.style.top=y+"%";button.textContent=label;
+    const available=edge&&!reason(edge);
+    button.className=i===at?"now":index>=0?"past":available?"next":"";
+    button.disabled=i===at||(index<0&&!available);
+    button.onclick=()=>{if(index>=0){route.length=index+1;draw()}else go(edge)};
+    $("nodes").append(button);
+  });
+  $("choices").replaceChildren(...options.map(edge=>{
+    const [,label,t,p,h]=edge,button=document.createElement("button");
+    button.textContent=label;button.disabled=!!reason(edge);
+    button.appendChild(document.createElement("small")).textContent=reason(edge)||("用时 "+t+" 分钟，耗电 "+p+"，船体损失 "+h);
+    button.onclick=()=>go(edge);return button;
+  }));
+  $("path").textContent="已走过 "+visited.map(i=>places[i][0]).join(" / ");
+  $("back").disabled=route.length===1;
+  window.studyUI?.setState({追问:$("path").textContent+"。"+$("stats").textContent+"。"+places[at][4]+"请比较当前路线和另一条路线的代价。"});
+}
+$("back").onclick=()=>{route.pop();draw()};
+$("retry").onclick=()=>{route=[{at:0,time:6,power:3,hull:2,rope:false}];draw()};
+$("tips").onclick=()=>{$("compare").hidden=!$("compare").hidden;$("tips").setAttribute("aria-expanded",String(!$("compare").hidden));
+  if(!$("compare").hidden)requestAnimationFrame(()=>$("compare").scrollIntoView({block:"nearest"}));
+};
+$("retry").click();
+</script>
