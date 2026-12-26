@@ -18,6 +18,36 @@ it("uses the user's phrasing with the latest topic without replaying the origina
   expect(localSuffix("麻烦你", messages.slice(1))).toBe("");
 });
 
+it("waits for completion, ranks without typing, and ignores late results after Escape", async () => {
+  vi.useFakeTimers();
+  const api = vi.mocked(completeDraft);
+  let release!: (response: {available:boolean; suffix:string; candidates:string[]}) => void;
+  api.mockImplementationOnce(() => new Promise(resolve => {release = resolve;}))
+    .mockResolvedValue({available:true, suffix:"", candidates:["可以画图吗？","为什么要这样设计？"]});
+  const {result, rerender} = renderHook(({status, turn}) =>
+    useDraftCompletion("", [messages[0], {...messages[1], turnStatus:status, turnId:turn}], "s", true),
+    {initialProps:{status:"streaming", turn:"t"}});
+  act(() => result.current.toggle(true));
+  const wait = () => act(async () => {await vi.advanceTimersByTimeAsync(700);});
+  await wait();
+  expect(result.current.suffix).toBe("");
+  expect(api).not.toHaveBeenCalled();
+  rerender({status:"completed", turn:"t"});
+  expect(result.current.suffix).toBe("麻烦你继续设计");
+  await wait();
+  expect(api.mock.calls[0].slice(0,4)).toEqual(["s","t","",1]);
+  act(() => result.current.escape());
+  await act(async () => release({available:true, suffix:"", candidates:["过期的预测"]}));
+  expect(result.current.suffix).toBe("");
+  rerender({status:"interrupted", turn:"next"});
+  await wait();
+  expect(result.current.suffix).toBe("");
+  rerender({status:"completed", turn:"next"});
+  await wait();
+  expect(result.current.suffix).toBe("可以画图吗？");
+  expect(api).toHaveBeenCalledTimes(2);
+});
+
 it("never posts before consent, cancels obsolete drafts and caps sends across edits", async () => {
   vi.useFakeTimers();
   const api = vi.mocked(completeDraft);

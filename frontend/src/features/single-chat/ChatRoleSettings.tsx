@@ -39,7 +39,7 @@ export function ChatRoleSettings({ id, selectedRole, disabled, onSelect, onClose
       {completion && <label className="chat-role-hint">
         <input type="checkbox" checked={completion.remote} disabled={disabled}
           onChange={event => completion.toggle(event.target.checked)} /> 本次会话动态补全
-        <br/>停顿时将未发送的草稿和近期对话发给 DeepSeek Flash，每轮最多两次，可能产生费用。
+        <br/>空输入时用近期对话预测下一句，打字停顿时还会发送未提交的草稿给 DeepSeek Flash。每轮共最多两次，可能产生费用。
         {completion.offline && <strong> 服务或预算不可用，当前仅本地补全。</strong>}
       </label>}
     </section>

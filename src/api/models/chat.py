@@ -177,10 +177,21 @@ class DraftCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=128)
     request_id: int = Field(strict=True, ge=1, le=2)
-    draft: str = Field(min_length=4, max_length=160, repr=False)
+    draft: str = Field(max_length=160, repr=False)
+    zero_prefix: bool = Field(default=False, strict=True)
     consent: Literal[True]
+
+    @model_validator(mode="after")
+    def validate_prefix(self) -> "DraftCompletionRequest":
+        if self.zero_prefix:
+            if self.draft or self.request_id != 1:
+                raise ValueError("Empty prediction requires an empty draft and the first slot")
+        elif len(self.draft) < 4:
+            raise ValueError("Draft too short")
+        return self
 
 
 class DraftCompletionResponse(BaseModel):
     suffix: str = ""
     available: bool = True
+    candidates: list[str] = Field(default_factory=list)

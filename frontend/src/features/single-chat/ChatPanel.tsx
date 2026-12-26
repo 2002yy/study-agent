@@ -613,7 +613,8 @@ export function ChatPanel(props: ChatPanelProps) {
 
   const prediction = useDraftCompletion(input, messages, sessionId,
     !isSending && composerMode === "chat" && !passage && !following && !reply && !restoreTarget &&
-    !props.attachmentSelection?.length && !roleSettingsOpen && !props.streamRecovery);
+    !props.attachmentSelection?.length && !roleSettingsOpen && !props.streamRecovery &&
+    !isResearchBusy && !canReplyToOpener);
   const acceptPrediction = () => {
     const field = composerRef.current;
     if (!field || composingRef.current || !prediction.suffix || field.value !== input ||
@@ -624,7 +625,7 @@ export function ChatPanel(props: ChatPanelProps) {
   };
   const handleComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (!composingRef.current && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-      if (event.key === "Escape") prediction.dismiss();
+      if (event.key === "Escape") prediction.escape();
       if (event.key === "Tab" && prediction.suffix && !event.shiftKey && !event.ctrlKey &&
           !event.altKey && !event.metaKey && event.currentTarget.selectionStart === input.length) {
         event.preventDefault();
@@ -1185,10 +1186,14 @@ export function ChatPanel(props: ChatPanelProps) {
               if (event.currentTarget.selectionStart !== input.length) prediction.dismiss();
             }}
             onBlur={prediction.dismiss}
-            onCompositionStart={() => { composingRef.current = true; prediction.dismiss(); }}
-            onCompositionEnd={event => { composingRef.current = false; prediction.edit(event.currentTarget); }}
+            onCompositionStart={() => { composingRef.current = true; prediction.setComposing(true); }}
+            onCompositionEnd={event => {
+              composingRef.current = false;
+              prediction.setComposing(false);
+              prediction.edit(event.currentTarget);
+            }}
             onKeyDown={handleComposerKeyDown}
-            placeholder={isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : canReplyToOpener ? "直接接话，或问个新问题…" : "输入问题，或继续对话…"}
+            placeholder={prediction.suffix ? "" : isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : canReplyToOpener ? "直接接话，或问个新问题…" : "输入问题，或继续对话…"}
             aria-describedby={isSending ? "research-composer-hint" : undefined}
             title={
               enterToSend

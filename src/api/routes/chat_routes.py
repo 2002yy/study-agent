@@ -923,10 +923,11 @@ def draft_completion_endpoint(
         key = f"draft:{turn_id}:{body.request_id}"
         with spend.spend_scope(run_id=turn_id, operation_id=key, purpose="draft_completion",
                                experiment=spend.experiment_id()):
-            suffix = draft_completion.complete(
-                body.draft, [row["prompt"] for row in reversed(rows) if row["status"] == "completed"],
-                latest["answer"] or "", key,
-            )
+            history = [row["prompt"] for row in reversed(rows) if row["status"] == "completed"]
+            answer = latest["answer"] or ""
+            if body.zero_prefix:
+                return DraftCompletionResponse(candidates=draft_completion.predict(history, answer, key))
+            suffix = draft_completion.complete(body.draft, history, answer, key)
     except SpendLedgerConflict as exc:
         raise conflict("Draft request already used") from exc
     except (ValueError, RuntimeError) as exc:

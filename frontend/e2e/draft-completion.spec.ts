@@ -14,6 +14,14 @@ test("inline completion only edits on acceptance; dynamic drafts require opt-in"
   await expect(page.getByText("我们已经确认每轮会缩小搜索区间。", {exact:true})).toBeVisible();
   const input = page.getByLabel("输入学习问题");
   const accept = page.getByRole("button", { name: /^接受补全/ });
+  await expect(accept).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect(input).toHaveAttribute("placeholder", "");
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("button", {name:"发送", exact:true})).toBeDisabled();
+  await input.press("Escape");
+  await expect(accept).toHaveCount(0);
   await input.fill("能不能举");
   await expect(accept).toBeVisible();
   const ghost = page.locator('.composer-main > div[aria-hidden="true"] > span');
@@ -46,4 +54,37 @@ test("inline completion only edits on acceptance; dynamic drafts require opt-in"
   await expect(input).toHaveValue("怎么判断二分查找的边界条件？");
   expect(requests).toEqual(["怎么判断二分查找"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("zero prefix shows one ranked sentence and switches candidates locally", async ({page, isMobile}) => {
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  const requests: string[] = [];
+  await page.route("**/draft-completions", async route => {
+    const body = route.request().postDataJSON();
+    requests.push(body.draft);
+    await route.fulfill({json:{available:true, suffix:"", candidates:
+      ["为什么区间会缩小？", "举个具体的例子？", "边界该怎么选？"]}});
+  });
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  const accept = page.getByRole("button", {name:/^接受补全/});
+  await expect(accept).toBeVisible();
+  await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("checkbox", {name:/动态补全/}).check();
+  await input.focus();
+  const ghost = page.locator('.composer-main > div[aria-hidden="true"] > span');
+  await expect(ghost).toHaveText("为什么区间会缩小？");
+  await expect(ghost).toBeVisible();
+  await expect(input).toHaveValue("");
+  await input.fill("边");
+  await expect(ghost).toHaveText("界该怎么选？");
+  await input.fill("");
+  await expect(ghost).toHaveText("为什么区间会缩小？");
+  if (isMobile) await accept.tap();
+  else await input.press("Tab");
+  await expect(input).toHaveValue("为什么区间会缩小？");
+  await expect(accept).toHaveCount(0);
+  expect(requests).toEqual([""]);
 });

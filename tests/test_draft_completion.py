@@ -43,6 +43,8 @@ def test_draft_api_private_bounded_and_replay_safe(tmp_path, monkeypatch):
         })
 
     assert post(consent=False).status_code == post(request_id=3).status_code == 422
+    assert post(draft="").status_code == post(zero_prefix=True).status_code == 422
+    assert post(draft="", zero_prefix=True, request_id=2).status_code == 422
     assert post(session_id="other").status_code == 404
     assert not post().json()["available"]
     monkeypatch.setenv("STUDY_DRAFT_EXPERIMENT", "test")
@@ -53,6 +55,7 @@ def test_draft_api_private_bounded_and_replay_safe(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDY_DRAFT_EXPERIMENT", "test")
     monkeypatch.setenv("LLM_SPEND_CAP_CNY", "0")
     assert not post().json()["available"]
+    assert not post(draft="", zero_prefix=True).json()["available"]
     monkeypatch.delenv("LLM_SPEND_CAP_CNY")
     assert post(draft="我的密码是123456").json()["suffix"] == ""
     send = transport.chat.completions.create
@@ -66,12 +69,30 @@ def test_draft_api_private_bounded_and_replay_safe(tmp_path, monkeypatch):
     assert all(call.kwargs == {"max_retries": 0} for call in transport.with_options.call_args_list)
     assert send.call_count == 1
     assert post().status_code == 409
+    assert post(draft="", zero_prefix=True).status_code == 409
     assert send.call_count == 1
     send.side_effect = RuntimeError("offline")
     assert not post(request_id=2).json()["available"]
     assert len(repo.list_chat_turns("s")) == 1
     repo.update_chat_turn_status("t", status="interrupted")
     assert post().status_code == 409
+    assert post(draft="", zero_prefix=True).status_code == 409
+    repo.add_chat_turn(ChatTurn(id="u", thread_id="s", status="completed", user_message="讲讲边界",
+                                assistant_message="左闭右开", created_at="2099-01-01"))
+    send.side_effect = None
+    send.return_value.choices[0].message.content = '["举个例子？","边界怎么判断？","举个例子","确认付款","讲讲边界"]'
+    body = {"session_id": "s", "request_id": 1, "zero_prefix": True, "draft": "", "consent": True}
+    url = "/chat/turns/u/draft-completions"
+    assert client.post(url, json=body).json()["candidates"] == ["举个例子？", "边界怎么判断？"]
+    assert client.post(url, json=body).status_code == 409
+    assert send.call_count == 3
+    assert len(repo.list_chat_turns("s")) == 2
+
+
+@pytest.mark.parametrize("raw", ["no json", "{}", '["密码是什么","NONE",4]', '["' + "一"*31 + '"]'])
+def test_invalid_predictions(monkeypatch, raw):
+    monkeypatch.setattr(llm_client, "chat", lambda *a, **kw: raw)
+    assert draft_completion.predict([], "举例", "test") == []
 
 
 @pytest.mark.parametrize("result", ["NONE", "怎么判断二分条件", "确认付款", "一" * 31, "x\ny"])
