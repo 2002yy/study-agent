@@ -147,18 +147,84 @@ def test_paraphrasing_the_same_images_is_not_new_research():
 
 
 def test_visual_answer_guidance_is_scoped_and_preserves_stop_disclosure():
-    def instruction(call):
+    def instruction(call, reason="max_rounds"):
         return ChatService._preparation_instruction(
             None, SimpleNamespace(conversation_instruction="short"),
-            WebToolTrace(calls=(call,), stop_reason="max_rounds"), "",
+            WebToolTrace(calls=(call,), stop_reason=reason), "",
         )
 
     row = {"name": "research_visual_note", "result": {"ok": True}}
-    assert "光标" in instruction(row) and "max_rounds" in instruction(row)
+    assert "光标" in instruction(row) and "已到研究轮数上限" in instruction(row)
+    assert "max_rounds" not in instruction(row)
     assert "多处同时出现" in instruction(row)
     assert "光标" not in instruction({**row, "cross_task": True})
     assert "光标" not in instruction({**row, "result": {"ok": False}})
     assert "光标" not in instruction({**row, "name": "web_read"})
+    for reason, label in (
+        ("deadline", "已到研究时限"),
+        ("model_call_budget", "已到本轮模型调用上限"),
+        ("spend_reserve", "为生成回答预留费用后，剩余额度不足以继续研究"),
+    ):
+        text = instruction({"name": "web_read", "result": {"ok": True}}, reason)
+        assert label in text and reason not in text
+
+
+def test_skipped_batch_reappears_once_without_displacing_new_images():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    first = _sample(workspace, 10)
+    args = {"url": URL, "timestamps": [20]}
+    result = workspace.sample(args, time.monotonic() + 20)
+    current = json.dumps(workspace.messages())
+    assert F2 in current and F1 not in current
+    assert not workspace.note(_note_args(F2, "Not yet delivered."))["ok"]
+    workspace.acknowledge_delivery()
+    calls = [first, {"name": "video_frames", "arguments": args, "result": result},
+             _note(workspace, F2, "Second batch.")]
+    assert F1 in research_completion_gap(calls, "Done.", "stop")
+    assert not workspace.note(_note_args(F1, ""))["ok"]
+    reminder = json.dumps(workspace.messages())
+    assert F1 in reminder and F2 not in reminder
+    assert "Replayed skipped frame batch" in reminder
+    assert "data:image/jpeg;base64," in reminder
+    assert "base64" not in json.dumps(calls)
+    workspace.acknowledge_delivery()
+    assert workspace.messages() == []
+    assert F1 in research_completion_gap(calls, "Done.", "stop")
+    calls.append(_note(workspace, F1, "First batch revisited."))
+    assert research_completion_gap(calls, "Done.", "stop") is None
+
+
+def test_late_note_cancels_skipped_batch_reminder():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    _sample(workspace, 10)
+    _sample(workspace, 20)
+    assert workspace.note(_note_args(F1, "First batch."))["ok"]
+    assert workspace.messages() == []
+
+
+def test_revisiting_already_noted_frame_does_not_trigger_an_extra_image_charge():
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    _sample(workspace, 10)
+    assert workspace.note(_note_args(F1, "Already covered."))["ok"]
+    _sample(workspace, 10)
+    _sample(workspace, 20)
+    assert workspace.note(_note_args(F2, "Second batch."))["ok"]
+    assert workspace.messages() == []
+
+
+def test_answer_keeps_times_attached_to_views():
+    from src.web.answer_evidence import assemble_answer_evidence
+
+    workspace = VisualWorkspace(enabled=True, reader=_reader)
+    for timestamp in [10, 20, 30]:
+        _sample(workspace, timestamp)
+    note = workspace.note({"frame_ids": [F1, F2, F3], "observation": "100 then 90",
+                           "uncertainty": "Exact time unknown."})
+    note["frames"][1].update(view="detail", crop={"x": 0.25})
+    context = assemble_answer_evidence([{"name": "research_visual_note", "result": note}])
+    assert "overview crop=全画面 · 10s, 30s" in context
+    assert "detail crop={'x': 0.25} · 20s" in context
+    assert "Exact time unknown." in context
 
 
 def test_each_delivered_batch_needs_its_own_observation():

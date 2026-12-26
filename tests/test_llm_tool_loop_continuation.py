@@ -643,6 +643,13 @@ def test_visual_batch_is_delivered_in_metered_request_and_not_persisted(monkeypa
     assert "base64" not in json.dumps(calls)
     assert calls[0]["result"]["delivery"] == "model_received"
     assert calls[1]["result"]["ok"]
+    wire = [json.loads(msg["content"]) for msg in client.requests[2]["messages"]
+            if msg["role"] == "tool"]
+    for message, call in zip(wire, calls, strict=True):
+        assert message["frames"] == [{"frame_id": FRAME, "requested_seconds": 5400.5}]
+        assert call["result"]["frames"][0]["sha256"]
+    assert wire[1]["observation_id"] == calls[1]["result"]["observation_id"]
+    assert wire[1]["uncertainty"] == note_args["uncertainty"]
     assert len(admit_tool_evidence(calls, require_discovery=False)[0]) == 1
 
 

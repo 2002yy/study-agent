@@ -22,6 +22,25 @@ _OFFICIAL_ENDPOINTS = frozenset({
 _INLINE_IMAGE = re.compile(r"data:image/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+/]+={0,2}\Z")
 
 
+def visual_tool_message(name: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Project only the planner's wire copy. Admission still needs the full frames."""
+    if name not in {"video_frames", "research_visual_note"} or result.get("ok") is not True:
+        return result
+    frames = result.get("frames")
+    if not isinstance(frames, list) or not all(isinstance(frame, dict) for frame in frames):
+        return result
+    # Each note repeats the clip scope, source and verification hash for every
+    # image. Preserve the time, view, crop and citation for each one.
+    fields = ("frame_id", "requested_seconds", "view", "crop")
+    return {
+        **result,
+        "frames": [
+            {key: frame[key] for key in fields if key in frame}
+            for frame in frames
+        ],
+    }
+
+
 def official_deepseek_endpoint(base_url: str) -> bool:
     return str(base_url or "").rstrip("/") in _OFFICIAL_ENDPOINTS
 
