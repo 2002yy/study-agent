@@ -119,7 +119,7 @@ function SessionRowView({
             <Pencil size={13} />
           </button>
         ) : null}
-        {isActive && canArchive ? (
+        {!isEditing && isActive && canArchive ? (
           <button
             aria-label="归档当前会话"
             title="归档当前会话"

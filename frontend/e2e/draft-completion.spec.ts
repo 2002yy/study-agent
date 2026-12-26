@@ -29,6 +29,7 @@ test("prediction switch survives reload and does not restore remote consent", as
   await expect(page.getByText("我们已经确认每轮会缩小搜索区间。", {exact:true})).toBeVisible();
   await expect(accept).toHaveCount(0);
   await settings.click();
+  await page.getByRole("button", {name:"预测设置", exact:true}).click();
   await expect(toggle).not.toBeChecked();
   await toggle.check();
   await expect(dynamic).not.toBeChecked();
@@ -82,6 +83,7 @@ test("inline completion only edits on acceptance; dynamic drafts require opt-in"
   await expect(input).toHaveValue("能不能举个例子？");
   expect(requests).toEqual([]);
   await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"预测设置", exact:true}).click();
   await page.getByRole("checkbox", {name:/动态补全/}).check();
   await input.focus();
   await input.fill("怎么判断二分查找");
@@ -109,6 +111,7 @@ test("zero prefix shows one ranked sentence and switches candidates locally", as
   const accept = page.getByRole("button", {name:/^接受补全/});
   await expect(accept).toBeVisible();
   await page.getByRole("button", {name:"对话设置", exact:true}).click();
+  await page.getByRole("button", {name:"预测设置", exact:true}).click();
   await page.getByRole("checkbox", {name:/动态补全/}).check();
   await input.focus();
   const ghost = page.locator('.composer-main > div[aria-hidden="true"] > span');

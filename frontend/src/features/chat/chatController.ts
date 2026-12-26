@@ -1,4 +1,5 @@
 import { humanizeUiError } from "../../utils/uiLabels";
+import { requestUuid } from "./requestUuid";
 import { answerCopyText } from "../answer-ui/answerUiProtocol";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
@@ -285,7 +286,7 @@ export function useChatController(options: ControllerOptions) {
       const attachmentIds = [...new Set(extraOpts.attachmentIds ?? [])].sort();
       const attachmentKey = JSON.stringify(attachmentIds);
       let requestId = previousAttempt?.kind === "steer" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
-        ? previousAttempt.id : `steer_${globalThis.crypto.randomUUID()}`;
+        ? previousAttempt.id : `steer_${requestUuid()}`;
       supplementAttemptRef.current = { runId, content: question, id: requestId, kind: "steer", attachmentKey };
       steeringInFlightRef.current = true;
       setIsSteering(true);
@@ -389,7 +390,7 @@ export function useChatController(options: ControllerOptions) {
     let streamedRag: ChatResponse["rag"] | null = null;
     let activeSessionId = state.activeChatThreadId ?? "";
     let activeTurnId =
-      extraOpts.turnId ?? `turn_${globalThis.crypto.randomUUID()}`;
+      extraOpts.turnId ?? `turn_${requestUuid()}`;
     activeTurnIdRef.current = activeTurnId;
     // Each send is a new observation window: start it before anything can report.
     noteTiming({ kind: "run_start", at: performance.now(), turnId: activeTurnId });
@@ -398,7 +399,7 @@ export function useChatController(options: ControllerOptions) {
     // G12 decision 20: the official client pre-allocates the operation handle
     // so cancellation can target (turn_id, expected_operation_id) even before
     // the server assigns its own operation id.
-    const clientOperationId = extraOpts.turnId && !answerOnly ? undefined : `op_${globalThis.crypto.randomUUID()}`;
+    const clientOperationId = extraOpts.turnId && !answerOnly ? undefined : `op_${requestUuid()}`;
     let activeOperationId = clientOperationId ?? "";
     let settled = false;
     let clearPoll: (() => void) | undefined;
@@ -864,7 +865,7 @@ export function useChatController(options: ControllerOptions) {
     const attachmentIds = [...new Set(selectedIds)].sort();
     const attachmentKey = JSON.stringify(attachmentIds);
     let id = previousAttempt?.kind === "queue" && previousAttempt.runId === runId && previousAttempt.content === question && previousAttempt.attachmentKey === attachmentKey
-      ? previousAttempt.id : `queue_${globalThis.crypto.randomUUID()}`;
+      ? previousAttempt.id : `queue_${requestUuid()}`;
     supplementAttemptRef.current = { runId, content: question, id, kind: "queue", attachmentKey };
     steeringInFlightRef.current = true;
     setIsSteering(true);
