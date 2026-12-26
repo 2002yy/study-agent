@@ -6,6 +6,12 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 保存回读与智能 UI 体验复测
+
+- feat/composer-ux-trial，基线 e5eb334c，PR #912 接 d0a33e9d。33724009 修复双击标记已读发两次、保存期间仍能改标题、成功后 1.5 秒缓存返回旧列表。离线 503 后重试、回读及刷新四视口共 8 通过。79d01285 明示交互卡追问和修复只填草稿。Go Flash V4.1 订阅内读合成截图，首次不能判断是否发送，提示后读懂并正确识别 SVG 首次命中与左界。非真人或模型自主操作。证据 %LOCALAPPDATA%/StudyAgent/ux-trials/ui-d0a33e9d 和同名 -fixed 目录。
+- 浏览器 interactive-document 6 通过，M4 离线 controlledThree、visualExplanations、visualGuidance、repairFeedback、repairPublication、exampleGallery 17 通过。Vitest 127 通过，最终会话及群聊复测 23 通过，tsc、定向 Ruff、后端交互输出/修复/预算/Three 70 通过。未运行 L3、实时生成或 ChatGPT 对照。M4-D 局部修改和 M4-G 真实选型质量未验证。原未跟踪证据保留，跟踪文件提交后干净。新头待 CI 与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。AF-019 P2 其余模拟写入未覆盖，下一项补资料保存失败及刷新回读。AF-020 P3 库存样例颜色含义可能混淆，建议分色盲测。
+
 ### 2026-12-26 控件遍历与修复
 
 - PR #912 feat/composer-ux-trial，基线 e5eb334c，接 facac337，代码 6ee330d0。HTTP 非安全上下文缺少 randomUUID 导致发送和搜索抛错，改用安全随机字节兜底。重命名时隐藏遮挡取消键的归档按钮。角色与预测设置分页，恢复角色面板高度约束。测试夹具只在顶层初始化存储。
