@@ -64,6 +64,8 @@ import { EvidenceTrail } from "../evidence/EvidenceTrail";
 import { fishMoodFor } from "../roles/fishMood";
 import { FishWelcome } from "../roles/FishWelcome";
 import { openers, repliesToOpener, suggestPremise } from "../roles/fishTopics";
+import { useDraftCompletion } from "./useDraftCompletion";
+import { DraftPreview } from "./DraftPreview";
 import { prepareReply, quoteLimit, splitReply, withReply, type BranchLink, type MessageReply } from "./messageReply";
 import { roleLabel } from "../roles/roleCatalog";
 import type { SemanticSessionRow } from "../sessions/sessionNavigation";
@@ -609,7 +611,28 @@ export function ChatPanel(props: ChatPanelProps) {
     resetCopyFeedbackLater("interrupted");
   };
 
+  const prediction = useDraftCompletion(input, messages, sessionId,
+    !isSending && composerMode === "chat" && !passage && !following && !reply && !restoreTarget &&
+    !props.attachmentSelection?.length && !roleSettingsOpen && !props.streamRecovery &&
+    !isResearchBusy && !canReplyToOpener);
+  const acceptPrediction = () => {
+    const field = composerRef.current;
+    if (!field || composingRef.current || !prediction.suffix || field.value !== input ||
+      field.selectionStart !== input.length) return;
+    prediction.dismiss();
+    setInput(input + prediction.suffix);
+    field.focus();
+  };
   const handleComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (!composingRef.current && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+      if (event.key === "Escape") prediction.escape();
+      if (event.key === "Tab" && prediction.suffix && !event.shiftKey && !event.ctrlKey &&
+          !event.altKey && !event.metaKey && event.currentTarget.selectionStart === input.length) {
+        event.preventDefault();
+        acceptPrediction();
+        return;
+      }
+    }
     if (event.key !== "Enter") return;
     // Some Chinese/Japanese IMEs report isComposing=false on the confirming
     // Enter keydown; keyCode=229 and the composition lifecycle are additional
@@ -1155,11 +1178,22 @@ export function ChatPanel(props: ChatPanelProps) {
             rows={1}
             aria-label="输入学习问题"
             autoFocus
-            onChange={(event) => setInput(event.target.value)}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
+            onChange={(event) => {
+              setInput(event.target.value);
+              if (!composingRef.current) prediction.edit(event.currentTarget);
+            }}
+            onSelect={event => {
+              if (event.currentTarget.selectionStart !== input.length) prediction.dismiss();
+            }}
+            onBlur={prediction.dismiss}
+            onCompositionStart={() => { composingRef.current = true; prediction.setComposing(true); }}
+            onCompositionEnd={event => {
+              composingRef.current = false;
+              prediction.setComposing(false);
+              prediction.edit(event.currentTarget);
+            }}
             onKeyDown={handleComposerKeyDown}
-            placeholder={isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : canReplyToOpener ? "直接接话，或问个新问题…" : "输入问题，或继续对话…"}
+            placeholder={prediction.suffix ? "" : isSending ? busyInputMode === "queue" ? "写下下一条问题…" : props.canSteer ? "补充要求，或调整方向…" : "写下问题，回答完成后发送…" : composerMode === "search" ? "搜索你想了解的问题…" : canReplyToOpener ? "直接接话，或问个新问题…" : "输入问题，或继续对话…"}
             aria-describedby={isSending ? "research-composer-hint" : undefined}
             title={
               enterToSend
@@ -1168,6 +1202,8 @@ export function ChatPanel(props: ChatPanelProps) {
             }
             value={input}
           />
+          {prediction.suffix && <DraftPreview composer={composerRef} input={input}
+            suffix={prediction.suffix} accept={acceptPrediction} />}
           <div className="composer-toolbar">
           <ComposerAttachments
             dropRef={dropFiles}
@@ -1199,6 +1235,7 @@ export function ChatPanel(props: ChatPanelProps) {
               ? <UsersRound size={19} aria-hidden/> : <><RoleAvatar roleId={props.selectedRole} fallback="assistant"/><span>{roleLabel(props.selectedRole)}</span></>}</button> : null}
           </div>
           {!isSending && composerMode === "chat" && roleSettingsOpen && props.onSelectRole ? <ChatRoleSettings
+            completion={sessionId && prediction.predictionsEnabled ? prediction : undefined}
             id={roleSettingsId} selectedRole={props.selectedRole ?? "auto"} disabled={isSending}
             onSelect={role=>{props.onSelectRole?.(role);setRoleSettingsOpen(false);composerRef.current?.focus();}}
             onClose={()=>{setRoleSettingsOpen(false);roleSettingsButtonRef.current?.focus();}}

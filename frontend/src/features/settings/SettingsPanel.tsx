@@ -12,6 +12,7 @@ import { RoleAvatar } from "../../components/RoleAvatar";
 import { StatusDot } from "../../components/StatusDot";
 import { roleLabel, roleOptions, roleVoices } from "../roles/roleCatalog";
 import { TypographySettings } from "./TypographySettings";
+import { PredictionSetting } from "./PredictionSetting";
 import { ApiTokenSettings } from "./ApiTokenSettings";
 import { serverQueryCache } from "../../app/serverQueryCache";
 import type {
@@ -97,6 +98,8 @@ function ComposerSendKeySettings({
           ? "当前：回车键发送，按住上档键再按回车键换行。"
           : "当前：控制键 + 回车键发送，回车键换行。"}
       </small>
+      <PredictionSetting />
+      <small className="field-hint">在此浏览器显示输入框灰字。关闭后也会停用动态补全。</small>
     </section>
   );
 }

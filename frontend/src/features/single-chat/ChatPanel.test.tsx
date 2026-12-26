@@ -903,3 +903,16 @@ it("shows process estimates separately from a hidden reservation limit and flags
   expect(screen.getByText("暂不可估")).toBeVisible();
   expect(view.container.textContent).not.toContain("¥");
 });
+
+it("Enter submits only the typed draft while a completion is visible", async () => {
+  const onSubmit = vi.fn();
+  const props: RenderOptions = {messages:[{role:"assistant", content:"试试二分查找"}], onSubmit};
+  const view = render(panelElement(props));
+  const field = screen.getByLabelText("输入学习问题");
+  fireEvent.change(field, {target:{value:"能不能举"}});
+  view.rerender(panelElement({...props, input:"能不能举"}));
+  expect(screen.getByRole("button", {name:/接受补全/})).toBeVisible();
+  await act(async () => { fireEvent.keyDown(field, {key:"Enter"}); });
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0][1]).toBe("能不能举");
+});

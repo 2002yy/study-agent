@@ -1137,3 +1137,12 @@ export async function hasMemoryInScope(scope: string) {
     "/memory/availability?context_mode=" + encodeURIComponent(scope), {cache:"no-store"});
   return result.available === true;
 }
+
+export function completeDraft(session: string, turn: string, draft: string, slot: number, signal: AbortSignal) {
+  return requestJson<{suffix: string; available: boolean; candidates?: string[]}>(
+    `/chat/turns/${encodeURIComponent(turn)}/draft-completions`,
+    {method: "POST", signal, cache: "no-store",
+      body: JSON.stringify({session_id: session, draft, request_id: slot, consent: true,
+        ...(draft === "" ? {zero_prefix:true} : {})})},
+  );
+}
