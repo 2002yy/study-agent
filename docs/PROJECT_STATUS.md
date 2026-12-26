@@ -6,6 +6,12 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-26 预测体验修复与回放
+
+- feat/composer-ux-trial 基线 e5eb334c，接 aae9b2df，功能 ac238225。仅前端与离线回放。UI 增加直接入口、外发和刷新说明，触屏空输入可点灰字，填入不发送。本地按最近问题和回答选固定候选，覆盖区间、排错、比较、证据，未改变模型调用策略。
+- Vitest 156、tsc、浏览器 12、独立回放 2 项通过。Go Flash 读合成截图，首次复测仍疑惑是否发出，补充“不发送”后正确识别操作与隐私范围。最终手机截图易懂性和相关性各 4/5。单场景、不同轮次提示，不代表真人采纳或产品实时模型。证据 %LOCALAPPDATA%/StudyAgent/ux-trials/911-fixed。未跑 L3。提交后跟踪文件干净，原未跟踪证据保留。下一项核对本批 PR 检查与评审。
+- 未修的邻近发现见 docs/ADJACENT_FINDINGS.md。AF-017 P2 localSuffix 仍有跨任务误配风险，建议盲测。AF-018 P3 ChatRoleSettings 中角色、草稿恢复范围仍可能引起误解，建议核实后分组测试。
+
 ### 2026-12-26 输入预测截图体验
 
 - #911 已按 5aee85e4730c656d80a7c0d3ce2a342298625355 保护合并，pull_request run 51942798344 五项成功。main e5eb334cad33e71fbc1c85cced9304b3314cdea5 的 push run 51948993415 首查 in_progress。体验分支 feat/composer-ux-trial 基于该 main，本地实现 bf9f9612，尚未推送，无体验 PR/CI。跟踪文件待本段提交，原未跟踪证据保留。
