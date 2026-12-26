@@ -31,6 +31,7 @@ test("observe the composer after each chosen action", async ({page, isMobile}, i
     escape: () => field.press("Escape"),
     accept: () => isMobile ? accept.tap() : accept.click(),
     settings: () => composer.getByRole("button", {name:"对话设置", exact:true}).click(),
+    prediction: () => composer.getByRole("button", {name:"预测设置", exact:true}).click(),
     toggle: () => composer.getByRole("checkbox", {name:"预测下一句与输入补全"}).click(),
     clear: () => field.fill(""),
     type: () => field.fill("能不能举"),

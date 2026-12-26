@@ -18,6 +18,19 @@ it("uses the user's phrasing with the latest topic without replaying the origina
   expect(localSuffix("麻烦你", messages.slice(1))).toBe("");
 });
 
+it.each([
+  ["学习边界条件", "每轮缩小搜索区间。", "区间变化"],
+  ["数值求根", "不断收缩区间直到达到精度要求。", "区间变化"],
+  ["我的程序报错", "修改下面的代码。", "验证"],
+  ["比较一下", "这两种方案成本不同。", "需求"],
+  ["这项研究呢", "有实验数据。", "原始数据"],
+])("uses both the last question and answer for %s", (question, answer, expected) => {
+  const pair: ChatMessage[] = [{role:"user",content:question},{role:"assistant",content:answer}];
+  const full = localSuffix("", pair);
+  expect(full).toContain(expected);
+  expect(localSuffix(full.slice(0, 3), pair)).toBe(full.slice(3));
+});
+
 it("waits for completion, ranks without typing, and ignores late results after Escape", async () => {
   vi.useFakeTimers();
   const api = vi.mocked(completeDraft);

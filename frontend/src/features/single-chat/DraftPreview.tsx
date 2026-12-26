@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-export function DraftPreview({composer, input, suffix, accept}: {
+import "./draftPreview.css";
+
+export function DraftPreview({composer, input, suffix, accept, settings}: {
+  settings?: () => void;
   composer: RefObject<HTMLTextAreaElement | null>; input: string; suffix: string; accept: () => void;
 }) {
   const mirror = useRef<HTMLDivElement>(null);
@@ -29,12 +32,16 @@ export function DraftPreview({composer, input, suffix, accept}: {
   return <>
     <div ref={mirror} aria-hidden="true" style={{position:"absolute", overflow:"hidden",
       pointerEvents:"none", userSelect:"none", color:"transparent", visibility:clipped ? "hidden" : "visible"}}>
-      {input}<span style={{color:"#818791"}}>{suffix}</span>
+      {input}<span className={input ? undefined : "draft-touch-preview"}
+        onClick={input ? undefined : accept} style={{color:"#818791"}}>{suffix}</span>
     </div>
-    <button type="button" aria-label={"接受补全 " + suffix} onPointerDown={e => e.preventDefault()}
-      onClick={accept} style={{gridColumn:"1 / -1", gridRow:4, justifySelf:"start", background:"transparent",
-        border:0, color:"#536574", fontSize:13, minHeight:32, cursor:"pointer", overflowWrap:"anywhere"}}>
-      {clipped ? suffix + " · " : ""}接受补全 <kbd>Tab</kbd>
-    </button>
+    <div className="draft-actions" onPointerDown={event => event.preventDefault()}>
+      <button type="button" aria-label={"接受补全 " + suffix} onClick={accept}>
+        {clipped ? suffix + " · " : ""}
+        <span className="draft-key"><kbd>Tab</kbd> 填入草稿</span>
+        <span className="draft-touch">点按填入</span> · 不发送
+      </button>
+      {settings && <button type="button" onClick={settings}>预测设置</button>}
+    </div>
   </>;
 }

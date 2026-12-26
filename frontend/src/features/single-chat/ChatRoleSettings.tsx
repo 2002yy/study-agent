@@ -37,13 +37,18 @@ export function ChatRoleSettings({ id, selectedRole, disabled, onSelect, onClose
         ))}
       </div>
       <p className="chat-role-hint">{voice !== "auto" && <strong>{roleLabel(voice)} · </strong>}{roleVoices[voice]}</p>
-      <PredictionSetting />
-      {completion && <label className="chat-role-hint">
-        <input type="checkbox" checked={completion.remote} disabled={disabled}
-          onChange={event => completion.toggle(event.target.checked)} /> 本次会话动态补全
-        <br/>空输入时用近期对话预测下一句，打字停顿时还会发送未提交的草稿给 DeepSeek Flash。每轮共最多两次，可能产生费用。
-        {completion.offline && <strong> 服务或预算不可用，当前仅本地补全。</strong>}
-      </label>}
+      <div className="prediction-controls">
+        <PredictionSetting />
+        <small>总开关，刷新后保留。关闭后，此浏览器的所有对话停止预测。</small>
+        {completion && <>
+          <label>
+            <input type="checkbox" checked={completion.remote} disabled={disabled}
+              onChange={event => completion.toggle(event.target.checked)} /> 本次会话动态补全
+          </label>
+          <small>不勾选时仅在本地预测，草稿不会外发。勾选后会将近期对话和停顿时的未发送草稿发给 DeepSeek Flash，每轮最多两次，可能收费。刷新或切换对话后自动关闭。</small>
+          {completion.offline && <strong>服务或预算不可用，当前仅本地补全。</strong>}
+        </>}
+      </div>
     </section>
   );
 }

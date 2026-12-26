@@ -1203,6 +1203,10 @@ export function ChatPanel(props: ChatPanelProps) {
             value={input}
           />
           {prediction.suffix && <DraftPreview composer={composerRef} input={input}
+            settings={props.onSelectRole ? () => {
+              setRoleSettingsOpen(true);
+              roleSettingsButtonRef.current?.focus();
+            } : undefined}
             suffix={prediction.suffix} accept={acceptPrediction} />}
           <div className="composer-toolbar">
           <ComposerAttachments
