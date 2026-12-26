@@ -191,6 +191,7 @@ export function WechatPanel({
   onSendWechat,
   onStopWechat,
   isWechatBusy,
+  markingRead = false,
   error,
   showModelReasoning = false,
 }: {
@@ -207,6 +208,7 @@ export function WechatPanel({
   onSendWechat: (event: FormEvent) => void;
   onStopWechat?: () => void;
   isWechatBusy: boolean;
+  markingRead?: boolean;
   error: string;
   showModelReasoning?: boolean;
 }) {
@@ -259,14 +261,14 @@ export function WechatPanel({
       </div>
 
       <div className="wechat-actions">
-        <button className="ghost-action compact" disabled={isWechatBusy} onClick={onOpening} type="button">
+        <button className="ghost-action compact" disabled={isWechatBusy || markingRead} onClick={onOpening} type="button">
           {isWechatBusy ? <Loader2 className="spin" size={14} /> : <Sparkles size={14} />}
           生成开场
         </button>
-        <button className="ghost-action compact" disabled={isWechatBusy} onClick={onMarkRead} type="button">
-          标记已读
+        <button className="ghost-action compact" disabled={isWechatBusy || markingRead} onClick={onMarkRead} type="button">
+          {markingRead ? "标记已读中…" : "标记已读"}
         </button>
-        <button className="ghost-action compact danger" disabled={isWechatBusy} onClick={onReset} type="button">
+        <button className="ghost-action compact danger" disabled={isWechatBusy || markingRead} onClick={onReset} type="button">
           新群聊
         </button>
       </div>
@@ -364,7 +366,7 @@ export function WechatPanel({
           value={wechatInput}
         />
         <div className="wechat-send-actions">
-          <button className="primary-action secondary" disabled={isWechatBusy || !wechatInput.trim()} type="submit">
+          <button className="primary-action secondary" disabled={isWechatBusy || markingRead || !wechatInput.trim()} type="submit">
             {isWechatBusy ? <Loader2 className="spin" size={15} /> : <Send size={15} />}
             发送群聊
           </button>
