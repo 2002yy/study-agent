@@ -168,10 +168,26 @@ test("reload during preparation follows the owner without restarting and offers 
   const live = await run(page, id);
   expect(live.status).toBe("running");
   expect(live.can_resume).toBe(false);
+  const sessionPath = `/sessions/${live.owner_thread_id}`;
+  let detailReads = 0;
+  const resumeReads = { restoring: 0, committed: 0 };
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET") return;
+    if (path === sessionPath) detailReads++;
+    if (path === `${sessionPath}/learning-resume`) {
+      // The second detail read follows the terminal status of this turn.
+      if (detailReads < 2) resumeReads.restoring++;
+      else resumeReads.committed++;
+    }
+  });
   await page.reload();
   await expect(page.getByText(QUERY, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "继续研究" })).toHaveCount(0);
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(1, { timeout: 20_000 });
+  // The committed answer, not the cached draft, invalidates the learning status.
+  expect(resumeReads.restoring).toBe(1);
+  await expect.poll(() => resumeReads.committed).toBe(1);
   const detail = await (await page.request.get(`${API}/sessions/${live.owner_thread_id}`)).json();
   expect(detail.turns).toHaveLength(1);
   expect(detail.turns[0]).toMatchObject({
@@ -197,6 +213,8 @@ test("reload during preparation follows the owner without restarting and offers 
   expect((await next).postDataJSON()).toMatchObject({ session_id: live.owner_thread_id, web_context_run_id: id });
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "取消使用" })).toHaveCount(0);
+  // One further read for the saved follow-up, none for its transient empty key.
+  await expect.poll(() => resumeReads.committed).toBe(2);
   await page.reload();
   await expect(answerMessage(page, "DEEP-ANSWER-OK")).toHaveCount(2);
   await expect(page.getByText("已找回研究资料")).toHaveCount(0);

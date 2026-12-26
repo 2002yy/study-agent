@@ -219,6 +219,10 @@ export function useLearningSessionRuntime(options: {
     onResearchRunDiscovered: options.evidence.onResearchRunDiscovered,
   });
 
+  // A cached route and its restored detail use undefined and null for the
+  // same missing turn. Refresh again when a committed answer actually arrives.
+  const resumeTurnId = chatController.lastChat?.turn_id ?? chatController.restoredAnswerId ?? null;
+  const awaitingTurn = chatController.isSending && !resumeTurnId;
   useEffect(() => {
     const sessionId = chatController.threadId;
     if (!sessionId) {
@@ -227,6 +231,8 @@ export function useLearningSessionRuntime(options: {
       return;
     }
 
+    // Sending clears the previous ID before the next answer is committed.
+    if (awaitingTurn) return;
     const controller = new AbortController();
     setLearningResumeErrorState(null);
     void getLearningResume(sessionId, controller.signal)
@@ -245,7 +251,8 @@ export function useLearningSessionRuntime(options: {
     return () => controller.abort();
   }, [
     chatController.threadId,
-    chatController.lastChat?.turn_id,
+    resumeTurnId,
+    awaitingTurn,
     learningClosureRunId,
     learningResumeRefreshRevision,
   ]);
