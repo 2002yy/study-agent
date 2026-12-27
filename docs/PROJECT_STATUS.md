@@ -6,6 +6,12 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### PR #913 交互范例换题
+
+- feat/advanced-interactive-lessons 接 47f135ed，功能 b3b78551。范例中的弹簧改为 CPU 缓存直接映射与两路组相联 LRU 回放，攻略改为浮空王城分支，影视改为星环回声 SVG 五页分镜，结局随选择同步导出。仅改本地范例，保留普通对话的物理能力。未接生图服务。
+- 浏览器 desktop/mobile 10、Vitest 224、tsc、Vite、定向 Ruff、差异检查通过。PowerPoint 打开五页并查看。跟踪文件提交后干净，保留原未跟踪证据。未跑 L3、真机或实时生成。下一项等待增量评审和当前提交 CI。
+- 未修的邻近发现：无新增。
+
 ### 2026-12-27 复杂交互范例
 
 - feat/advanced-interactive-lessons 基于 #912 feat/composer-ux-trial 7b774941，独立增量 ca51fac6。交互范例及输入提示支持同屏中国象棋、分支游戏攻略、SVG 影视解读。状态只进入追问草稿。选择解读后按需加载 pptxgenjs 4.0.1 本地导出，使用内联 SVG 转 PNG，未接入 Agnes 或外部图片。模型只增加场景提示，未证明实时生成质量。切换或关闭会重置，未实现棋力引擎、长将长捉裁决和任意模型答案导出。
