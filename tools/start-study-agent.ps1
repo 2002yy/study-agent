@@ -2,6 +2,7 @@
     [switch]$Install,
     [switch]$NoBrowser,
     [switch]$SkipSearXNG,
+    [switch]$StartSearXNG,
     [ValidateRange(1024, 65535)][int]$BackendPort = 8000,
     [ValidateRange(1024, 65535)][int]$FrontendPort = 5173,
     [string]$ConfigPath = '',
@@ -119,7 +120,7 @@ function Start-SearXNG {
     # The manager owns Docker startup and the pinned container lifecycle.
     $manager = Join-Path $PSScriptRoot "manage-searxng.ps1"
     if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) {
-        Write-Warning "找不到固定版本 SearXNG manager；应用仍会启动，但 SearXNG 状态为 unavailable。"
+        Write-Warning "找不到固定版本 SearXNG manager。"
         return $false
     }
     try {
@@ -129,38 +130,61 @@ function Start-SearXNG {
         return $false
     }
     if (-not (Wait-Until { Test-SearXNGIdentity } 60)) {
-        Write-Warning "SearXNG 未在 60 秒内通过 /healthz；应用仍会启动，但联网研究可能降级。"
+        Write-Warning "SearXNG 未在 60 秒内通过 /healthz。"
         return $false
     }
     return $true
+}
+
+function Initialize-LocalSearch {
+    if ($StartSearXNG -and $SkipSearXNG) { Fail "请选择 -StartSearXNG 或 -SkipSearXNG 其中之一" }
+    $endpoint = ([string]$env:SEARXNG_BASE_URL).Trim().TrimEnd('/')
+    if ($endpoint -and $endpoint -notmatch '^http://(127\.0\.0\.1|localhost):8080$') {
+        if ($StartSearXNG) { Fail "已配置自定义 SearXNG 地址，不能同时启动托管的本机实例" }
+        return
+    }
+    # Only affect this launch. Never change .env, the browser strategy or paid tools.
+    if ($StartSearXNG) {
+        if (-not (Start-SearXNG)) { Fail "Docker / SearXNG 尚未就绪。可去掉 -StartSearXNG 使用日常模式。" }
+        $env:SEARXNG_BASE_URL = "http://127.0.0.1:8080"
+        $env:WEB_ENABLE_SEARXNG = "true"
+    } else {
+        $env:WEB_ENABLE_SEARXNG = "false"
+        $env:NEWS_ENABLE_SEARXNG = "false"
+    }
 }
 
 function Write-HealthLine([string]$Label, [string]$Status, [ConsoleColor]$Color) {
     Write-Host ("  {0,-12} {1}" -f $Label, $Status) -ForegroundColor $Color
 }
 
-function Write-StartupSummary([bool]$SearXNGStarted) {
+function Write-StartupSummary {
     Write-Host ""
     Write-Host "Study Agent 运行状态" -ForegroundColor Cyan
     Write-HealthLine "后端 API" "ready · $BackendUrl" Green
     Write-HealthLine "前端 Web" "ready · $FrontendUrl" Green
 
-    if ($SearXNGStarted -and (Test-SearXNGIdentity)) {
-        Write-HealthLine "SearXNG 服务" "ready · http://127.0.0.1:8080" Green
-    } else {
-        Write-HealthLine "SearXNG 服务" "unavailable · 应用可用，联网研究将降级" Yellow
-    }
+    if ($StartSearXNG) { Write-HealthLine "本机搜索" "SearXNG · http://127.0.0.1:8080" Green }
+    else { Write-HealthLine "日常启动" "无需 Docker，保留浏览器和联网搜索配置" Cyan }
 
     try {
         if ([string]::IsNullOrWhiteSpace([string]$env:STUDY_AGENT_API_TOKEN)) {
             Write-HealthLine "检索能力" "未配置 API 令牌，跳过探针（先设置 STUDY_AGENT_API_TOKEN）" Yellow
         } else {
             $probeHeaders = @{ "X-Study-Agent-Token" = [string]$env:STUDY_AGENT_API_TOKEN }
-            $providerHealth = Invoke-RestMethod -Method Post -Uri "$BackendUrl/health/providers/probe" -Headers $probeHeaders -TimeoutSec 10
+            if ($StartSearXNG) {
+                $providerHealth = Invoke-RestMethod -Method Post -Uri "$BackendUrl/health/providers/probe" -Headers $probeHeaders -TimeoutSec 10
+            } else {
+                $providerHealth = Invoke-RestMethod -Method Get -Uri "$BackendUrl/health/providers" -Headers $probeHeaders -TimeoutSec 3
+            }
             $provider = $providerHealth.providers | Where-Object { $_.name -eq "searxng" } | Select-Object -First 1
-            if ($provider) {
+            if ($StartSearXNG -and $provider) {
                 $providerColor = if ($provider.status -eq "ready") { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
                 Write-HealthLine "检索能力" ("{0} · {1}" -f $provider.status, $provider.detail) $providerColor
+            }
+            if ($BackendReused -and $provider -and ($provider.enabled -ne [bool]$StartSearXNG) -and
+                ($provider.endpoint -match '^http://(127\.0\.0\.1|localhost):8080$')) {
+                Write-Warning "复用了已运行的后端，本机搜索设置未切换。请先停止 Study Agent 再重新启动。"
             }
         }
     } catch {
@@ -223,10 +247,10 @@ if ($Install -or $FreshPython -or -not (Test-Path "frontend\node_modules")) {
 $env:PYTHONUNBUFFERED = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
-$SearXNGStarted = if ($SkipSearXNG) { Test-SearXNGIdentity } else { Start-SearXNG }
-if (-not $SkipSearXNG -and -not $SearXNGStarted) { Fail "Docker / SearXNG 尚未就绪" }
+Initialize-LocalSearch
 
-if (Test-Listening $BackendPort) {
+$BackendReused = Test-Listening $BackendPort
+if ($BackendReused) {
     if (-not (Test-BackendIdentity)) {
         Fail "端口 $BackendPort 已被非 Study Agent 服务占用"
     }
@@ -270,7 +294,7 @@ if (-not (Wait-Until { Test-FrontendIdentity })) {
     Fail "前端未在限定时间内通过身份检查"
 }
 
-Write-StartupSummary $SearXNGStarted
+Write-StartupSummary
 New-Item -ItemType Directory -Path $LaunchLogDirectory -Force | Out-Null
 @{
     root = $Root; backend_url = $BackendUrl; frontend_url = $FrontendUrl

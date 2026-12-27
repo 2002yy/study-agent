@@ -76,6 +76,22 @@ afterEach(() => {
 });
 
 describe("SettingsPanel provider health", () => {
+  it("shows daily search with a local browser tool without claiming a verified login", async () => {
+    apiMocks.checkSearchProviderHealth.mockResolvedValue(health({
+      status: "degraded",
+      providers: [
+        { ...health().providers[0], enabled: false, configured: false, status: "disabled", reachable: null, search_capable: null },
+        { name: "browse", role: "browser", enabled: true, configured: true, reachable: null, search_capable: null, status: "configured", detail: "research", endpoint: "" },
+      ],
+    }));
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "检测联网搜索" }));
+    expect(await screen.findByText("日常模式")).toBeVisible();
+    expect(screen.getByText("浏览器检索").parentElement).toHaveTextContent("已检测到工具");
+    expect(screen.getByText(/未验证配对或登录/)).toBeVisible();
+    expect(screen.queryByText("降级")).toBeNull();
+  });
+
   it("does not probe on render and reports a healthy preferred source after a click", async () => {
     apiMocks.checkSearchProviderHealth.mockResolvedValue(health());
     renderPanel();

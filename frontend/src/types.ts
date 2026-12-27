@@ -15,7 +15,7 @@ export type HealthResponse = {
 
 export type SearchProviderHealthItem = {
   name: string;
-  role: "preferred" | "fallback" | "last_fallback";
+  role: "preferred" | "fallback" | "last_fallback" | "browser";
   enabled: boolean;
   configured: boolean;
   reachable: boolean | null;

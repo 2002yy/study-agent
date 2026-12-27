@@ -7,6 +7,7 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-024 | P2 | tools/manage-searxng.ps1 的 retained 容器 | 回滚容器使用 unless-stopped，与主容器同时运行，采样额外占用约 124 MiB | 在保留旧实例时显式禁止自动重启，验证 Docker 重启和回滚 | 本机两实例已停止并保留，管理脚本未改 |
 | AF-022 | P2 | frontend/src/features/answer-ui/AnswerMedia.tsx | 原回答内媒体控件仍设置 anonymous，可能拒绝不带 CORS 头的直链，右栏已验证可播 | 单独验证音频与视频的外站凭据告知、授权、加载和时间点行为后统一 | open |
 | AF-021 | P2 | frontend/vite.config.ts 的 /assets 代理 | vite preview 把构建的入口 JS、CSS 转发到后端，后端关闭时 ECONNREFUSED 并白屏，阻碍独立预览。相同构建由静态服务托管时 6 项通过 | 单独限定 preview.proxy 的后端资源前缀，验证角色图片与构建资源均可读取 | open |
 | AF-017 | P2 | useDraftCompletion.ts localSuffix | ac238225 按上下文优先推荐，区间示例截图相关性由 1 到 4 分，单次模拟不能推断整体采纳率 | 用跨任务盲测排查误匹配及低价值推荐 | 部分修复，待扩大验证 |
@@ -20,6 +21,7 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-023 | README.md、tools/start-study-agent.ps1 | P2 旧默认启动在搜索未就绪时中止，与说明矛盾。默认改为不调用 Docker，增强模式需 -StartSearXNG。移除 PATH 中的 Docker 且 8080 无监听，桌面启动、授权请求与设置页通过 | 本地已修 |
 | AF-015 | ChatRoleSettings.tsx | P2 入口难找且误读为默认外发。ac238225 增加预测设置入口、区分本地与动态，截图复测正确识别 | 本地已修 |
 | AF-016 | DraftPreview.tsx | P2 手机点灰字无效。ac238225 支持触屏点空输入预览，保留已有草稿编辑，手机模拟验证填入未发送 | 本地已修 |
 | AF-003 | `D:\AgentGamePipeline\repos\3Dgame-p12-canonical\AGENTS.md`、`D:\AgentGamePipeline\repos\VectorBreach-godot\AGENTS.md` | 2026-12-26 用户授权后写入 “Trust and user care” 与 “Adjacent findings” 两节（引用项目根 `docs/ADJACENT_FINDINGS.md` 并保留无关脏改动/显式暂存规则）。canonical `main` 本地提交 `52912e6`、文件 SHA256 `F5E6331AC8CB050AAB671B37CAB0406EB781CC0960E69E62D6A43247B32B85CD`；VectorBreach `fix/objective-owner-lifetime` 本地提交 `caf64ee`、文件 SHA256 `E8E3CEFDE9A13C1CB6F634A9E5B43ED50149624678446C69ED80E180FDBBE168`，原有 `.import` 修改和未跟踪 `.gd.uid` 保留未动。两仓均只本地提交、未推送远端 | resolved 2026-12-26（本地提交） |

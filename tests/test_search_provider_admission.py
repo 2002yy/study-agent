@@ -148,6 +148,32 @@ def test_browse_provider_bypasses_search_admission(monkeypatch):
     assert tool_gateway._SEARCH_ADMISSION._active == 0
 
 
+@pytest.mark.parametrize("browser", ["ok", "offline", "missing", "challenge"])
+def test_daily_research_without_docker_keeps_browser_and_public_fallback(monkeypatch, browser):
+    for flag in ("WEB_DEEPSEEK_SEARCH_ENABLED", "WEB_ENABLE_SEARXNG", "NEWS_ENABLE_SEARXNG"):
+        monkeypatch.setenv(flag, "false")
+    monkeypatch.setenv("WEB_ENABLE_BING_RSS", "true")
+    monkeypatch.setenv("WEB_SEARCH_STRATEGY", "research")
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: browser != "missing")
+    row = {"title": "Example", "url": "https://example.org/guide"}
+    outcome = {
+        "ok": ([row], ""),
+        "offline": ([], "browse:execution_failed"),
+        "challenge": ([], "browse:human_action_required"),
+    }
+    monkeypatch.setattr(GeneralWebGateway, "_search_browse", lambda *args: outcome[browser])
+    monkeypatch.setattr(GeneralWebGateway, "_search_bing_rss", lambda *args: ([row], ""))
+    monkeypatch.setattr(GeneralWebGateway, "_search_searxng", lambda *args: pytest.fail("SearXNG"))
+    result = GeneralWebGateway().search_exact("question", max_results=1)
+    assert result["providers_attempted"] == {
+        "ok": ["browse"],
+        "offline": ["browse", "bing_rss"],
+        "missing": ["bing_rss"],
+        "challenge": ["browse"],
+    }[browser]
+    assert bool(result["results"]) == (browser != "challenge")
+
+
 def test_search_admission_defaults_are_provider_specific(monkeypatch):
     names = [
         "WEB_SEARCH_GLOBAL_MAX_CALLS",

@@ -139,6 +139,80 @@ def powershell_arguments(powershell: str, harness: Path) -> list[str]:
     return arguments
 
 
+def test_daily_start_never_starts_docker_or_changes_browser_strategy(tmp_path: Path):
+    powershell = powershell_exe()
+    if not powershell:
+        pytest.skip("PowerShell is not available on this machine")
+
+    # Load the actual function without running the install / service startup code.
+    harness = tmp_path / "search-start.ps1"
+    harness.write_text(
+        r"""
+param([string]$Launcher)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$null, [ref]$null)
+$fn = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Initialize-LocalSearch'}, $true)
+Set-Item Function:Initialize-LocalSearch -Value ($fn.Body.GetScriptBlock())
+function Fail([string]$Message) { throw $Message }
+function Start-SearXNG { $script:starts++; return $script:ready }
+$script:starts = 0
+$script:ready = $true
+$env:WEB_SEARCH_STRATEGY = 'browser_first'
+$env:WEB_ENABLE_SEARXNG = 'true'
+$env:NEWS_ENABLE_SEARXNG = 'true'
+$env:SEARXNG_BASE_URL = 'http://127.0.0.1:8080/'
+Initialize-LocalSearch
+if ($starts -or $env:WEB_ENABLE_SEARXNG -ne 'false' -or $env:NEWS_ENABLE_SEARXNG -ne 'false') { throw 'default' }
+if ($env:WEB_SEARCH_STRATEGY -ne 'browser_first') { throw 'changed browser strategy' }
+$SkipSearXNG = $true
+$env:SEARXNG_BASE_URL = 'https://example.org/search'
+$env:WEB_ENABLE_SEARXNG = 'true'
+Initialize-LocalSearch
+if ($starts -or $env:WEB_ENABLE_SEARXNG -ne 'true') { throw 'custom endpoint' }
+$env:SEARXNG_BASE_URL = 'http://localhost:8080'
+Initialize-LocalSearch
+if ($starts -or $env:WEB_ENABLE_SEARXNG -ne 'false') { throw 'skip' }
+$StartSearXNG = $true
+$SkipSearXNG = $false
+Initialize-LocalSearch
+if ($starts -ne 1 -or $env:WEB_ENABLE_SEARXNG -ne 'true') { throw 'opt-in' }
+$script:ready = $false
+$failed = $false
+try { Initialize-LocalSearch } catch { $failed = $true }
+if (-not $failed -or $starts -ne 2) { throw 'required search failed open' }
+""",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [*powershell_arguments(powershell, harness), str(SCRIPT)],
+        check=True, capture_output=True, timeout=30,
+    )
+
+
+def test_desktop_launcher_forwards_explicit_search_opt_in(tmp_path: Path):
+    powershell = powershell_exe()
+    if not powershell:
+        pytest.skip("PowerShell is not available on this machine")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / SCRIPT.name).write_text(
+        "param([switch]$StartSearXNG, [switch]$SkipSearXNG)\n"
+        'Write-Output "$StartSearXNG/$SkipSearXNG"\n',
+        encoding="utf-8",
+    )
+    command = powershell_arguments(powershell, SCRIPT.with_name("desktop-launcher.ps1"))
+    for options, expected in [
+        ([], "False/False"),
+        (["-StartSearXNG"], "True/False"),
+        (["-SkipSearXNG"], "False/True"),
+    ]:
+        result = subprocess.run(
+            [*command, "-ProjectRoot", str(tmp_path), *options],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+        assert result.stdout.strip() == expected
+
+
 def judge_frontend_page(page: Path, workdir: Path) -> str:
     """Run the launcher's own predicate against a page and return its verdict."""
 

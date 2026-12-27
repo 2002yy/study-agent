@@ -1157,6 +1157,10 @@ class WebToolAgent:
             remaining = max(1.0, float(timeout))
             if kwargs["mode"] in {"video", "audio"}:
                 effective = min(remaining, MEDIA_SECONDS)
+            elif isinstance(self.gateway, GeneralWebGateway):
+                effective = self.gateway.read_time_limit(
+                    url, mode=kwargs["mode"], remaining=remaining,
+                )
             else:
                 effective = read_budget_seconds(url, remaining=remaining)
             kwargs["timeout"] = max(1.0, min(effective, remaining))

@@ -342,18 +342,26 @@ type SettingsPanelProps = {
 };
 
 const providerLabels: Record<string, string> = {
+  browse: "浏览器检索",
   searxng: "SearXNG",
   bing_rss: "Bing RSS",
   duckduckgo_html: "DuckDuckGo",
 };
 
+function dailySearch(health: SearchProviderHealthResponse): boolean {
+  return health.status === "degraded" && health.providers.some(p => p.name === "searxng" && !p.enabled);
+}
+
 function providerSummary(health: SearchProviderHealthResponse): string {
   const preferred = health.providers.find((provider) => provider.role === "preferred");
   const fallbacks = health.providers
-    .filter((provider) => provider.role !== "preferred" && provider.enabled)
+    .filter((provider) => provider.role !== "preferred" && provider.enabled && provider.configured)
     .map((provider) => labelFor(providerLabels, provider.name, "其他搜索源"));
   const fallbackText = fallbacks.length > 0 ? `；可尝试 ${fallbacks.join("、")} 降级` : "";
 
+  if (dailySearch(health)) {
+    return "日常搜索无需 Docker。以下渠道按配置调用，实际可用性以检索结果为准。";
+  }
   if (health.status === "ready") {
     return "首选搜索源可用，可以正常联网检索。";
   }
@@ -370,12 +378,18 @@ function providerSummary(health: SearchProviderHealthResponse): string {
 }
 
 function providerStateLabel(provider: SearchProviderHealthItem): string {
+  if (provider.name === "browse") {
+    if (provider.detail === "cli_unavailable") return "未找到 browse 工具";
+    if (provider.detail === "not_in_strategy") return "当前搜索策略未选用";
+    if (provider.detail === "invalid_strategy") return "搜索策略配置有误";
+    if (provider.configured) return provider.detail === "browser_first" ? "优先使用 · 已检测到工具" : "已检测到工具";
+  }
   if (!provider.enabled) return "未启用";
   if (!provider.configured) return "配置不完整";
   if (provider.status === "ready") return "可用";
   if (provider.reachable && provider.search_capable === false) return "服务在线，搜索异常";
   if (provider.reachable === false) return "不可达";
-  return provider.role === "preferred" ? "待确认" : "已启用（按需降级）";
+  return provider.role === "preferred" ? "待确认" : "已启用（按需调用）";
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -683,8 +697,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <div className="provider-health-heading">
             <span>联网搜索</span>
             {providerHealth ? (
-              <span className={`provider-health-badge ${providerHealth.status}`}>
-                {providerHealth.status === "ready" ? "可用" : providerHealth.status === "degraded" ? "降级" : "不可用"}
+              <span className={`provider-health-badge ${dailySearch(providerHealth) ? "" : providerHealth.status}`}>
+                {dailySearch(providerHealth) ? "日常模式" : providerHealth.status === "ready" ? "可用" : providerHealth.status === "degraded" ? "降级" : "不可用"}
               </span>
             ) : null}
           </div>
@@ -699,6 +713,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
                   </li>
                 ))}
               </ul>
+              {providerHealth.providers.some(p => p.name === "browse" && p.configured) ? (
+                <small>浏览器检索可使用已配对浏览器中的网站登录状态。本次检测未打开网页，也未验证配对或登录。</small>
+              ) : null}
             </>
           ) : (
             <p className="provider-health-summary">

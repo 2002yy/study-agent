@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.web.provider_health import inspect_web_search_providers
 
 
@@ -7,6 +9,35 @@ def _provider(payload: dict[str, object], name: str) -> dict[str, object]:
     providers = payload["providers"]
     assert isinstance(providers, list)
     return next(item for item in providers if item["name"] == name)
+
+
+@pytest.mark.parametrize(
+    "strategy,cli,enabled,detail",
+    [
+        ("research", True, True, "research"),
+        ("browser_first", True, True, "browser_first"),
+        ("research", False, True, "cli_unavailable"),
+        ("research", True, False, "provider_disabled"),
+        ("fallback", True, True, "not_in_strategy"),
+        ("browse_sites", True, True, "browse_sites"),
+    ],
+)
+def test_browser_configuration_never_claims_a_login_or_opens_tabs(
+    monkeypatch, strategy, cli, enabled, detail,
+):
+    monkeypatch.setenv("WEB_SEARCH_STRATEGY", strategy)
+    monkeypatch.setenv("WEB_BROWSE_READ_ENABLED", str(enabled))
+    for flag in ("NEWS_ENABLE_SEARXNG", "WEB_ENABLE_SEARXNG", "WEB_ENABLE_BING_RSS", "WEB_ENABLE_DUCKDUCKGO"):
+        monkeypatch.setenv(flag, "false")
+    monkeypatch.setattr("shutil.which", lambda name: "browse" if cli else None)
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: pytest.fail("unexpected browser launch"))
+    for probe in (False, True):
+        payload = inspect_web_search_providers(probe=probe)
+        browser = _provider(payload, "browse")
+        assert browser["detail"] == detail
+        assert browser["configured"] is (strategy == detail)
+        assert browser["reachable"] is browser["search_capable"] is None
+        assert payload["status"] == ("degraded" if strategy == detail else "unavailable")
 
 
 def test_provider_health_reports_ready_searxng_without_exposing_credentials(monkeypatch):

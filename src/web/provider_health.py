@@ -14,6 +14,7 @@ from src.news.search_sources.searxng_source import (
     searxng_base_url,
     searxng_enabled,
 )
+from src.web.tool_gateway import browser_search_configuration
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -114,7 +115,9 @@ def inspect_web_search_providers(
 
     bing_enabled = _env_flag("WEB_ENABLE_BING_RSS", True)
     duckduckgo_enabled = _env_flag("WEB_ENABLE_DUCKDUCKGO", True)
-    fallback_enabled = bing_enabled or duckduckgo_enabled
+    browser_detail = browser_search_configuration()
+    browser_configured = browser_detail in {"research", "browser_first", "deepseek_first", "browse_sites"}
+    fallback_enabled = bing_enabled or duckduckgo_enabled or browser_configured
     if searx_status == "ready":
         overall_status = "ready"
     elif fallback_enabled:
@@ -154,6 +157,19 @@ def inspect_web_search_providers(
             "search_capable": None,
             "status": "enabled" if duckduckgo_enabled else "disabled",
             "detail": "not_probed_challenge_prone",
+            "endpoint": "",
+        },
+        {
+            "name": "browse",
+            "role": "browser",
+            "enabled": browser_configured or browser_detail == "cli_unavailable",
+            "configured": browser_configured,
+            "reachable": None,
+            "search_capable": None,
+            "status": "configured" if browser_configured else (
+                "misconfigured" if browser_detail in {"cli_unavailable", "invalid_strategy"} else "disabled"
+            ),
+            "detail": browser_detail,
             "endpoint": "",
         },
     ]

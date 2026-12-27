@@ -33,7 +33,7 @@ from src.web.deepseek_web_tools import fetch_deepseek, search_deepseek
 from src.web.github_reader import GitHubSourceReader
 from src.web.github_snapshot import GitHubRepositorySnapshotter
 from src.web.query_normalizer import normalize_web_query
-from src.web.read_budget import read_budget_seconds
+from src.web.read_budget import PAGE_SECONDS, read_budget_seconds
 from src.web.research.read_adequacy import classify_video_page
 from src.web.search_admission import build_search_admission
 from src.web.search_router import DUAL, route_search
@@ -65,6 +65,25 @@ def _env_float(
     except (TypeError, ValueError):
         value = default
     return max(minimum, min(value, maximum))
+
+
+def browser_search_seconds() -> float:
+    return _env_float("WEB_BROWSE_SEARCH_TIMEOUT_SECONDS", 24, minimum=2, maximum=45)
+
+
+def browser_site_seconds() -> float:
+    return _env_float("WEB_SITE_POOL_SITE_SECONDS", browser_search_seconds(), minimum=5, maximum=45)
+
+
+def search_window(strategy: str) -> tuple[float, float]:
+    """Whole provider chain and fallback reserve, shared with recovery."""
+    reserve = _env_float("WEB_SEARCH_FALLBACK_RESERVE_SECONDS", 4, minimum=2, maximum=8)
+    if strategy == "browse_sites":
+        pool = _env_float("WEB_SITE_POOL_TOTAL_SECONDS", 48, minimum=6, maximum=90)
+        return pool + reserve, reserve
+    if strategy in {"research", "browser_first", "deepseek_first"}:
+        return _env_float("WEB_RESEARCH_SEARCH_TOTAL_SECONDS", 36, minimum=8, maximum=90), reserve
+    return _env_float("WEB_SEARCH_TOTAL_TIMEOUT_SECONDS", 8, minimum=3, maximum=10), 0.0
 
 
 def _search_failure_kind(error: str) -> str:
@@ -490,15 +509,34 @@ def _read_comments(
         }
 
 
+def _browse_read_enabled() -> bool:
+    raw = os.getenv("WEB_BROWSE_READ_ENABLED")
+    return raw is None or raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 def _browse_read_available() -> bool:
     """Browse reads are on by default; an explicit off switch still wins."""
-
-    raw = os.getenv("WEB_BROWSE_READ_ENABLED")
-    if raw is not None and raw.strip().lower() in {"0", "false", "no", "off"}:
-        return False
     import shutil
 
-    return shutil.which("browse") is not None
+    return _browse_read_enabled() and shutil.which("browse") is not None
+
+
+def browser_search_configuration() -> str:
+    """Local configuration only. Do not open a tab or inspect account state."""
+    import shutil
+
+    try:
+        strategy = _configured_search_strategy()
+    except ValueError:
+        return "invalid_strategy"
+    if strategy == "browse_sites":
+        # Site searches use their own browser path, independent of general reads.
+        return "browse_sites" if shutil.which("browse") else "cli_unavailable"
+    if strategy not in {"research", "browser_first", "deepseek_first"}:
+        return "not_in_strategy"
+    if not _browse_read_enabled():
+        return "provider_disabled"
+    return strategy if _browse_read_available() else "cli_unavailable"
 
 
 def _browse_short_read_chars() -> int:
@@ -711,7 +749,9 @@ class GeneralWebGateway:
         if platform_search_query(query):
             site = enabled_platforms().get(site_key)
             if site is not None:
-                timeout = min(10.0, deadline - time.monotonic()) if deadline is not None else 10.0
+                timeout = browser_site_seconds()
+                if deadline is not None:
+                    timeout = min(timeout, deadline - time.monotonic())
                 if timeout < 1.5:
                     return {"status": "unavailable", "reason": "search_budget_exhausted", "results": []}
                 return self._search_target_site(query, site, max_results, provider="browse_sites", timeout=timeout)
@@ -758,12 +798,15 @@ class GeneralWebGateway:
                 "site_outcomes": [],
             }
         return {
-            **self._search_target_site(phrase, sites[0], max_results, provider="community_browser"),
+            **self._search_target_site(
+                phrase, sites[0], max_results, provider="community_browser",
+                timeout=browser_site_seconds(),
+            ),
             "query": focused,
         }
 
     def _search_target_site(
-        self, query: str, site: SiteProfile, max_results: int, *, provider: str, timeout: float = 10.0,
+        self, query: str, site: SiteProfile, max_results: int, *, provider: str, timeout: float,
     ) -> dict[str, Any]:
         limit = max(1, min(max_results, 12))
         rows, _error = self._search_browse_sites(query, limit, timeout, target_site=site)
@@ -806,7 +849,7 @@ class GeneralWebGateway:
             # general engine page would ignore the constraint.
             return None
         total = _env_float(
-            "WEB_DUAL_CHANNEL_TOTAL_SECONDS", 8.0, minimum=1.0, maximum=20.0
+            "WEB_DUAL_CHANNEL_TOTAL_SECONDS", browser_search_seconds(), minimum=1.0, maximum=45.0
         )
         engine = (os.getenv("WEB_DUAL_CHANNEL_ENGINE") or "bing").strip().lower()
         started = time.monotonic()
@@ -1074,29 +1117,9 @@ class GeneralWebGateway:
         if index_only and strategy == "browse_sites":
             strategy = "browser_first"
         research_order = strategy == "research"
-        if strategy == "browse_sites":
-            # One provider searches several sites sequentially, so it needs its
-            # own budget. The reserve is what keeps SearXNG/Bing RSS/DuckDuckGo
-            # reachable after the whole pool failed; a slow pool must not be
-            # able to consume the budget that the documented fallback needs.
-            started = time.monotonic()
-            pool_deadline = started + _env_float(
-                "WEB_SITE_POOL_TOTAL_SECONDS", 20.0, minimum=6.0, maximum=36.0
-            )
-            default_deadline = pool_deadline + _env_float(
-                "WEB_SEARCH_FALLBACK_RESERVE_SECONDS", 4.0, minimum=2.0, maximum=8.0
-            )
-        else:
-            pool_deadline = 0.0
-            default_deadline = time.monotonic() + _env_float(
-                "WEB_RESEARCH_SEARCH_TOTAL_SECONDS" if research_order
-                else "WEB_SEARCH_TOTAL_TIMEOUT_SECONDS",
-                30.0 if research_order else 8.0,
-                minimum=8.0 if research_order else 3.0,
-                maximum=48.0 if research_order else 10.0,
-            )
+        window, reserve = search_window(strategy)
+        default_deadline = time.monotonic() + window
         deadline = default_deadline if deadline is None else min(deadline, default_deadline)
-        pool_deadline = min(pool_deadline, deadline)
         plan = {
             "research": (
                 "deepseek", "browse", "searxng", "bing_rss", "duckduckgo_html",
@@ -1158,10 +1181,14 @@ class GeneralWebGateway:
                     errors.append(f"{name}:provider_disabled")
                 record_skip(name, "provider_disabled")
                 continue
-            if name == "browse_sites":
-                timeout = max(0.0, pool_deadline - time.monotonic())
+            if name in {"browse", "browse_sites"}:
+                # One browser slot includes relay admission, navigation and rendering.
+                # Keep time for public engines even when an outer deadline is tighter.
+                left = max(0.0, deadline - time.monotonic())
+                cap = browser_search_seconds() if name == "browse" else window - reserve
+                timeout = min(cap, left - min(reserve, left / 2))
                 if timeout <= 1.0:
-                    errors.append("browse_sites:search_budget_exhausted")
+                    errors.append(f"{name}:search_budget_exhausted")
                     record_skip(name, "search_budget_exhausted")
                     continue
             else:
@@ -1171,7 +1198,7 @@ class GeneralWebGateway:
                     # first provider must not make the rest unreachable.
                     timeout = min(
                         timeout,
-                        max(0.5, deadline - time.monotonic() - 4.0),
+                        max(0.5, deadline - time.monotonic() - reserve),
                     )
             if not timeout:
                 record_skip(name, "search_budget_exhausted")
@@ -1278,10 +1305,8 @@ class GeneralWebGateway:
         from src.web import site_pool
         from src.web.browse_search import search_browse_at
 
-        deadline = time.monotonic() + max(1.5, timeout)
-        site_seconds = _env_float(
-            "WEB_SITE_POOL_SITE_SECONDS", 12.0, minimum=5.0, maximum=18.0
-        )
+        deadline = time.monotonic() + timeout
+        site_seconds = browser_site_seconds()
         outcomes = site_pool.start_outcomes()
         grouped: list[tuple[str, list[dict[str, str]]]] = []
         seen_urls: set[str] = set()
@@ -1444,6 +1469,15 @@ class GeneralWebGateway:
         browse_upgrade = browse_first or _env_flag("WEB_BROWSE_READ_ENABLED", False)
         return not (browse_first or browse_upgrade)
 
+    @staticmethod
+    def read_time_limit(url: str, *, mode: str, remaining: float, page_seconds: float = PAGE_SECONDS) -> float:
+        """Allow a browser upgrade without stretching the HTTP fetch itself."""
+        base = read_budget_seconds(url, remaining=remaining, page_seconds=page_seconds)
+        if mode not in {"auto", "browse"} or not _browse_read_available():
+            return base
+        browser = _env_float("WEB_BROWSE_READ_TIMEOUT_SECONDS", 35, minimum=5, maximum=60)
+        return min(remaining, max(base, browser))
+
     def read(
         self, url: str, *, max_chars: int = 6000, timeout: float | None = None,
         mode: str = "auto", include_discussion: bool = False,
@@ -1491,7 +1525,7 @@ class GeneralWebGateway:
         elif self.github_reader.supports(value) and "/releases" in value:
             budget = _github_release_default_timeout()
         else:
-            budget = read_budget_seconds(value, remaining=float("inf"))
+            budget = self.read_time_limit(value, mode=mode, remaining=float("inf"))
         deadline = time.monotonic() + max(0.5, budget)
 
         def remaining() -> float:
@@ -1526,6 +1560,14 @@ class GeneralWebGateway:
                 start_seconds=start_seconds, audio_seconds=audio_seconds,
             )
 
+        browse_allowed = mode in {"auto", "browse"} and _browse_read_available()
+        http_deadline = deadline
+        if browse_allowed:
+            http_deadline = min(deadline, time.monotonic() + read_budget_seconds(value, remaining=remaining()))
+
+        def http_remaining() -> float:
+            return http_deadline - time.monotonic()
+
         # Platforms with a stable public API are read through it instead of
         # scraping their JS pages; a failure falls back to the normal path.
         # A known-source URL is excluded: an API summary cannot carry the page
@@ -1535,7 +1577,7 @@ class GeneralWebGateway:
         from src.web.research.official_resolver import is_official_source_url
 
         if mode != "browse" and not is_official_source_url(value) and platform_readers.detect(value):
-            platform = platform_readers.read(value, timeout=remaining())
+            platform = platform_readers.read(value, timeout=http_remaining())
             if platform.get("ok"):
                 return platform
         def browse_page() -> dict[str, Any]:
@@ -1545,7 +1587,6 @@ class GeneralWebGateway:
                 **({"browser_view": browser_view} if browser_view is not None else {}),
             )
 
-        browse_allowed = mode != "http" and _browse_read_available()
         browse_tried = False
         if mode == "browse" and not browse_allowed:
             return {
@@ -1571,21 +1612,21 @@ class GeneralWebGateway:
         # resolver first would spend part of the budget on a stage that cannot
         # serve them.
         github_supported = self.github_reader.supports(value)
-        if remaining() <= 0.05:
+        if http_remaining() <= 0.05:
             return exhausted()
         if github_supported:
             return self.github_reader.read(
-                value, max_chars=max_chars, timeout=remaining()
+                value, max_chars=max_chars, timeout=http_remaining()
             )
         official = read_official_metadata(
-            value, timeout=remaining(), max_chars=max_chars
+            value, timeout=http_remaining(), max_chars=max_chars
         )
         if official is not None:
             return official
         # fetch_article_read_result takes whole seconds. A budget that is still
         # within rounding distance of one second is enough to start; only a
         # sub-half-second remainder means the read is really out of time.
-        left = remaining()
+        left = http_remaining()
         if left < 0.5:
             return exhausted()
         result = fetch_article_read_result(
@@ -1595,7 +1636,7 @@ class GeneralWebGateway:
             # One budget for fetch *and* extraction: socket timeouts do not
             # interrupt PDF parsing, which is where a dense document used to
             # outlive the whole read window.
-            deadline=deadline,
+            deadline=http_deadline,
         )
         browse_enabled = browse_allowed and not browse_tried
         if not result.ok:
@@ -1621,9 +1662,9 @@ class GeneralWebGateway:
                 # and a dead connection are different facts for the model.
                 failure["browse_error"] = browsed.get("error")
                 failure["browse_error_code"] = browsed.get("error_code")
-            if _env_flag("WEB_DEEPSEEK_FETCH_ENABLED") and remaining() >= 0.5:
+            if _env_flag("WEB_DEEPSEEK_FETCH_ENABLED") and http_remaining() >= 0.5:
                 fetched, _error = fetch_deepseek(
-                    value, max_chars=max_chars, timeout=remaining()
+                    value, max_chars=max_chars, timeout=http_remaining()
                 )
                 if fetched is not None:
                     return classify_video_page({

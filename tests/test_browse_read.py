@@ -223,6 +223,34 @@ def test_a_failed_static_read_falls_back_to_browse(monkeypatch):
     assert result["method"] == "browse"
 
 
+def test_extension_read_window_reaches_plugin_but_not_http(monkeypatch):
+    from src.tools.web_agent import WebToolAgent
+
+    monkeypatch.setenv("WEB_BROWSE_READ_TIMEOUT_SECONDS", "35")
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
+    browser_times, http_times = [], []
+
+    def browser(url, max_chars, timeout, **kwargs):
+        browser_times.append(timeout)
+        return _ok_browse(url, max_chars, timeout, **kwargs)
+
+    def http(url, **kwargs):
+        http_times.append(kwargs["timeout"])
+        return _failing_read(url, **kwargs)
+
+    monkeypatch.setattr(tool_gateway, "_browse_read", browser)
+    monkeypatch.setattr(tool_gateway, "fetch_article_read_result", http)
+    gateway = GeneralWebGateway(search_strategy="research")
+    agent = WebToolAgent(gateway=gateway)
+    url = "https://example.com/story"
+    for mode, limit in (("browse", 100), ("auto", 100), ("browse", 5)):
+        agent._read_tool({"url": url, "mode": mode}, timeout=limit)
+    assert len(browser_times) == 3
+    assert all(33 < value <= 35 for value in browser_times[:2])
+    assert 4 < browser_times[2] <= 5
+    assert len(http_times) == 1 and 0 < http_times[0] <= 15
+
+
 def test_http_mode_never_opens_the_browser(monkeypatch):
     monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
     monkeypatch.setattr(tool_gateway, "fetch_article_read_result", _failing_read)

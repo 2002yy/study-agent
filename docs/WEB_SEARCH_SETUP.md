@@ -9,9 +9,10 @@ Current pass/fail evidence and latency measurements belong in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md). The NewsRun implementation contract belongs in
 [`NEWS_PIPELINE.md`](NEWS_PIPELINE.md).
 
-The checked-in example keeps optional network providers disabled. The locally validated
-production setup enables a loopback SearXNG instance for ordinary research; DuckDuckGo HTML
-is only the final fallback because challenge pages are common.
+Windows daily startup needs no Docker. It skips managed loopback SearXNG in the
+child process even with older local settings. Custom endpoints retain their configuration.
+Use `-StartSearXNG` for a managed Docker instance and a live SearXNG probe.
+Restart the app to change modes. Neither mode installs the browser extension.
 
 ```env
 NEWS_ENABLE_SEARXNG=false
@@ -25,7 +26,9 @@ NEWS_ENABLE_FIRECRAWL_READER=false
 
 ```text
 User query
-→ local SearXNG (preferred)
+→ DeepSeek Search (only when separately enabled, authorized and capped)
+→ paired browser (browse extension, when available)
+→ SearXNG (optional)
 → Bing Web RSS (fallback)
 → DuckDuckGo HTML (last fallback)
 → validate title + public URL
@@ -36,7 +39,16 @@ User query
 Provider challenge, timeout, connection and HTTP failures are structured errors. Empty or
 failed calls do not become `found` and do not enter model evidence.
 
-Recommended local configuration:
+The default `research` strategy continues past thin results. The paired browser
+can use the user's existing site sessions. Check the connection with `browse status`.
+Sign in at the destination in that browser. A local CLI check does not establish
+that the extension is connected or a site is logged in. A human challenge pauses
+the browser path. Never put account cookies in the application configuration.
+Use `WEB_SEARCH_STRATEGY=browser_first` to prefer browser search and page reads.
+Use `WEB_BROWSE_READ_ENABLED=false` to disable general paired search and reads.
+Explicit site-pool searches have their own browser adapter.
+
+Optional local Docker configuration:
 
 ```env
 WEB_ENABLE_SEARXNG=true
@@ -47,7 +59,9 @@ WEB_SEARCH_PROVIDER_TIMEOUT_SECONDS=6
 WEB_SEARCH_TOTAL_TIMEOUT_SECONDS=8
 WEB_ENABLE_BING_RSS=true
 WEB_ENABLE_DUCKDUCKGO=true
-WEB_TOOL_TOTAL_BUDGET_SECONDS=12
+WEB_BROWSE_SEARCH_TIMEOUT_SECONDS=24
+WEB_RESEARCH_SEARCH_TOTAL_SECONDS=36
+WEB_BROWSE_READ_TIMEOUT_SECONDS=35
 ```
 
 Search provider calls have a process-local admission independent of the read HTTP
@@ -89,10 +103,14 @@ dispatch is unchanged.
 Provider request caps, model spend caps and research wall-clock limits do not
 increase with worker capacity.
 
-The search budget is shared across sequential provider fallbacks. These 12/20-second limits now
-describe the quick-query path only. Explicit “研究/调查/验证/比较” intent is being repaired under
-RQ1 as a separate 45/60-second bounded-research tier; current evidence and its NO-GO status remain
-owned by `PROJECT_STATUS.md`.
+Browser searches have a 24-second allowance for the extension, navigation and
+rendering. The research, browser_first and deepseek_first strategies share a
+36-second search window and reserve up to 4 seconds for fallback. An explicit
+site pool has 48 seconds plus the reserve, with 24 seconds per site by default.
+Browser-assisted page reads have a 35-second window shared with HTTP and
+bounded by the caller. The HTTP-only search defaults remain 6 seconds per
+provider and 8 seconds total. These ceilings never extend the overall task
+deadline or authorize additional paid calls.
 
 ### NewsRun
 
