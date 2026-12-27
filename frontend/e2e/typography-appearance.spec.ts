@@ -12,6 +12,10 @@ test("reading fonts switch immediately and persist without a settings API write"
   await page.goto("/");
   await expect(page.locator(".app-shell")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
+  const optionalFamilies = () => page.evaluate(() => [...new Set(Array.from(document.fonts)
+    .map(face => face.family.replace(/["']/g, ""))
+    .filter(family => /^Noto Sans (JP|KR|Hebrew|Thai|Arabic|Devanagari) Variable$/.test(family)))].sort());
+  expect(await optionalFamilies()).toEqual([]);
   expect([...fonts].some(url => url.includes("noto-sans-sc"))).toBe(true);
   expect([...fonts].some(url => /noto-sans-(jp|kr|hebrew|thai|arabic|devanagari)/.test(url))).toBe(false);
   const initial = await page.evaluate(() => performance.getEntriesByType("resource")
@@ -31,6 +35,7 @@ test("reading fonts switch immediately and persist without a settings API write"
   expect(await settings.locator(".typography-preview p").evaluate(el => getComputedStyle(el).fontFamily)).toContain("Noto Serif SC");
   const preview = settings.locator(".typography-preview");
   await preview.scrollIntoViewIfNeeded();
+  expect(await optionalFamilies()).toEqual([]);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
@@ -40,6 +45,7 @@ test("reading fonts switch immediately and persist without a settings API write"
     const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
     return fonts.filter(face => face.isCustomFont && face.glyphCount > 0).map(face => face.familyName);
   };
+  const activated: string[] = [];
   for (const [language, expected] of [
     ["zh-CN", "Noto Serif SC"], ["ja", "Noto Sans JP"], ["ko", "Noto Sans KR"],
     ["ar", "Noto Sans Arabic"], ["he", "Noto Sans Hebrew"], ["hi", "Noto Sans Devanagari"],
@@ -48,8 +54,11 @@ test("reading fonts switch immediately and persist without a settings API write"
     await settings.getByLabel("试读语言").selectOption(language);
     await expect(preview).toHaveAttribute("lang", language);
     await expect(preview).toHaveCSS("direction", ["ar", "he"].includes(language) ? "rtl" : "ltr");
+    if (expected.startsWith("Noto Sans ")) activated.push(expected + " Variable");
+    await expect.poll(optionalFamilies).toEqual(activated.sort());
     await page.evaluate(() => document.fonts.ready);
-    expect(await renderedFaces(".typography-preview p"), language).toContainEqual(expect.stringContaining(expected));
+    await expect.poll(() => renderedFaces(".typography-preview p"), { message: language })
+      .toContainEqual(expect.stringContaining(expected));
     expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     if (["zh-CN", "ar"].includes(language)) await settings.screenshot({ path: testInfo.outputPath(`fonts-${language}.png`) });
   }
@@ -60,6 +69,9 @@ test("reading fonts switch immediately and persist without a settings API write"
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await page.reload();
   await expect(page.locator(".app-shell")).toHaveAttribute("data-typography", "serif");
+  expect(await optionalFamilies()).toEqual([]);
+  await page.getByLabel("输入学习问题").fill("สวัสดี");
+  await expect.poll(optionalFamilies).toEqual(["Noto Sans Thai Variable"]);
   expect(writes).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
   if (page.viewportSize()!.width > 1100) {

@@ -42,6 +42,13 @@ test("static answer SVG zooms, returns focus and copies only its markup", async 
   ].join("\n\n"));
   const open = page.getByRole("button", { name:/放大查看三个相邻/ });
   await expect(open).toBeVisible();
+  await open.locator("img").evaluate((image: HTMLImageElement) => image.decode());
+  await page.evaluate(() => document.fonts.ready);
+  const column = (await page.locator(".markdown-message").filter({has: open}).boundingBox())!;
+  const preview = (await open.boundingBox())!;
+  expect(preview.width).toBeCloseTo(Math.min(column.width, 480), 0);
+  expect(preview.x + preview.width / 2).toBeCloseTo(column.x + column.width / 2, 0);
+  expect(preview.height).toBeLessThan(140);
   const heading = page.locator(".markdown-message > h3");
   await expect(page.locator(".app-shell")).toHaveAttribute("data-typography", "balanced");
   await expect(heading).toHaveCSS("font-family", /Serif|STSong/);
@@ -51,6 +58,7 @@ test("static answer SVG zooms, returns focus and copies only its markup", async 
   await page.keyboard.press("Enter");
   const viewer = page.getByRole("dialog", {name:/三个相邻/});
   const initial = (await viewer.locator("img").boundingBox())!;
+  if (column.width > 480) expect(initial.width).toBeGreaterThan(preview.width);
   await viewer.getByRole("button", {name:"放大", exact:true}).click();
   await expect(viewer.getByText("150%")).toBeVisible();
   expect((await viewer.locator("img").boundingBox())!.width).toBeGreaterThan(initial.width * 1.45);
