@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 
+import { serverQueryCache } from "../../app/serverQueryCache";
 import {
   createWechatOpening,
   markWechatRead,
@@ -25,6 +26,7 @@ type GroupControllerOptions = {
 export function useGroupChatController(options: GroupControllerOptions) {
   const { state, dispatch } = useWorkspace();
   const [input, setInput] = useState("");
+  const [markingRead, setMarkingRead] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState("");
   const threadId = state.activeGroupThreadId ?? options.wechat?.group_thread_id;
@@ -33,7 +35,7 @@ export function useGroupChatController(options: GroupControllerOptions) {
     dispatch({ type: "SET_ACTIVE_GROUP_THREAD", threadId: next });
 
   const opening = async () => {
-    if (isBusy) return;
+    if (isBusy || markingRead) return;
     if ((options.wechat?.message_count ?? 0) > 0) {
       setError("群聊已有历史内容，请先使用「新群聊」。");
       return;
@@ -52,7 +54,7 @@ export function useGroupChatController(options: GroupControllerOptions) {
   };
 
   const reset = async () => {
-    if (isBusy) return;
+    if (isBusy || markingRead) return;
     const count = options.wechat?.message_count ?? 0;
     const confirmed = window.confirm(
       count > 0
@@ -75,20 +77,26 @@ export function useGroupChatController(options: GroupControllerOptions) {
   };
 
   const markRead = async () => {
+    if (isBusy || markingRead) return;
+    setMarkingRead(true);
+    setError("");
     try {
       const wechat = await markWechatRead(threadId);
+      serverQueryCache.invalidate("snapshot:feature:wechat");
       setThreadId(wechat.group_thread_id);
       options.setWechat(wechat);
       setError("");
     } catch (caught) {
       setError(`标记已读失败：${messageOf(caught)}`);
+    } finally {
+      setMarkingRead(false);
     }
   };
 
   const send = async (event: FormEvent) => {
     event.preventDefault();
     const question = input.trim();
-    if (!question || isBusy) return;
+    if (!question || isBusy || markingRead) return;
 
     const baseWechat = options.wechat;
     const operation = operationRegistry.start("group", threadId);
@@ -204,6 +212,7 @@ export function useGroupChatController(options: GroupControllerOptions) {
     input,
     setInput,
     isBusy,
+    markingRead,
     error,
     opening,
     reset,

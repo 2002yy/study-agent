@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionRow } from "../../types";
 import { SessionNavigator } from "./SessionNavigator";
+import { updateSessionTitle } from "./sessionApi";
 
 vi.mock("./sessionApi", () => ({
   updateSessionTitle: vi.fn().mockResolvedValue({}),
@@ -39,6 +40,21 @@ const sessions: SessionRow[] = [
 afterEach(() => cleanup());
 
 describe("SessionNavigator", () => {
+  it.each(["panel", undefined] as const)("cancels an edited title without saving or archiving (%s)", variant => {
+    const onArchive = vi.fn();
+    vi.mocked(updateSessionTitle).mockClear();
+    render(<SessionNavigator activeSessionId="chat-active" onArchive={onArchive}
+      sessions={sessions.slice(0, 1)} variant={variant} />);
+    fireEvent.click(screen.getByLabelText("重命名会话"));
+    expect(screen.queryByLabelText("归档当前会话")).toBeNull();
+    fireEvent.change(screen.getByLabelText("会话标题"), { target: { value: "不应保存" } });
+    fireEvent.click(screen.getByLabelText("取消重命名"));
+    expect(screen.getByText("索引激活学习")).toBeTruthy();
+    expect(screen.getByLabelText("归档当前会话")).toBeTruthy();
+    expect(onArchive).not.toHaveBeenCalled();
+    expect(updateSessionTitle).not.toHaveBeenCalled();
+  });
+
   it("owns search and restore behavior for both presentation variants", () => {
     const onRestore = vi.fn();
     render(

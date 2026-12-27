@@ -464,7 +464,7 @@ export async function installApiFixture(
   } = {},
 ): Promise<ApiFixtureState> {
   await page.addInitScript((noticeKey) => {
-    window.localStorage.setItem(noticeKey, "acknowledged");
+    if (window.top === window) window.localStorage.setItem(noticeKey, "acknowledged");
   }, EXTERNAL_DATA_NOTICE_KEY);
   const state: ApiFixtureState = {
     sessions: options.session ? [structuredClone(options.session.row)] : [],
@@ -974,7 +974,7 @@ export async function installApiFixture(
 
 export async function seedWorkspaceRecovery(page: Page, sessionId: string) {
   await page.addInitScript(
-    ({ key, value }) => window.localStorage.setItem(key, value),
+    ({ key, value }) => { if (window.top === window) window.localStorage.setItem(key, value); },
     {
       key: STORAGE_KEY,
       value: JSON.stringify({

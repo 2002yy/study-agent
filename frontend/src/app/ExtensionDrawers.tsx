@@ -83,6 +83,7 @@ export function ExtensionDrawers({
           onSendWechat={groupController.send}
           onStopWechat={groupController.stop}
           isWechatBusy={groupController.isBusy}
+          markingRead={groupController.markingRead}
           error={groupController.error}
           showModelReasoning={showModelReasoning}
         />

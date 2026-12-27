@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { serverQueryCache } from "../../app/serverQueryCache";
 import type { SessionRow } from "../../types";
 import { searchSessions } from "../../api";
 import { updateSessionTitle } from "./sessionApi";
@@ -24,6 +25,7 @@ type SessionNavigatorInteractionState = {
   editingId: string | null;
   editingTitle: string;
   renameError: string;
+  titleRevision: number;
   isRenaming: boolean;
 };
 
@@ -33,6 +35,7 @@ const INITIAL_INTERACTION_STATE: SessionNavigatorInteractionState = {
   editingId: null,
   editingTitle: "",
   renameError: "",
+  titleRevision: 0,
   isRenaming: false,
 };
 
@@ -128,7 +131,7 @@ export function useSessionNavigator(
         });
     }, 300);
     return () => clearTimeout(timer);
-  }, [interaction.query]);
+  }, [interaction.query, interaction.titleRevision]);
 
   const loadMore = async () => {
     const query = interaction.query.trim();
@@ -178,15 +181,20 @@ export function useSessionNavigator(
   };
 
   const saveRename = async (session: SemanticSessionRow) => {
-    if (interaction.isRenaming) return;
+    if (interactionSnapshot().isRenaming) return;
     updateInteractionState({ isRenaming: true, renameError: "" });
     try {
       await updateSessionTitle(sessionIdFromRow(session), interaction.editingTitle);
-      updateInteractionState({ editingId: null });
-      await actions.onSessionChanged?.();
-    } catch (error) {
+      serverQueryCache.invalidate("snapshot:core");
+      updateInteractionState(current => ({ editingId: null, titleRevision: current.titleRevision + 1 }));
+      try {
+        await actions.onSessionChanged?.();
+      } catch {
+        updateInteractionState({ renameError: "标题已保存，列表刷新失败，请刷新页面。" });
+      }
+    } catch {
       updateInteractionState({
-        renameError: error instanceof Error ? error.message : "会话标题保存失败",
+        renameError: "会话标题保存失败，已保留输入，请重试。",
       });
     } finally {
       updateInteractionState({ isRenaming: false });

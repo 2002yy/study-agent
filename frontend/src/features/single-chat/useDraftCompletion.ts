@@ -14,6 +14,20 @@ export function localSuffix(input: string, messages: ChatMessage[]) {
     if (m.role !== "user" || m.transient || (m.turnStatus && m.turnStatus !== "completed")) return [];
     return m.content.match(/^(?:麻烦你|请你|能否|可以帮我|能不能|请帮我|帮我|请)/)?.[0] ?? [];
   });
+  // Only select fixed prompts. Never interpolate names, excerpts or draft text.
+  const question = recent.find(m => m.role === "user" && !m.transient &&
+    (!m.turnStatus || m.turnStatus === "completed"))?.content ?? "";
+  const topic = question + "\n" + answer;
+  const contextual = [
+    ...(/边界|区间|范围/.test(topic) && /缩小|收缩|折半|左右端点/.test(answer)
+      ? ["能用一组数字演示每一步的区间变化吗？", "左右边界分别在什么时候更新？"] : []),
+    ...(/报错|异常|bug/i.test(question) && /修复|修改|代码|错误/.test(answer)
+      ? ["怎么验证这个修改确实修好了问题？"] : []),
+    ...(/比较|对比|怎么选/.test(question) && /方案|优点|缺点|成本/.test(answer)
+      ? ["哪种方案更适合我的需求，为什么？"] : []),
+    ...(/来源|研究|依据/.test(question) && /证据|来源|数据/.test(answer)
+      ? ["哪些结论有原始数据支持？"] : []),
+  ];
   const actions = [
     ...(/代码|函数|编程|算法|查找|```/.test(answer) ? ["写一个运行示例", "分析一下时间复杂度"] : []),
     ...(/方案|设计|实现/.test(answer) ? ["继续设计", "比较一下这几个方案"] : []),
@@ -21,6 +35,7 @@ export function localSuffix(input: string, messages: ChatMessage[]) {
     "举个例子", "画图解释一下", "总结一下重点", "换个角度解释一下",
   ];
   const options = [
+    ...contextual,
     ...Array.from(new Set(starts)).flatMap(start => actions.map(action =>
       start + action + (/^(能|可以)/.test(start) ? "？" : ""))),
     ...(/代码|函数|编程|算法|查找|```/.test(answer) ? ["用 Python 实现一下", "这段代码怎么运行？", "时间复杂度是多少？"] : []),
