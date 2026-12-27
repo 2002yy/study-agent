@@ -589,6 +589,10 @@ test("personal memories link an indirect reference only after opting in and stay
   await send(page, question);
   const absent = page.locator("article.message.assistant").getByText("本轮没有脚本记忆。", {exact:true});
   await expect(absent).toHaveCount(1);
+  // Text can render before the stream finishes. The reply controls only
+  // appear when sending has ended and the next turn can be submitted.
+  const completed = page.getByLabel("引用回答正文");
+  await expect(completed).toHaveCount(1);
   await page.getByLabel("查看隐私设置").click();
   const toggle = page.getByRole("checkbox", {name:"记忆联想"});
   await expect(toggle).not.toBeChecked();
@@ -602,13 +606,15 @@ test("personal memories link an indirect reference only after opting in and stay
   await expect(absent).toHaveCount(1);
   await send(page, question);
   await expect(assistantMessage(page, "已读到最初的两秒。")).toBeVisible();
+  await expect(completed).toHaveCount(2);
   await send(page, "别再提自动化脚本。");
   await expect(absent).toHaveCount(2);
+  await expect(completed).toHaveCount(3);
   const disable = await request.patch(API_BASE + "/runtime/settings", {data:{memory_association:false}});
   expect((await disable.json()).settings.memory_association).toBe(false);
   await send(page, question);
   await expect(absent).toHaveCount(3);
-  await expect(page.getByLabel("引用回答正文")).toHaveCount(4);
+  await expect(completed).toHaveCount(4);
 });
 
 test("personal memories respect off, ask and revoke even with the memory panel unopened", async ({page, request}, info) => {
