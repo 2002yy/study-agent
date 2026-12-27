@@ -1,0 +1,122 @@
+<style>
+body{padding:10px 14px}
+main{display:grid;grid-template-columns:minmax(0,460px) 1fr;align-items:center;gap:22px}
+#board{position:relative;display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(10,1fr);aspect-ratio:9/10;border-radius:9px;background:linear-gradient(130deg,#f8deb0,#e8b477);box-shadow:inset 0 0 0 3px #c89152;container-type:inline-size}
+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#board button{position:relative;min-height:0;padding:0;background:none;border:none;display:grid;place-items:center}
+#board b{display:grid;place-items:center;width:9.6cqw;height:9.6cqw;font:700 6.4cqw SimSun,serif;border-radius:50%;color:#192d36;background:radial-gradient(at 38% 24%,#fff6d9,#f4ce91);border:1px solid #80511f;box-shadow:inset 0 0 0 2px #ffe6b2,inset 0 0 0 3px currentColor,0 2px 2px #75440d77}
+#board .red b{color:#a02c1a}
+#board .target:after{content:"";position:absolute;background:#137050;width:3.4cqw;height:3.4cqw;border-radius:50%;box-shadow:0 0 0 2px white}
+#board .target:has(b):after{width:9.7cqw;height:9.7cqw;background:none;border:3px solid #137050;box-shadow:none}
+#board .last{background:#fff5ad9c}
+#board [aria-pressed=true] b{outline:3px solid #154684;background:#dcefff}
+aside{min-width:0} h2{margin:0;color:#872f20;font-size:22px}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+#log{max-height:152px;overflow:auto;display:flex;gap:5px;flex-wrap:wrap}
+#log button{font-size:13px;padding:3px 7px;min-height:34px}
+button[aria-current=true]{background:#1e604d;color:white}
+p{margin:6px 0;font-size:14px}small{color:#61717a}
+@media(max-width:680px){main{display:block;max-width:402px;margin:auto}h2{font-size:18px;margin-top:6px}#log{max-height:74px}nav button{padding:4px 9px}}
+</style>
+<main>
+<div id="board" role="group" aria-label="中国象棋棋盘">
+<svg viewBox="0 0 900 1000" aria-hidden="true">
+<path d="M50 50H850V950H50ZM50 150H850M50 250H850M50 350H850M50 450H850M50 550H850M50 650H850M50 750H850M50 850H850M150 50V450M250 50V450M350 50V450M450 50V450M550 50V450M650 50V450M750 50V450M150 550V950M250 550V950M350 550V950M450 550V950M550 550V950M650 550V950M750 550V950M350 50L550 250M550 50L350 250M350 750L550 950M550 750L350 950" stroke="#905d2e" stroke-width="3" fill="none"/>
+<text x="450" y="519" text-anchor="middle" fill="#78441e" font-size="54" font-family="serif" letter-spacing="15">楚河　　　 汉界</text></svg>
+</div>
+<aside>
+<h2 id="status" aria-live="polite"></h2>
+<p id="hint" aria-live="polite"></p>
+<nav><button id="undo">悔棋</button><button id="step">下一手</button><button id="demo">示范开局</button><button id="reset">重开</button></nav>
+<p>棋谱 <small>点任意一步回看，改走会替换后续。</small></p>
+<div id="log"></div>
+<p><small>同屏双人，红方在下。列从左到右 A 至 I，行从上到下 1 至 10。将死或困毙判负，不裁定长将和长捉。</small></p>
+</aside></main>
+<script>
+const el=id=>document.getElementById(id);
+const start="rheakaehr........."+".c.....c."+"p.p.p.p.p"+".................."+"P.P.P.P.P"+".C.....C."+".........RHEAKAEHR";
+const glyph={r:"车",h:"马",e:"象",a:"士",k:"将",p:"卒",c:"炮",R:"车",H:"马",E:"相",A:"仕",K:"帅",P:"兵",C:"炮"};
+const side=p=>p==="."?0:p===p.toUpperCase()?1:-1;
+const col=i=>i%9,row=i=>Math.floor(i/9),coord=i=>"ABCDEFGHI"[col(i)]+(row(i)+1);
+function reaches(b,i,j){
+  const s=side(b[i]), x=col(j), y=row(j), dx=x-col(i),dy=y-row(i);
+  const a=Math.abs(dx),d=Math.abs(dy),palace=x>=3&&x<=5&&(s===1?y>=7:y<=2);
+  if(!s||s===side(b[j]))return false;
+  switch(b[i].toLowerCase()){
+    case "p":return (!a&&dy===-s)||(a===1&&!d&&(s===1?row(i)<=4:row(i)>=5));
+    case "h":return a*d===2&&b[i+(a===2?dx/2:9*dy/2)]===".";
+    case "e":return a===2&&d===2&&(s===1?y>=5:y<=4)&&b[(i+j)/2]===".";
+    case "a":return a===1&&d===1&&palace;
+    case "k":
+      if(palace&&a+d===1)return true;
+      if(a||b[j].toLowerCase()!=="k")return false;
+  }
+  if(a&&d)return false;
+  const delta=Math.sign(j-i)*(a?1:9);
+  let between=0;
+  for(let n=i+delta;n!==j;n+=delta)if(b[n]!==".")between++;
+  return between===(b[i].toLowerCase()==="c"&&b[j]!=="."?1:0);
+}
+function checked(b,s){
+  const king=b.indexOf(s===1?"K":"k");
+  return b.some((p,i)=>side(p)===-s&&reaches(b,i,king));
+}
+function legal(b,i,j){
+  if(!reaches(b,i,j)||b[j].toLowerCase()==="k")return false;
+  const next=b.slice();
+  next[j]=b[i];next[i]=".";
+  return !checked(next,side(b[i]));
+}
+let historyList=[{b:[...start],label:"开始"}],turn=0,selected=-1,targets=[],ended=false;
+const cells=Array.from({length:90},(_,i)=>{
+  const c=document.createElement("button");c.id="sq"+i;c.onclick=()=>pick(i);
+  el("board").append(c);return c;
+});
+function jump(n){turn=n;selected=-1;draw()}
+function pick(i){
+  if(ended)return;
+  const {b}=historyList[turn];
+  if(targets.includes(i)){
+    const next=b.slice();
+    next[i]=b[selected];next[selected]=".";
+    historyList.splice(turn+1,Infinity,{b:next,from:selected,to:i,label:(turn+1)+" "+glyph[b[selected]]+coord(selected)+(b[i]==="."?"–":"×")+coord(i)});
+    jump(turn+1);return;
+  }
+  selected=side(b[i])===(turn%2?-1:1)&&selected!==i?i:-1;
+  draw();
+}
+function draw(){
+  const {b,from,to}=historyList[turn],s=turn%2?-1:1,name=s===1?"红":"黑";
+  const check=checked(b,s);
+  ended=!b.some((p,i)=>side(p)===s&&b.some((_,j)=>legal(b,i,j)));
+  targets=selected<0?[]:cells.map((_,j)=>j).filter(j=>legal(b,selected,j));
+  cells.forEach((c,i)=>{
+    const p=b[i],label=(side(p)===1?"红":side(p)===-1?"黑":"")+(glyph[p]||"空位");
+    c.className=[side(p)===1?"red":"",targets.includes(i)?"target":"",i===from||i===to?"last":""].join(" ");
+    c.setAttribute("aria-label",coord(i)+" "+label+(targets.includes(i)?" 可走":""));
+    c.setAttribute("aria-pressed",String(i===selected));
+    c.replaceChildren();
+    if(glyph[p])c.appendChild(document.createElement("b")).textContent=glyph[p];
+  });
+  el("status").textContent=ended?name+"方"+(check?"被将死":"困毙")+"，"+(s===1?"黑":"红")+"方胜":name+"方走棋"+(check?" · 正在被将军":"")+" · 已走 "+turn+" 手";
+  el("hint").textContent=ended?"点棋谱回到关键一步再试。":selected<0?"选择己方棋子，绿点可走，绿圈可吃。":glyph[b[selected]]+" "+coord(selected)+" 可走 "+targets.length+" 处。蓝圈选中，绿圈可吃。";
+  el("undo").disabled=!turn;el("step").disabled=turn>=historyList.length-1;
+  el("log").replaceChildren(...historyList.map(({label},n)=>{
+    const button=document.createElement("button");button.textContent=label;
+    button.setAttribute("aria-current",String(n===turn));button.onclick=()=>jump(n);return button;
+  }));
+  const active=el("log").children[turn];
+  el("log").scrollTop=active.offsetTop-el("log").firstChild.offsetTop;
+  const rows=Array.from({length:10},(_,r)=>b.slice(r*9,r*9+9).join("")).join("/");
+  window.studyUI?.setState({追问:"棋盘从上到下，红方大写，黑方小写，r车h马e相a仕k帅c炮p兵，点为空格。"+rows+"。"+el("status").textContent+"。请分析当前局面和关键变化。"});
+}
+function reset(){historyList.length=1;jump(0)}
+el("reset").onclick=reset;el("undo").onclick=()=>jump(turn-1);el("step").onclick=()=>jump(turn+1);
+el("demo").onclick=()=>{
+  reset();
+  for(const i of [70,67,1,20,88,69,7,24,89,88,0,1])pick(i);
+  jump(0);
+  el("hint").textContent="中炮对屏风马。点「下一手」看双方如何出子。";
+};
+draw();
+</script>
