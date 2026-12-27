@@ -41,6 +41,23 @@ beforeEach(()=>{
 afterEach(cleanup);
 
 describe("reading workspace",()=>{
+  it("never carries temporary articles into a different session or a new chat", () => {
+    const app = (sessionId:string, navigationKey:number) =>
+      <Harness sessionId={sessionId} navigationKey={navigationKey}><ReadingLibraryNavigation/></Harness>;
+    const view = render(app("",0));
+    fireEvent.click(screen.getByText("边看边聊"));
+    fireEvent.change(screen.getByLabelText("粘贴文章"), {target:{value:"仅本页文章"}});
+    fireEvent.click(screen.getByText("开始阅读"));
+    view.rerender(app("first",0));
+    expect(screen.getByText("仅本页文章")).toBeVisible();
+    view.rerender(app("other",0));
+    expect(screen.queryByText("仅本页文章")).toBeNull();
+    fireEvent.click(screen.getByText("边看边聊"));
+    expect(screen.getByLabelText("粘贴文章")).toHaveValue("");
+    view.rerender(app("other",1));
+    expect(screen.queryByLabelText("粘贴文章")).toBeNull();
+    expect(readDocument).not.toHaveBeenCalled();
+  });
   it("keeps the library folded until requested and pins the open document",async()=>{
     render(<Harness><ReadingLibraryNavigation/></Harness>);
     expect(screen.queryByTitle(known.title)).toBeNull();

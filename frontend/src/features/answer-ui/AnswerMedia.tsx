@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowUpRight, Headphones, Video } from "lucide-react";
 import type { AnswerCard } from "./answerUiProtocol";
+import { useReadingWorkspace } from "../reading/ReadingContext";
 
 function timeLabel(seconds: number) {
   return Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
@@ -11,6 +12,7 @@ export function AnswerMedia({ card, onDraft }: {
   onDraft?: (prompt: string) => void;
 }) {
   const player = useRef<HTMLMediaElement | null>(null);
+  const reader = useReadingWorkspace();
   const [approved, approve] = useState("");
   const [duration, setDuration] = useState(0);
   const [seekError, setSeekError] = useState(false);
@@ -31,6 +33,10 @@ export function AnswerMedia({ card, onDraft }: {
       </> : video ? <video {...attributes} playsInline/> : <audio {...attributes}/>}
     {seekError && <p role="status">当前文件暂不支持跳到这个位置，请等待缓冲或打开原文件。</p>}
     <div className="answer-controls">
+      {video && reader?.openSide && <button type="button" onClick={() => {
+        player.current?.pause();
+        reader.openSide?.({url:card.src});
+      }}>边看边聊</button>}
       {card.cues.map((cue,i) => <button key={i} type="button" disabled={failed || !(cue.seconds < duration)}
         onClick={() => {
           const media = player.current;

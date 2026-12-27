@@ -845,10 +845,10 @@
    the paragraph's own language while keeping Latin text in the chosen face. */
 :is(.markdown-message, .document-paper) [dir="auto"] { text-align: start; }
 :is(.markdown-message, .document-paper, .typography-preview):lang(ja),
-:is(.markdown-message, .document-paper) [lang="ja"] { --regional-face: "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic"; }
+:is(.markdown-message, .document-paper, .side-article) [lang="ja"] { --regional-face: "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic"; }
 :is(.markdown-message, .document-paper, .typography-preview):lang(ko),
-:is(.markdown-message, .document-paper) [lang="ko"] { --regional-face: "Noto Sans KR Variable", "Apple SD Gothic Neo", "Malgun Gothic"; }
-.app-shell :is(.markdown-message, .document-paper) [lang]:is(:lang(ja), :lang(ko)),
+:is(.markdown-message, .document-paper, .side-article) [lang="ko"] { --regional-face: "Noto Sans KR Variable", "Apple SD Gothic Neo", "Malgun Gothic"; }
+.app-shell :is(.markdown-message, .document-paper, .side-article) [lang]:is(:lang(ja), :lang(ko)),
 .app-shell .typography-preview:is(:lang(ja), :lang(ko)) :is(strong, p) {
   font-family: var(--regional-latin, "Inter Variable"), var(--regional-face), var(--font-interface);
 }

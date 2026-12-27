@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, ChevronDown, ChevronRight, FileText, FolderOpen } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, FileText, FolderOpen, PanelsTopLeft } from "lucide-react";
 import { discussionTitle } from "../rag/discussion";
 import { useReadingWorkspace } from "./ReadingContext";
 
@@ -23,6 +23,12 @@ export function ReadingLibraryNavigation() {
         {expanded ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
       </button>}
     </div>
+    {reader.openSide && <div className="reading-library-row">
+      <button type="button" className="reading-library-open" aria-label="边看边聊" title="边看边聊 · 文章和视频"
+        onClick={() => reader.side ? reader.showReader() : reader.openSide?.()}>
+        <PanelsTopLeft size={18}/><span>边看边聊</span>
+      </button>
+    </div>}
     {reader.target && reader.target.scope !== "knowledge" ? <button type="button" className="reading-library-document is-current" onClick={reader.showReader}><BookOpen size={17}/><span><strong>{reader.document?.title || "当前资料"}</strong><small>{reader.target.scope === "session" ? "本会话附件" : "正在阅读"}</small></span></button>:null}
     <div className="reading-library-documents">
       {shown.map(doc => {

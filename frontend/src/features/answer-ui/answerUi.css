@@ -249,3 +249,22 @@
 .chart-tip span:nth-of-type(2):before { background:#138261; }
 .chart-tip span:nth-of-type(3):before { display:none; }
 .chart-tip span:nth-of-type(3) { border-top:1px solid #e7eaee; margin-top:3px; padding-top:4px; }
+
+/* Constrain inline previews only. Full viewers keep the available viewport. */
+.markdown-message {
+  --preview-width: min(100%, 480px);
+  --preview-height: min(40vh, 320px);
+  --canvas-width: min(100%, 640px);
+}
+.markdown-message button.image-zoom { max-width:var(--preview-width); }
+.markdown-message .image-zoom img,
+.markdown-message > p > img { max-width:var(--preview-width); max-height:var(--preview-height); object-fit:contain; }
+.markdown-message .answer-picture:not(.is-expanded) img,
+.markdown-message .answer-card-media video {
+  width:var(--preview-width); max-height:var(--preview-height); margin-inline:auto; object-fit:contain;
+}
+.markdown-message .answer-card-plot svg[role="img"] { max-width:var(--preview-width); margin-inline:auto; }
+.markdown-message :is(.answer-card-chart, .answer-card-interactive:not(:has(.is-expanded)), .answer-card-map) {
+  width:var(--canvas-width); margin-inline:auto;
+}
+.markdown-message .interactive-document:not(.is-expanded) > iframe { max-height:clamp(280px, 50vh, 460px); }

@@ -56,6 +56,11 @@ test("useful text and an interactive curve arrive before completion and draft ac
   await page.evaluate(() => (window as unknown as { advanceAnswer: () => void }).advanceAnswer());
   await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
   await expect(slider).toHaveValue("2");
+  const picture = page.locator(".answer-picture img");
+  await expect(picture).toBeVisible();
+  expect((await picture.boundingBox())!.width).toBeLessThanOrEqual(480);
+  expect((await picture.boundingBox())!.height).toBeLessThanOrEqual(320);
+  expect((await page.locator('.answer-card-plot svg[role="img"]').boundingBox())!.width).toBeLessThanOrEqual(480);
   await page.getByRole("button", { name: "图表类型" }).click();
   await page.getByRole("button", { name: "折线图", exact: true }).click();
   await expect(page.getByRole("img", { name: /教学样例数据，折线图/ })).toBeVisible();

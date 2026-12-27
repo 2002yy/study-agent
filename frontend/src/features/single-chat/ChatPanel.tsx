@@ -790,6 +790,9 @@ export function ChatPanel(props: ChatPanelProps) {
           <div className="topbar-actions">
             {props.learningState && <LearningMenu>{props.learningState}</LearningMenu>}
             <MoreActions label="更多对话操作">
+              {reading?.openSide && <button type="button" onClick={() => reading.side ? reading.showReader() : reading.openSide?.()}>
+                <PanelRight size={17} aria-hidden/>边看边聊
+              </button>}
               <button type="button" aria-haspopup="dialog" onClick={() => setMemoryDraft("")}><BookmarkCheck size={17} aria-hidden/>共同记忆</button>
               <label>回答字号<select aria-label="回答字号" title="回答字号（像素）" className="answer-font-size" value={answerSize}
                 onChange={event => {
@@ -947,7 +950,8 @@ export function ChatPanel(props: ChatPanelProps) {
                           const progress = message.researchProgress;
                           const excerpt = progress?.findings?.find(item => safeLinkUrl(item.url) === url)?.text
                             ?? progress?.interim_analysis?.citations.find(item => safeLinkUrl(item.url) === url)?.quote;
-                          setSource({url, excerpt});
+                          if (reading?.openSide) reading.openSide({url, excerpt});
+                          else setSource({url, excerpt});
                         }}
                         generation={message.evidence?.route?.generation}
                         stopped={message.turnStatus === "interrupted" || message.turnStatus === "cancelled"}

@@ -3,9 +3,13 @@ import type { KnowledgeDocument, RagResult, TurnEvidence } from "../../types";
 import type { DocumentReading, ReadingTarget } from "./readingApi";
 
 export type Passage = { text: string; title: string; source: string; start: number; end: number };
+export type SideSource = { url?: string; excerpt?: string };
 
 export type ReadingContextValue = {
   documents: KnowledgeDocument[];
+  side?: SideSource;
+  openSide?: (source?: SideSource) => void;
+  draftSide?: (text: string) => void;
   refreshDocuments?: () => Promise<boolean>;
   sessionId?: string;
   webCitation: (url:string, evidence:TurnEvidence) => ReadingTarget | null;

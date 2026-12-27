@@ -7,6 +7,7 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-022 | P2 | frontend/src/features/answer-ui/AnswerMedia.tsx | 原回答内媒体控件仍设置 anonymous，可能拒绝不带 CORS 头的直链，右栏已验证可播 | 单独验证音频与视频的外站凭据告知、授权、加载和时间点行为后统一 | open |
 | AF-021 | P2 | frontend/vite.config.ts 的 /assets 代理 | vite preview 把构建的入口 JS、CSS 转发到后端，后端关闭时 ECONNREFUSED 并白屏，阻碍独立预览。相同构建由静态服务托管时 6 项通过 | 单独限定 preview.proxy 的后端资源前缀，验证角色图片与构建资源均可读取 | open |
 | AF-017 | P2 | useDraftCompletion.ts localSuffix | ac238225 按上下文优先推荐，区间示例截图相关性由 1 到 4 分，单次模拟不能推断整体采纳率 | 用跨任务盲测排查误匹配及低价值推荐 | 部分修复，待扩大验证 |
 | AF-018 | P3 | ChatRoleSettings.tsx | 截图体验仍不确定草稿刷新后是否保留、角色是否影响预测，可能误判设置范围 | 核实草稿恢复行为后测试分组或短说明 | 6ee330d0 分页，待验证理解程度 |

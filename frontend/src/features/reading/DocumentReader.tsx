@@ -1,4 +1,5 @@
 import { proseLanguage } from "../../utils/proseLanguage";
+import { isDirectVideo, videoEmbed } from "./videoEmbed";
 import {
   BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FolderOpen,
   Film, Globe, Link2, List, ListOrdered, Maximize2, MessageCircle, MessageSquare, Minimize2, PenLine, TextSelect, Type, X,
@@ -101,6 +102,7 @@ export function DocumentReader() {
   const nativePdf=Boolean(pdfMode && document?.file_type === "pdf" && target);
   const locatedPage=document?.pdf_page_map?.reduce((page,item)=>item.line<=(target?.startLine ?? document.start_line)?item.page:page,1) ?? 1;
   const site = web && safeLinkUrl(document.source_path) ? new URL(document.source_path).hostname : "";
+  const original = site && document ? new URL(document.source_path) : null;
   const title = discussion ? discussion.replace(/^讨论摘记 · /, "") : document?.title || "资料阅读";
   const source = target?.scope === "session" ? "本会话附件" : "长期资料";
   const format = document?.file_type.toUpperCase();
@@ -134,6 +136,8 @@ export function DocumentReader() {
         </div>
       </div>
       <div className="document-reader-actions">
+        {original && reader.openSide && (videoEmbed(original) || isDirectVideo(original)) &&
+          <button type="button" onClick={() => reader.openSide?.({url:original.href})}>看视频</button>}
         <button type="button" aria-label={focusLabel} title={focusLabel} className="reading-focus-button" aria-pressed={reader.focused} onClick={reader.toggleFocus}>
           {reader.focused ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}
         </button>
@@ -190,7 +194,12 @@ export function DocumentReader() {
             {showNumbers && <span className="document-line-number" aria-hidden="true">{line}</span>}
             {Icon && <Icon aria-hidden="true" size={16} strokeWidth={1.8}/>}
             {clip ? <span className="discussion-mark">
-              <a href={clip.href} target="_blank" rel="noreferrer" title={clip.visual ? `从约 ${clip.start} 秒开始回看 · ${clip.url}` : clip.url}>{clip.label} · {clip.stamp} ↗</a>
+              <a href={clip.href} target="_blank" rel="noreferrer" title={clip.visual ? `从约 ${clip.start} 秒开始回看 · ${clip.url}` : clip.url}
+                onClick={event => {
+                  if (!reader.openSide || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  reader.openSide({url:clip.href, excerpt:clip.description});
+                }}>{clip.label} · {clip.stamp} ↗</a>
               <button type="button" disabled={!reader.canAsk || reader.loading || !reader.reviewClip}
                 title={reader.reviewClip ? "加入可编辑的研究草稿，确认发送后复查" : "请先处理输入框里的草稿"} onClick={() => reader.reviewClip?.(line)}>复查这段</button>
               <br/>{clip.description}
