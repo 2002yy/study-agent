@@ -188,7 +188,7 @@
   padding: 10px 12px;
   white-space: pre-wrap;
   color: #284047;
-  font: 600 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 600 13px/1.65 var(--font-mono);
 }
 
 .firefly-table-wrap {

@@ -1,3 +1,4 @@
+import { proseLanguage } from "../../utils/proseLanguage";
 import {
   BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FolderOpen,
   Film, Globe, Link2, List, ListOrdered, Maximize2, MessageCircle, MessageSquare, Minimize2, PenLine, TextSelect, Type, X,
@@ -185,7 +186,7 @@ export function DocumentReader() {
           const link = discussion && safeLinkUrl(text);
           const Icon = discussion && heading?.[1] === "##" ? discussionIcons.get(heading[2]) : undefined;
           const highlighted = Boolean(target?.startLine && line>=target.startLine && line<=(target.endLine ?? target.startLine));
-          return <div className={`document-text-line${highlighted ? " citation-located" : ""}${heading ? ` document-heading heading-${heading[1].length}` : ""}${!text ? " blank-line" : ""}`} key={line} data-line={line} tabIndex={-1}>
+          return <div className={`document-text-line${highlighted ? " citation-located" : ""}${heading ? ` document-heading heading-${heading[1].length}` : ""}${!text ? " blank-line" : ""}`} key={line} data-line={line} lang={proseLanguage(text)} dir="auto" tabIndex={-1}>
             {showNumbers && <span className="document-line-number" aria-hidden="true">{line}</span>}
             {Icon && <Icon aria-hidden="true" size={16} strokeWidth={1.8}/>}
             {clip ? <span className="discussion-mark">

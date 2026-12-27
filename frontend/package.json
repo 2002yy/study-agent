@@ -14,6 +14,17 @@
     "test:e2e:g12": "playwright test --config=playwright.g12-acceptance.config.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "@fontsource-variable/noto-sans-arabic": "6.0.0",
+    "@fontsource-variable/noto-sans-devanagari": "6.0.0",
+    "@fontsource-variable/noto-sans-hebrew": "6.0.0",
+    "@fontsource-variable/noto-sans-jp": "6.0.0",
+    "@fontsource-variable/noto-sans-kr": "6.0.0",
+    "@fontsource-variable/noto-sans-sc": "6.0.0",
+    "@fontsource-variable/noto-sans-thai": "6.0.0",
+    "@fontsource-variable/noto-serif-sc": "6.0.0",
+    "@fontsource-variable/source-serif-4": "6.0.1",
     "@vitejs/plugin-react": "^6.0.2",
     "lucide-react": "^0.468.0",
     "pdfjs-dist": "6.4.299",

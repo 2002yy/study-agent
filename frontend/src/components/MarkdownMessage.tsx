@@ -3,6 +3,7 @@ import { AnswerTable } from "./AnswerTable";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isValidElement, useMemo, type ReactNode } from "react";
+import { proseLanguage } from "../utils/proseLanguage";
 import { AnswerIllustration } from "./AnswerIllustration";
 import { AnswerCardView } from "../features/answer-ui/AnswerCardView";
 import { ConsentImage } from "./ConsentImage";
@@ -13,12 +14,33 @@ function InlineImage({ src, alt }: { src?: string; alt?: string }) {
   return <ConsentImage key={src} src={src} alt={alt} zoomable />;
 }
 
+function inlineText(children: ReactNode): string {
+  if (typeof children === "string") return children;
+  if (Array.isArray(children)) return children.map(inlineText).join("");
+  if (isValidElement<{ children?: ReactNode }>(children) && children.type !== "code") {
+    return inlineText(children.props.children);
+  }
+  return "";
+}
+
+function proseBlock(Tag: "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+  return function ProseBlock({ children }: { children?: ReactNode }) {
+    return <Tag dir="auto" lang={proseLanguage(inlineText(children))}>{children}</Tag>;
+  };
+}
+
+const Paragraph = proseBlock("p");
+const headings = {
+  h1: proseBlock("h1"), h2: proseBlock("h2"), h3: proseBlock("h3"),
+  h4: proseBlock("h4"), h5: proseBlock("h5"), h6: proseBlock("h6"),
+};
+
 // Preserve the model's words and formatting. Only explicit, short notes get a tint.
 function AnswerParagraph({ children }: { children?: ReactNode }) {
-  if (typeof children !== "string" || children.length > 400) return <p>{children}</p>;
+  if (typeof children !== "string" || children.length > 400) return <Paragraph>{children}</Paragraph>;
   const match = children.match(/(?:^|(?<=[。！？]))(图中[^。！？\n]{1,100}仅作对照。?|(?:计算假设|假设|口径说明|说明)[：:][^\n]{1,160})$/);
-  if (!match) return <p>{children}</p>;
-  return <>{match.index ? <p>{children.slice(0,match.index)}</p> : null}<p className="answer-assumption">{match[1]}</p></>;
+  if (!match) return <Paragraph>{children}</Paragraph>;
+  return <>{match.index ? <Paragraph>{children.slice(0,match.index)}</Paragraph> : null}<p className="answer-assumption">{match[1]}</p></>;
 }
 
 export function MarkdownMessage({ content, interactive = false, streaming = false, stopped = false, generation, onDraft, onRestoreBase, sessionId, onSource }: {
@@ -70,7 +92,8 @@ export function MarkdownMessage({ content, interactive = false, streaming = fals
             children.props.className === "language-svg" && typeof children.props.children === "string"
               ? <AnswerIllustration source={children.props.children} />
               : <pre>{children}</pre>,
-          p: interactive && !streaming ? AnswerParagraph : "p",
+          ...headings,
+          p: interactive && !streaming ? AnswerParagraph : Paragraph,
           table: interactive && !streaming ? AnswerTable : "table",
           img: interactive && !streaming && !stopped ? InlineImage : ConsentImage
         }}

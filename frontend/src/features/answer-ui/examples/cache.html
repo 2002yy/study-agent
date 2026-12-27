@@ -2,7 +2,7 @@
 body{padding:12px} nav,#trace{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 button{padding:5px 10px} button[aria-pressed=true],#next{background:#16634d;color:white}
 #next:disabled{opacity:.45}#trace{margin:12px 0}
-#trace button{font:600 14px monospace;flex:1;padding:4px;min-width:48px}
+#trace button{font:600 14px var(--font-mono,monospace);flex:1;padding:4px;min-width:48px}
 #trace .hit{background:#dbf6ed;color:#125845}#trace .miss{background:#ffedcf;color:#833900}
 #trace [aria-current=true]{outline:2px solid #275e99}
 #chip{display:block;width:100%;max-width:650px;margin:auto;background:#102439;border-radius:14px}
@@ -40,7 +40,7 @@ function draw(){
  });
  const bits=trace[Math.max(0,n-1)].toString(2).padStart(8,"0"),split=ways===1?2:3;
  const svg=get("chip");
- let content='<g font-family="monospace" text-anchor="middle">';
+ let content='<g font-family="var(--font-mono,monospace)" text-anchor="middle">';
  function label(x,y,str,color,size=16){content+='<text x="'+x+'" y="'+y+'" font-size="'+size+'" fill="'+color+'">'+str+'</text>'}
  for(let i=0;i<8;i++){
    const x=27+54*i,color=i<split?"#7ee6df":i<4?"#ffd07e":"#abc6f5";

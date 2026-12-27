@@ -1,11 +1,15 @@
+import fontStacks from "../../fontStacks.css?raw";
+
 // Styles live inside the opaque child frame. Keep specificity low so custom
 // documents retain their own layout, palette and control geometry.
 export const INTERACTIVE_THEME = `
+  ${fontStacks}
+  :where(code, pre, kbd, samp) { font-family:var(--font-mono); }
   :root {
     --sa-ink:#21354b; --sa-muted:#54677b; --sa-line:#dce5ee;
     --sa-blue:#345d8a; --sa-green:#17634d;
     color-scheme:light; accent-color:var(--sa-blue);
-    font:15px/1.65 "Segoe UI Variable Text","Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+    font:15px/1.65 var(--font-interface);
     font-variant-numeric:tabular-nums; color:var(--sa-ink); background:white;
   }
   :where(button) {
@@ -26,7 +30,7 @@ export const INTERACTIVE_THEME = `
   }
   :where(.sa-pair > pre) {
     display:grid; align-content:center; overflow:auto; white-space:pre-wrap;
-    font:16px/1.6 "Cascadia Mono",Consolas,monospace; color:#254363;
+    font:16px/1.6 var(--font-mono); color:#254363;
     border:none; background:#f3f6fa; counter-reset:line;
   }
   :where(.sa-pair > pre > span,.sa-pair > pre > mark) { padding:6px 12px; counter-increment:line; }
