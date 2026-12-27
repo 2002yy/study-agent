@@ -1,0 +1,36 @@
+.side-reader { background:var(--surface); }
+.side-reader > .source-preview { flex:1; border:0; }
+.side-reader .source-preview header strong { overflow-wrap:anywhere; min-width:0; }
+.source-preview iframe.side-player { flex:none; aspect-ratio:16 / 9; min-height:200px; max-height:68vh; background:#10141a; border-radius:12px; }
+.side-start, .reading-video { padding:clamp(16px,2vw,28px); overflow:auto; font-size:14px; }
+.side-start form > div, .side-local, .side-start label, .side-reader > footer {
+  display:flex; align-items:center; gap:8px;
+}
+.side-start label { margin-bottom:10px; font-weight:600; }
+.side-start input:not([hidden]), .side-start textarea {
+  width:100%; min-width:0; border:1px solid var(--border-strong); border-radius:10px;
+  background:#fff; padding:11px 12px; font:inherit; line-height:1.6; color:var(--text);
+}
+.side-start textarea { resize:vertical; display:block; margin-bottom:12px; font-size:16px; }
+.side-start button, .side-reader > footer button, .reading-video button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:44px;
+  padding:8px 14px; border:0; border-radius:10px; background:var(--accent-strong); color:white;
+  white-space:nowrap; font-size:14px; font-weight:550;
+}
+.side-local { margin:22px 0 26px; padding-bottom:24px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+.side-local button { flex:1; color:var(--text); background:var(--bg); border:1px solid var(--border); }
+.side-start small, .reading-video small, .side-reader .source-preview small {
+  display:block; color:var(--muted); font-size:13px; line-height:1.7; margin-top:8px;
+}
+.side-start [role="alert"] { color:var(--danger); }
+.side-article {
+  flex:1; overflow:auto; width:min(100%, 760px); margin:auto; padding:12px clamp(20px,3vw,40px);
+  font:17px/1.9 var(--font-reading); overflow-wrap:anywhere; white-space:pre-wrap;
+}
+.side-article p { margin:0 0 1em; text-align:start; }
+.side-reader > footer { justify-content:space-between; padding:12px 16px; font-size:13px; color:var(--muted); border-top:1px solid var(--border); }
+.reading-video video { width:100%; max-height:65vh; border-radius:12px; background:#111; margin-bottom:14px; }
+.source-preview .reading-video { padding:0; }
+@media (max-width:900px) {
+  .side-start input:not([hidden]) { font-size:16px; }
+}

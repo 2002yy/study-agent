@@ -19,6 +19,11 @@ test("free HTML/SVG interaction carries state into a draft, resets and reconstru
   const card = page.getByRole("region", { name: explorer.title, exact: true });
   const frame = card.frameLocator("iframe").frameLocator("iframe");
   await expect(frame.locator("#available")).toHaveText("32");
+  expect((await card.boundingBox())!.width).toBeLessThanOrEqual(640);
+  expect((await card.locator("iframe").boundingBox())!.height).toBeLessThanOrEqual(460);
+  await card.getByRole("button", {name:"展开",exact:true}).click();
+  expect((await card.locator("iframe").boundingBox())!.height).toBeGreaterThan(460);
+  await card.getByRole("button", {name:"收起",exact:true}).click();
   await frame.getByRole("slider", { name: "锁定数量", exact: true }).fill("12");
   await expect(frame.locator("#available")).toHaveText("25");
   await expect(frame.locator("#free-bar")).toHaveAttribute("width", "250");

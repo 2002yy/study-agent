@@ -1,8 +1,9 @@
 import { BookOpen, MessageSquare } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { KnowledgeDocument } from "../../types";
 import { visiblePassage } from "./visiblePassage";
-import { ReadingContext, citationTarget, useReadingWorkspace, type Passage } from "./ReadingContext";
+import { ReadingContext, citationTarget, useReadingWorkspace, type Passage, type SideSource } from "./ReadingContext";
+import { SideReader } from "./SideReader";
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
 import { videoReviewDraft } from "../rag/videoNote";
 import { discussionTitle } from "../rag/discussion";
@@ -30,6 +31,7 @@ export function ReadingWorkspaceProvider({
   hasDraft?: boolean;
 }) {
   const [request, setRequest] = useState<Request | null>(null);
+  const [sideRequest, setSideRequest] = useState<{ source: SideSource; sessionKey: string; navigationKey: number } | null>(null);
   const [result, setResult] = useState<{request: Request; data?: DocumentReading; error?: string} | null>(null);
   const [mode, setMode] = useState<"read" | "chat">("read");
   const [passage, setPassage] = useState<(Passage & { owner: Request }) | null>(null);
@@ -38,6 +40,14 @@ export function ReadingWorkspaceProvider({
   const mobileScreen = useRef<Passage | null>(null);
   const [focused, setFocused] = useState(false);
   const sessionKey = sessionId ?? "";
+  // A local reader survives allocation of the first session ID, never an
+  // explicit switch. It has no document identity or implicit chat context.
+  const side = sideRequest?.navigationKey === navigationKey &&
+    (!sideRequest.sessionKey || sideRequest.sessionKey === sessionKey) ? sideRequest.source : undefined;
+  useEffect(() => {
+    if (!side) setSideRequest(null);
+    else if (sessionKey && !sideRequest?.sessionKey) setSideRequest({source:side, sessionKey, navigationKey});
+  }, [side, sessionKey, navigationKey, sideRequest?.sessionKey]);
   // A global document opened before the first chat survives that chat's ID
   // allocation. Explicit navigation still clears it via the owner token.
   const active = request && request.navigationKey === navigationKey && (
@@ -77,12 +87,24 @@ export function ReadingWorkspaceProvider({
   }, [sessionKey,navigationKey]);
   const open = useCallback((target: ReadingTarget) => {
     if (target.scope !== "knowledge" && target.threadId !== sessionId) return;
+    setSideRequest(null);
     setRequest({target,line:Math.max(1,(target.startLine ?? 1)-3),sessionKey,navigationKey});
     setMode("read");setFocused(false);onOpen();
   }, [sessionId,sessionKey,onOpen,navigationKey]);
-  const close = () => {setRequest(null);setResult(null);setFocused(false)};
+  const close = () => {setSideRequest(null);setRequest(null);setResult(null);setFocused(false)};
   return <ReadingContext.Provider value={{
     documents, refreshDocuments, sessionId,
+    side,
+    openSide: (source = {}) => {
+      if (source.url && !safeLinkUrl(source.url)) return;
+      setRequest(null);
+      setSideRequest({source, sessionKey, navigationKey});
+      setMode("read");setFocused(false);onOpen();
+    },
+    draftSide: side && !isSending ? text => {
+      onAsk(text);
+      setMode("chat");setFocused(false);
+    } : undefined,
     webCitation:(url,evidence) => {
       const runId=evidence.rag?.web_tools?.run_id || evidence.rag?.web_context?.run_id;
       return sessionId && runId && safeLinkUrl(url)
@@ -150,7 +172,7 @@ export function ReadingWorkspaceProvider({
 
 export function ReadingLayout({children}: {children: ReactNode}) {
   const reader = useReadingWorkspace();
-  const active = Boolean(reader?.target);
+  const active = Boolean(reader?.target || reader?.side);
   return <div className={`reading-layout${active ? " has-document" : ""}${active && reader?.focused ? " reading-focused" : ""}${active && reader?.mode === "chat" ? " reading-chat-active" : ""}`}>
     {active ? <>
       <nav className="reading-mobile-tabs" aria-label="阅读工作区">
@@ -159,9 +181,9 @@ export function ReadingLayout({children}: {children: ReactNode}) {
       </nav>
     </> : null}
     {children}
-    {active ? <>
-      <DocumentReader/>
+    {active ? <Fragment key={reader?.side ? reader.side.url ?? "local" : "document"}>
+      {reader?.side ? <SideReader reader={reader} /> : <DocumentReader/>}
       {!reader?.focused ? <PanelResizeHandle panel="reading" /> : null}
-    </> : null}
+    </Fragment> : null}
   </div>;
 }

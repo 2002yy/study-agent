@@ -1,5 +1,5 @@
 .answer-illustration {
-  width: min(100%, 480px);
+  width: var(--preview-width, min(100%, 480px));
   margin: .9em auto;
   display: grid;
   grid-template-columns: minmax(0,1fr) auto;
@@ -17,7 +17,7 @@
   overflow: hidden;
   cursor: zoom-in;
 }
-.illustration-preview img { display: block; width: 100%; max-height: min(40vh, 320px); object-fit: contain; }
+.illustration-preview img { display: block; width: 100%; max-height: var(--preview-height, min(40vh, 320px)); object-fit: contain; }
 .illustration-preview svg {
   position: absolute; top: 8px; right: 8px; padding: 7px; box-sizing: content-box;
   border-radius: 9px; background: #ffffffed; color: #516174;

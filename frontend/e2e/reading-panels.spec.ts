@@ -85,3 +85,107 @@ test("separate reading and chat panels keep the draft, evidence and focus contro
   await answer.getByRole("button", { name: "证据轨迹" }).click();
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
+
+test("side reader quotes articles and local video time without sending or uploading", async ({page}, info) => {
+  const session = makeLearningSession();
+  const fixture = await installApiFixture(page, { session });
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  const posts: string[] = [];
+  page.on("request", req => { if (req.method() === "POST") posts.push(req.url()); });
+  await page.goto("/");
+  const draft = page.getByLabel("输入学习问题");
+  await draft.fill("保留我的问题");
+  const launcher = page.getByRole("button", {name:"边看边聊", exact:true}).filter({visible:true});
+  if (!await launcher.isVisible()) await page.getByLabel("打开会话历史").click();
+  await launcher.click();
+  const reader = page.getByRole("region", {name:"边看边聊工作区"});
+  await expect(reader).toBeVisible();
+  await page.screenshot({path:info.outputPath("side-start.png"), animations:"disabled"});
+  const mobile = info.project.name === "mobile-chromium";
+  if (!mobile) {
+    expect((await reader.boundingBox())!.x).toBeGreaterThan((await draft.boundingBox())!.x);
+    await reader.getByLabel("专注查看").click();
+    await expect(draft).not.toBeVisible();
+    await reader.getByLabel("恢复并排").click();
+  }
+  const paragraph = "每次比较后，查找范围至少缩小一半。";
+  await reader.getByLabel("粘贴文章").fill("二分查找的前提是序列有序。\n" + paragraph + "\n即使遇到了目标值，寻找左边界时也需要继续向左查找。");
+  await reader.getByText("开始阅读").click();
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({path:info.outputPath("article.png")});
+  const line = reader.getByText(paragraph, {exact:true});
+  await line.evaluate(el => window.getSelection()!.selectAllChildren(el));
+  await line.dispatchEvent("pointerup");
+  await reader.getByText("引用到草稿").click();
+  await expect(draft).toBeVisible();
+  expect(await draft.inputValue()).toContain("保留我的问题");
+  expect(await draft.inputValue()).toContain("> " + paragraph);
+  if (mobile) await page.getByRole("navigation", {name:"阅读工作区"}).getByText("资料").click();
+  await reader.getByText("编辑", {exact:true}).click();
+  // A synthetic, silent browser recording exercises local decoding without a network fixture.
+  const bytes = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 480; canvas.height = 270;
+    const ctx = canvas.getContext("2d")!;
+    const stream = canvas.captureStream(15);
+    const recorder = new MediaRecorder(stream, {mimeType: "video/webm"});
+    const data = new Promise<Blob>(resolve => recorder.ondataavailable = event => resolve(event.data));
+    recorder.start();
+    const start = performance.now();
+    while (performance.now() - start < 1600) {
+      ctx.fillStyle = "#183b40"; ctx.fillRect(0,0,480,270);
+      ctx.fillStyle = "#c5fff1"; ctx.font = "24px sans-serif";
+      ctx.fillText("二分查找    1  ·  3  ·  5  ·  8", 70, 135);
+      await new Promise(requestAnimationFrame);
+    }
+    recorder.stop();
+    stream.getTracks().forEach(track => track.stop());
+    return Array.from(new Uint8Array(await (await data).arrayBuffer()));
+  });
+  await reader.getByLabel("选择本地视频").setInputFiles({name:"查找示例.webm",mimeType:"video/webm",buffer:Buffer.from(bytes)});
+  const video = reader.locator("video");
+  await expect(video).toHaveAttribute("src", /^blob:/);
+  await video.evaluate(async (el: HTMLVideoElement) => { await el.play(); });
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThan(1);
+  await video.evaluate((el: HTMLVideoElement) => el.pause());
+  await page.screenshot({path:info.outputPath("video.png")});
+  await reader.getByText("引用当前时间").click();
+  expect(await draft.inputValue()).toContain("视频 0:01");
+  expect(await draft.inputValue()).not.toContain("查找示例.webm");
+  expect(fixture.chatAttempts).toBe(0);
+  expect(posts.filter(url => /upload|attachment|messages/.test(url))).toEqual([]);
+  if (mobile) await page.getByRole("navigation", {name:"阅读工作区"}).getByText("资料").click();
+  await reader.getByLabel("关闭边看边聊").click();
+  await expect(video).toHaveCount(0);
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("answer links use the right pane with consent for every site and player", async ({page}) => {
+  const session = makeLearningSession();
+  const answer = "[阅读原文](https://example.org/read) 或 [回看视频](https://www.bilibili.com/video/BV1Va4y167wd?p=2&t=12&extra=discard)";
+  session.detail.messages[1].content = session.detail.turns[0].assistant_message = answer;
+  await installApiFixture(page,{session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  const requests: string[] = [];
+  await page.route(/^https:\/\/(example\.org|player\.bilibili\.com)\//, route => {
+    requests.push(route.request().url());
+    return route.fulfill({contentType:"text/html; charset=utf-8", body:"<p>测试站内容</p>"});
+  });
+  await page.goto("/");
+  const pane = page.getByRole("region",{name:"边看边聊工作区"});
+  await page.getByRole("link",{name:"阅读原文"}).click();
+  await expect(pane).toBeVisible();
+  expect(requests).toEqual([]);
+  await pane.getByText("在此加载网页").click();
+  await expect(pane.locator("iframe")).toHaveAttribute("sandbox","");
+  await expect(pane.frameLocator("iframe").getByText("测试站内容")).toBeVisible();
+  await pane.getByLabel("关闭边看边聊").click();
+  await page.getByRole("link",{name:"回看视频"}).click();
+  await expect(pane.getByText("在此加载视频")).toBeVisible();
+  expect(requests).toEqual(["https://example.org/read"]);
+  await pane.getByText("在此加载视频").click();
+  await expect(pane.frameLocator("iframe").getByText("测试站内容")).toBeVisible();
+  expect(requests[1]).toBe("https://player.bilibili.com/player.html?bvid=BV1Va4y167wd&autoplay=0&danmaku=0&p=2&t=12");
+  await pane.getByLabel("关闭边看边聊").click();
+  await expect(pane).toHaveCount(0);
+});
