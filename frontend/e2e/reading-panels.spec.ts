@@ -157,6 +157,25 @@ test("side reader quotes articles and local video time without sending or upload
   if (mobile) await page.getByRole("navigation", {name:"阅读工作区"}).getByText("资料").click();
   await reader.getByLabel("关闭边看边聊").click();
   await expect(video).toHaveCount(0);
+  // A normal media GET may play without CORS headers. No frame is read.
+  const direct = "https://media.example.org/test.webm";
+  const requests: string[] = [];
+  await page.route(direct, route => {
+    requests.push(route.request().url());
+    return route.fulfill({contentType:"video/webm", body:Buffer.from(bytes)});
+  });
+  if (mobile) await page.getByLabel("打开会话历史").click();
+  await launcher.click();
+  await reader.getByLabel("网页或视频链接").fill(direct);
+  await reader.getByRole("button", {name:"打开", exact:true}).click();
+  await expect(reader.getByText(/Cookie/)).toBeVisible();
+  expect(requests).toEqual([]);
+  await reader.getByText("在此加载视频").click();
+  await expect(video).toHaveAttribute("src", direct);
+  await expect(video).toHaveJSProperty("crossOrigin", null);
+  await video.evaluate(async (el: HTMLVideoElement) => { await el.play(); el.pause(); });
+  expect(requests[0]).toBe(direct);
+  await reader.getByLabel("关闭边看边聊").click();
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
 

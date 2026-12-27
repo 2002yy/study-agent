@@ -451,7 +451,9 @@ jobs:
       - name: Run browser Golden Journeys
         id: browser_e2e
         continue-on-error: true
-        timeout-minutes: 12
+        # Run 52100182978 reached case 353/359 at 12 minutes. Leave time for
+        # Firefox/WebKit and normal server teardown before the real stack.
+        timeout-minutes: 16
         working-directory: frontend
         shell: bash
         run: |

@@ -35,7 +35,7 @@ export function SourcePreview({ url, excerpt, close, inReader, onDraft }: {
       <iframe sandbox="" title="来源网页" src={url} referrerPolicy="no-referrer" />
     </> : <div className="source-preview-intro">
       <p>{url}</p>
-      {canEmbed ? <><p>{video ? `加载视频会连接 ${player ? new URL(player).hostname : site.hostname}。`
+      {canEmbed ? <><p>{video ? `加载视频会连接 ${player ? new URL(player).hostname : site.hostname}，浏览器可能会携带该站的 Cookie。`
         : "加载网页会连接该网站。预览中禁用脚本和表单。若无法显示，可切换到粘贴文章。"}</p>
         <button type="button" onClick={() => approve(url)}>{video ? "在此加载视频" : "在此加载网页"}</button></>
         : <p>该地址仅支持在新标签页打开。</p>}

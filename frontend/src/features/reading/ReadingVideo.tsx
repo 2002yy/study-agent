@@ -25,7 +25,7 @@ export function ReadingVideo({ file, url, onDraft }: {
   return <div className="reading-video">
     {failed ? <p role="status">浏览器无法播放此视频。请检查文件格式或换用本地 MP4、WebM 视频。</p>
       : <video ref={ref} controls playsInline preload="metadata" aria-label={file?.name ?? "视频播放器"}
-          src={file ? local : url} crossOrigin={file ? undefined : "anonymous"}
+          src={file ? local : url}
           onLoadedMetadata={() => setReady(true)} onError={() => setFailed(true)} />}
     {!failed && <button type="button" disabled={!ready || !onDraft} onClick={ask}>
       <Clock3 size={16}/>引用当前时间
