@@ -1,42 +1,42 @@
-// All scenes use the same camera. Only locally authored SVG goes into the export.
-export function storyboard(page: number) {
-  const before = page === 1;
-  const passing = page === 2;
-  const seats = Array.from({length:6}, (_,i) =>
-    '<rect x="68" y="'+(346+i*14)+'" width="313" height="10" rx="3"/>').join("");
-  const rain = Array.from({length:170}, (_,i) =>
-    '<path d="M'+(i*197%480)+' '+(i*139%600)+'l-5 15"/>').join("");
-  const windows = Array.from({length:7}, (_,i) =>
-    '<rect x="'+(i*86-36)+'" y="209" width="56" height="77" rx="4"/>').join("");
-  const traveler = before ? '<path d="M113 431Q108 345 138 314Q163 292 188 328L203 430L191 447L181 523H154L149 449H118Z" fill="#142535"/><circle cx="153" cy="288" r="28" fill="#142535"/><path d="M134 312L184 320L178 336L131 323Z" fill="#f2b96b"/>' : "";
-  const train = passing ? '<g><rect x="-20" y="176" width="530" height="205" fill="#54768b"/><g fill="#ffce84">'+windows+'</g><path d="M0 318H480" stroke="#c0604c" stroke-width="9"/></g>'
-    : before ? "" : '<path d="M325 317V277Q359 255 393 277V317Z" fill="#254559"/><g fill="#ff6653"><circle cx="337" cy="301" r="4"/><circle cx="381" cy="301" r="4"/></g>';
-  const pose = before ? "translate(224 426) rotate(-90) scale(.75)" : "translate(301 347)";
-  const scene = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="600" viewBox="0 0 480 600">
+// A deterministic illustration, shared by the live viewer and local PPT export.
+export function storyboard(page: number, ending = 0) {
+  let seed = 711;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const repeat = (n:number, f:(i:number)=>string) => Array.from({length:n},(_,i)=>f(i)).join("");
+  const stars = repeat(460,()=>`<circle cx="${random()*480}" cy="${random()*600}" r="${.25+random()**5*1.5}" opacity="${.25+random()*.75}"/>`);
+  const bands = repeat(110,i=>`<path d="M-210 ${i*3-165}q180 ${random()*30+10} 420 0" stroke="${i%3?"#ffe5a2":"#812f43"}" stroke-width="${random()*5}" opacity="${random()*.36}"/>`);
+  const rings = repeat(85,i=>`<ellipse rx="${195+i*1.9}" ry="${35+i*.34}" stroke="${i%5?"#e9bc8c":"#fffad5"}" stroke-width="${random()*2}" opacity="${i>48&&i<55?0:.18+random()*.67}"/>`);
+  const ship = `<g id="ship" stroke="#172637" stroke-width="2">
+    <path d="M-106 0H108M-76 -62V62M78 -62V62" stroke="#94a7ba" stroke-width="5"/>
+    ${[-1,1].map(d=>`<g transform="scale(${d} 1)">
+    <rect x="35" y="-51" width="103" height="102" fill="url(#cells)" stroke="#a1b9b9"/>
+    <path d="M34 0H138M85 -51V51" stroke="#d1a678" stroke-width="3"/>
+    <path d="M12 -38H34V42H12Z" fill="#8699a7"/><path d="M16 -30H32V-15H16Z" fill="#da7734"/>
+    <path d="M15 44V59H32V44Z" fill="#445562"/></g>`).join("")}
+    <path d="M-21 50V-48L-10 -65H10L21 -48V50Z" fill="url(#steel)"/>
+    <path d="M-20 -35H20M-20 22H20M-20 37H20M0 -65V-92" stroke="#664d44" stroke-width="4"/>
+    <circle r="17" fill="#142639" stroke="#b99c73" stroke-width="4"/><circle r="9" fill="#7fe9fc"/>
+    <path d="M-10 50L-18 69H18L10 50Z" fill="#354557"/>
+    <circle cy="-92" r="4" fill="#ff8257" stroke="none"/></g>`;
+  const view = ["translate(285 215) rotate(-23) scale(1.05)","translate(115 250) rotate(-30) scale(.86)","translate(-130 100) rotate(24) scale(1.35)","translate(348 337) rotate(-28) scale(.74)", "translate(260 310) rotate(-37) scale(.9)"][page];
+  const craft = ["translate(174 450) rotate(31) scale(.84)","translate(337 418) rotate(-15) scale(.34)","translate(154 333) rotate(24) scale(2.4)","translate(102 167) rotate(36) scale(.48)", "translate(150 407) rotate(35) scale(.49)"][page];
+  const echo = page===3 || page===4 && ending===1;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="600" viewBox="0 0 480 600">
   <defs>
-    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#102235"/><stop offset="1" stop-color="#80a7ac"/></linearGradient>
-    <linearGradient id="floor" x2=".3" y2="1"><stop stop-color="#557989"/><stop offset="1" stop-color="#102437"/></linearGradient>
-    <radialGradient id="halo"><stop stop-color="#ffd68d" stop-opacity=".87"/><stop offset="1" stop-color="#ffab48" stop-opacity="0"/></radialGradient>
+    <radialGradient id="space" cx=".8" cy=".2" r=".96"><stop stop-color="#295675"/><stop offset=".5" stop-color="#15233f"/><stop offset="1" stop-color="#050b19"/></radialGradient>
+    <radialGradient id="world" cx=".3" cy=".1" r=".95"><stop stop-color="#fff1b7"/><stop offset=".45" stop-color="#d78054"/><stop offset="1" stop-color="#421c40"/></radialGradient>
+    <radialGradient id="shade" cx=".14" cy=".14" r=".94"><stop offset=".38" stop-color="#090f28" stop-opacity="0"/><stop offset=".84" stop-color="#090f28" stop-opacity=".95"/><stop offset="1" stop-color="#433655"/></radialGradient>
+    <linearGradient id="steel"><stop stop-color="#fff2d7"/><stop offset=".56" stop-color="#adbccc"/><stop offset="1" stop-color="#384159"/></linearGradient>
+    <pattern id="cells" width="17" height="12" patternUnits="userSpaceOnUse"><rect width="17" height="12" fill="#244c78" stroke="#8badcc" stroke-width="1"/></pattern>
+    <clipPath id="planet"><circle r="159"/></clipPath><clipPath id="front"><rect x="-400" width="800" height="90"/></clipPath>
+    <g id="rings" fill="none">${rings}</g>${ship}
   </defs>
-  <path fill="url(#sky)" d="M0 0H480V330H0Z"/>
-  <path fill="url(#floor)" d="M0 306H480V600H0Z"/>
-  <path d="M361 307L480 396M364 307L480 342M354 307L480 516" stroke="#9dc0c0" stroke-width="3" fill="none"/>
-  ${train}
-  <path d="M0 0H480L0 136ZM20 106H39V443H20Z" fill="#0c1c2c"/>
-  <circle cx="114" cy="167" r="139" fill="url(#halo)"/>
-  <path d="M114 40V140" stroke="#1a2835" stroke-width="5"/>
-  <circle cx="114" cy="158" r="18" fill="#fff3c6"/>
-  <path d="M68 153L96 126H132L161 153Z" fill="#1a2835"/>
-  <path d="M113 401L180 600H16Z" fill="#ffc780" opacity=".17"/>
-  <g stroke="#cee9ed" stroke-width="1" opacity=".22">${rain}</g>
-  <ellipse cx="226" cy="525" rx="192" ry="12" fill="#0a1c2b" opacity=".7"/>
-  <path d="M90 348V521M359 348V521M61 439H389" stroke="#102232" stroke-width="13"/>
-  <g fill="#2d3137">${seats}</g>
-  <path d="M65 428H385" stroke="#ad8662" stroke-width="4"/>
-  ${traveler}
-  <g transform="${pose}"><path d="M-14 4V-7A14 14 0 0 1 14 -7V179" stroke="#4c2e29" stroke-width="6" fill="none"/>
-  <path d="M12 14L-10 54L14 168L37 54L17 14Z" fill="#db3d30"/>
-  <path d="M13 14L5 53L14 168L-10 54Z" fill="#ff6947"/><path d="M14 168L20 53L16 14L37 54Z" fill="#a72726"/>
-  <path d="M-6 67H34" stroke="#7d2926" stroke-width="7"/></g></svg>`;
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(scene);
+  <rect width="480" height="600" fill="url(#space)"/><g fill="#fff6dd">${stars}</g>
+  <g transform="${view}"><use href="#rings"/><circle r="160" fill="url(#world)" stroke="#fce5ab" stroke-width="2"/>
+  <g clip-path="url(#planet)" fill="none">${bands}</g><circle r="159" fill="url(#shade)"/>
+  <g clip-path="url(#front)"><use href="#rings"/></g></g>
+  <use href="#ship" transform="${craft}"/>
+  ${echo?'<use href="#ship" transform="translate(354 157) rotate(36) scale(.32)"/>':""}
+  ${page===2 || page===4 ? `<path d="M0 547H480" stroke="#6595ae" opacity=".4"/><path stroke="#80f2e0" stroke-width="2" fill="none" d="M0 547${repeat(240,i=>" L"+i*2+" "+(547+Math.sin(i*1.8)*Math.exp(-((i%80-40)**2)/60)*27))}"/>`:""}
+  </svg>`);
 }

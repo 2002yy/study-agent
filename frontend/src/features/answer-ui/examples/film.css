@@ -1,6 +1,6 @@
 .film { padding:16px; color:#223746; }
 .film-stage { display:grid; grid-template-columns:42% 1fr; background:#0e2432; color:#fff9ec; border-radius:13px; overflow:hidden; }
-.film-stage img { width:100%; height:100%; object-fit:cover; min-height:0; max-height:480px; }
+.film-stage img { width:100%; height:100%; object-fit:contain; min-height:0; max-height:480px; }
 .film-stage article { align-self:center; padding:clamp(20px,4vw,48px); }
 .film-stage small { color:#f3c384; letter-spacing:.12em; }
 .film-stage h3 { font:600 clamp(25px,3vw,38px)/1.4 "Noto Serif SC",SimSun,serif; margin:16px 0; color:inherit; }
@@ -14,7 +14,7 @@
 @media(max-width:620px) {
   .film { padding:10px; }
   .film-stage { display:block; }
-  .film-stage img { height:216px; object-position:50% 63%; }
+  .film-stage img { height:265px; background:#060e1d; }
   .film-stage article { padding:14px; }
   .film-stage h3, .film-stage p { margin:8px 0; }
   .film-actions { gap:4px; }

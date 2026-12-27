@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { Braces, Waves, X, Crown, Map, Film } from "lucide-react";
+import { Braces, Cpu, X, Crown, Map, Film } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InteractiveDocument } from "../InteractiveDocument";
@@ -15,11 +15,11 @@ const examples = [
     load: () => import("./java-pass-by-value.html?raw"),
   },
   {
-    id: "spring-motion", label: "弹簧振子", icon: Waves,
-    title: "弹簧经过中点，为什么速度最快？",
-    summary: "拖动小球或时间线。蓝色箭头表示速度，橙色箭头表示弹力。",
-    context: "理想水平弹簧无阻尼，质量 1 kg，周期 4 s，x = A cos φ。向右为正。",
-    load: () => import("./spring-motion.html?raw"),
+    id: "cpu-cache", label: "CPU 缓存", icon: Cpu,
+    title: "同样的容量，为什么换种映射就能命中？",
+    summary: "先访问前三个地址，再切换两路组相联。两种方案会重放相同的访问记录。",
+    context: "CPU 缓存实验。8 位字节地址，4 行，每行 16 字节，初始为空。",
+    load: () => import("./cache.html?raw"),
   },
   {
     id:"xiangqi", label:"中国象棋", icon:Crown, title:"中国象棋对弈与复盘",
@@ -27,16 +27,17 @@ const examples = [
     context:"我正在复盘中国象棋。", load:() => import("./xiangqi.html?raw"),
   },
   {
-    id:"harbor", label:"游戏攻略", icon:Map, title:"雾港撤离",
-    summary:"点亮起的地点前进，点走过的地点回退。试试怎样在六分钟内带人撤离。",
-    context:"原创游戏《雾港撤离》。初始6分钟、3电量、2船体。船坞拿绳，南桥省时但损失船体。到闸后救人需绳、3分钟和2电量，电动离开需1分钟2电量，手摇需3分钟。",
-    load:() => import("./fog-harbor.html?raw"),
+    id:"sky", label:"游戏攻略", icon:Map, title:"浮空王城 · 赤龙之契",
+    summary:"在风暴前抵达龙巢。点亮起的岛屿前进，点走过的岛屿回退，试出隐藏结局。",
+    context:"原创游戏《浮空王城》。初始6回合、3法力、2生命。神殿拿印，裂谷省时但扣血。结契需印记、3回合和2法力，破阵需1回合2法力，潜行需3回合。",
+    load:() => import("./sky.html?raw"),
   },
   { id:"film", label:"影视解读", icon:Film },
 ];
 
 export function suggestedExample(input: string) {
   if (/不要|不想|仅用文字|只用文字|纯文字|国际象棋/.test(input)) return;
+  if (/CPU.?缓存|组相联|缓存映射/i.test(input)) return "CPU 缓存";
   if (/象棋/.test(input) && /下|对弈|模拟|复盘|棋盘|走子|推演/.test(input)) return "中国象棋";
   if (/攻略/.test(input) && /游戏|跳转|路线|分支/.test(input)) return "游戏攻略";
   if (/影视|电影|短片|影评/.test(input) && /ppt|幻灯片|分镜|解读/i.test(input)) return "影视解读";

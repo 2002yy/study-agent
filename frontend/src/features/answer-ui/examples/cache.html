@@ -1,0 +1,68 @@
+<style>
+body{padding:12px} nav,#trace{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+button{padding:5px 10px} button[aria-pressed=true],#next{background:#16634d;color:white}
+#next:disabled{opacity:.45}#trace{margin:12px 0}
+#trace button{font:600 14px monospace;flex:1;padding:4px;min-width:48px}
+#trace .hit{background:#dbf6ed;color:#125845}#trace .miss{background:#ffedcf;color:#833900}
+#trace [aria-current=true]{outline:2px solid #275e99}
+#chip{display:block;width:100%;max-width:650px;margin:auto;background:#102439;border-radius:14px}
+p{margin:8px 0}#result{font-weight:600}#metrics{margin-left:auto;color:#16634d;font-weight:bold}
+small{color:#51677c} @media(max-width:460px){#metrics{width:100%}#trace button{flex:1 1 20%}button{font-size:14px}}
+</style>
+<nav><button id="direct">直接映射</button><button id="pair">两路组相联</button><button id="seq">换访问序列</button></nav>
+<div id="trace"></div>
+<svg id="chip" viewBox="0 0 480 236" role="img" aria-label="地址拆分和缓存行状态"></svg>
+<p id="result" aria-live="polite"></p>
+<nav><button id="reset">重置</button><button id="prev">上一步</button><button id="next">访问下一地址</button><span id="metrics"></span></nav>
+<p id="why"></p>
+<small>8 位字节地址，4 行，每行 16 字节。读缺失时整块载入，组满后替换最久未访问的行（LRU）。浅橙为未命中，浅绿为命中。点地址可跳步。</small>
+<script>
+const get=id=>document.getElementById(id), hex=x=>"0x"+x.toString(16).toUpperCase().padStart(2,"0");
+let ways=1,n=0,pattern=0;
+const traces=[[0,64,4,68,128,64,0,12],[0,4,8,12,16,20,24,28]];
+function draw(){
+ const groups=4/ways, lines=Array(4).fill(null),trace=traces[pattern];
+ let count=0,active=-1,msg="点击下一地址，观察哪些位决定缓存组。";
+ get("trace").replaceChildren();
+ trace.forEach((address,i)=>{
+   const btn=document.createElement("button");
+   btn.textContent=hex(address);btn.onclick=()=>{n=i+1;draw()};get("trace").append(btn);
+   if(i>=n)return;
+   const block=address>>4,set=block%groups,first=set*ways;
+   const candidates=Array.from({length:ways},(_,j)=>j+first);
+   const found=candidates.find(j=>lines[j]?.block===block);
+   active=found??candidates.reduce((a,b)=>(lines[a]?.age??-1)<=(lines[b]?.age??-1)?a:b);
+   const hit=found!==undefined,old=lines[active];
+   if(hit)count++;
+   msg=hex(address)+" · 第 "+set+" 组 · "+(hit?"命中，复用块 "+block:"未命中，"+(old?"淘汰块 "+old.block+"，":"")+"载入块 "+block);
+   lines[active]={block,age:i};
+   btn.className=hit?"hit":"miss";btn.setAttribute("aria-current",String(i===n-1));
+ });
+ const bits=trace[Math.max(0,n-1)].toString(2).padStart(8,"0"),split=ways===1?2:3;
+ const svg=get("chip");
+ let content='<g font-family="monospace" text-anchor="middle">';
+ function label(x,y,str,color,size=16){content+='<text x="'+x+'" y="'+y+'" font-size="'+size+'" fill="'+color+'">'+str+'</text>'}
+ for(let i=0;i<8;i++){
+   const x=27+54*i,color=i<split?"#7ee6df":i<4?"#ffd07e":"#abc6f5";
+   content+='<rect x="'+x+'" y="31" width="48" height="34" rx="6" fill="'+color+'" opacity=".15"/>';
+   label(x+24,55,bits[i],color,22);
+ }
+ label(24+27*split,22,"标记","#7ee6df");label(132+27*split,22,"组号","#ffd07e");label(348,22,"块内偏移","#abc6f5");
+ lines.forEach((line,i)=>{
+   const x=18+i%2*226,y=89+Math.floor(i/2)*70,c=active===i?"#ffd07e":"#54728c";
+   content+='<rect x="'+x+'" y="'+y+'" width="216" height="62" rx="7" fill="#1a344c" stroke="'+c+'" stroke-width="2"/>';
+   label(x+108,y+23,"组 "+Math.floor(i/ways)+"   路 "+i%ways+"   标记 "+(line?Math.floor(line.block/groups):"–"),"#bdd1e5",15);
+   label(x+108,y+47,line?hex(line.block*16)+" – "+hex(line.block*16+15):"空行",active===i?c:"#edf7ff",18);
+ });
+ svg.innerHTML=content+"</g>";
+ get("result").textContent=msg;
+ get("metrics").textContent="命中 "+count+" / "+n+(n?"  ("+(100*count/n).toFixed(1)+"%)":"");
+ get("why").textContent=pattern?"连续访问时，前四个地址共用同一块。试着预测第五次访问。":"块 0 和块 4 都映射到第 0 组。切换映射方式，比较第三次访问 0x04 时谁还留在缓存。";
+ get("prev").disabled=n===0;get("next").disabled=n===trace.length;
+ get("direct").setAttribute("aria-pressed",String(ways===1));get("pair").setAttribute("aria-pressed",String(ways===2));
+ window.studyUI?.setState({追问:(ways===1?"直接映射":"两路组相联 LRU")+"，访问序列 "+trace.map(hex).join("、")+"，已执行 "+n+" 步。"+msg+"。"+get("metrics").textContent+"。请解释命中和替换过程。"});
+}
+get("prev").onclick=()=>{n--;draw()};get("next").onclick=()=>{n++;draw()};
+get("reset").onclick=()=>{n=0;draw()};get("seq").onclick=()=>{pattern=1-pattern;n=0;draw()};
+get("direct").onclick=()=>{ways=1;draw()};get("pair").onclick=()=>{ways=2;draw()};draw();
+</script>
