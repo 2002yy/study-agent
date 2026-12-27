@@ -149,8 +149,13 @@ for (const [prompt, tab] of [
       await expect(input).toHaveValue(/游戏分支攻略[\s\S]*星辉殿[\s\S]*结契[\s\S]*剩 0 回合/);
     } else {
       await dialog.getByText("下一页").click();
+      await expect(dialog.getByText("剧情简介", {exact:true})).toBeVisible();
+      await expect(dialog.getByText(/七年前.*望舒号.*逐光号/)).toBeVisible();
+      await expect(dialog.getByText("他船应答")).toHaveCount(0);
+      await shot("synopsis");
+      await dialog.getByText("下一页").click();
       await expect(dialog.getByText("远景藏起了比例尺")).toBeVisible();
-      await dialog.getByRole("button",{name:/第5页/}).click();
+      await dialog.getByRole("button",{name:/第6页/}).click();
       await dialog.getByText("他船应答",{exact:true}).click();
       await expect(dialog.getByText("另一艘船在应答",{exact:true})).toBeVisible();
       await shot("film");
@@ -161,7 +166,7 @@ for (const [prompt, tab] of [
       expect(await file.failure()).toBeNull();
       if (output) await file.saveAs(output+"/"+info.project.name+".pptx");
       await dialog.getByRole("button",{name:/追问本页/}).click();
-      await expect(input).toHaveValue(/电影解读 PPT[\s\S]*另一艘船在应答/);
+      await expect(input).toHaveValue(/电影解读 PPT[\s\S]*第6页[\s\S]*另一艘船在应答/);
     }
     expect(fixture.unexpectedApiPaths).toEqual([]);
     expect(await noHorizontalOverflow(page)).toBe(true);

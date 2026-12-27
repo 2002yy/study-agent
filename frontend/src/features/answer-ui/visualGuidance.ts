@@ -107,7 +107,7 @@ export function visualHint(question: string) {
     return styleGuide + "分支攻略按玩家目标列出条件、成本和后果。允许跳转到已到达的节点并恢复当时的资源。区分游戏事实与假设，缺失数值不编造。";
   }
   if (/影视|电影|短片|影评/.test(text) && /ppt|幻灯片|翻页/i.test(text)) {
-    return styleGuide + "用内联 SVG 绘制分镜示意，配合 HTML 翻页解读，不依赖外部图片或生图服务，提供目录跳转、页码和当前页追问。分清画面证据和个人解读，未看过素材时说明依据，不虚构时间码。仅有网页时不得声称已生成可下载文件。";
+    return styleGuide + "有剧情依据时，先用无剧透的剧情简介交代主角、目标和悬念，再分析镜头。用内联 SVG 绘制分镜示意，配合 HTML 翻页解读，不依赖外部图片或生图服务，提供目录跳转、页码和当前页追问。分清画面证据和个人解读，未看过素材时说明依据，不虚构时间码。仅有网页时不得声称已生成可下载文件。";
   }
   if (!/交互|演示|逐行|逐步执行|单步|模拟器|动画|拖动|滑块|可调|可操作|interactive|step[ -]through|animate/i.test(text)) return "";
   const code = /逐行|逐步执行|单步|算法|排序|二分查找|递归|代码|引用传递|传参|指针|堆栈|内存|\bjava\b|python/i.test(text);
