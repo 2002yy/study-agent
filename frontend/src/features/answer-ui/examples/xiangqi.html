@@ -4,7 +4,7 @@ main{display:grid;grid-template-columns:minmax(0,460px) 1fr;align-items:center;g
 #board{position:relative;display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(10,1fr);aspect-ratio:9/10;border-radius:9px;background:linear-gradient(130deg,#f8deb0,#e8b477);box-shadow:inset 0 0 0 3px #c89152;container-type:inline-size}
 svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #board button{position:relative;min-height:0;padding:0;background:none;border:none;display:grid;place-items:center}
-#board b{display:grid;place-items:center;width:9.6cqw;height:9.6cqw;font:700 6.4cqw SimSun,serif;border-radius:50%;color:#192d36;background:radial-gradient(at 38% 24%,#fff6d9,#f4ce91);border:1px solid #80511f;box-shadow:inset 0 0 0 2px #ffe6b2,inset 0 0 0 3px currentColor,0 2px 2px #75440d77}
+#board b{display:grid;place-items:center;width:9.6cqw;height:9.6cqw;font:700 6.4cqw var(--font-serif,SimSun,serif);border-radius:50%;color:#192d36;background:radial-gradient(at 38% 24%,#fff6d9,#f4ce91);border:1px solid #80511f;box-shadow:inset 0 0 0 2px #ffe6b2,inset 0 0 0 3px currentColor,0 2px 2px #75440d77}
 #board .red b{color:#a02c1a}
 #board .target:after{content:"";position:absolute;background:#137050;width:3.4cqw;height:3.4cqw;border-radius:50%;box-shadow:0 0 0 2px white}
 #board .target:has(b):after{width:9.7cqw;height:9.7cqw;background:none;border:3px solid #137050;box-shadow:none}
@@ -22,7 +22,7 @@ p{margin:6px 0;font-size:14px}small{color:#61717a}
 <div id="board" role="group" aria-label="中国象棋棋盘">
 <svg viewBox="0 0 900 1000" aria-hidden="true">
 <path d="M50 50H850V950H50ZM50 150H850M50 250H850M50 350H850M50 450H850M50 550H850M50 650H850M50 750H850M50 850H850M150 50V450M250 50V450M350 50V450M450 50V450M550 50V450M650 50V450M750 50V450M150 550V950M250 550V950M350 550V950M450 550V950M550 550V950M650 550V950M750 550V950M350 50L550 250M550 50L350 250M350 750L550 950M550 750L350 950" stroke="#905d2e" stroke-width="3" fill="none"/>
-<text x="450" y="519" text-anchor="middle" fill="#78441e" font-size="54" font-family="serif" letter-spacing="15">楚河　　　 汉界</text></svg>
+<text x="450" y="519" text-anchor="middle" fill="#78441e" font-size="54" font-family="var(--font-serif,serif)" letter-spacing="15">楚河　　　 汉界</text></svg>
 </div>
 <aside>
 <h2 id="status" aria-live="polite"></h2>

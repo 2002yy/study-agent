@@ -1,0 +1,17 @@
+/* Shared with the offline HTML frame. Only the host imports web font files. */
+:root {
+  --font-scripts: "Noto Sans Arabic Variable", "Noto Sans Hebrew Variable",
+    "Noto Sans Devanagari Variable", "Noto Sans Thai Variable";
+  --font-cjk: "Noto Sans SC Variable", "Noto Sans JP Variable", "Noto Sans KR Variable",
+    "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei";
+  --font-interface: "Inter Variable", Inter, var(--font-scripts), var(--font-cjk),
+    "Segoe UI Variable Text", system-ui, sans-serif;
+  --font-serif: "Source Serif 4 Variable", "Source Serif 4", var(--font-scripts),
+    "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong,
+    var(--font-cjk), serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono", Consolas,
+    "SFMono-Regular", Menlo, "Sarasa Mono SC", "Noto Sans Mono CJK SC",
+    var(--font-scripts), var(--font-cjk), monospace;
+  --font-reading: var(--font-interface);
+  --font-display: var(--font-serif);
+}

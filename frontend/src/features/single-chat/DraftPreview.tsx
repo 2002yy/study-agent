@@ -27,7 +27,12 @@ export function DraftPreview({composer, input, suffix, accept, settings}: {
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
     observer?.observe(field);
     field.addEventListener("scroll", sync);
-    return () => { observer?.disconnect(); field.removeEventListener("scroll", sync); };
+    document.fonts?.addEventListener("loadingdone", sync);
+    return () => {
+      observer?.disconnect();
+      field.removeEventListener("scroll", sync);
+      document.fonts?.removeEventListener("loadingdone", sync);
+    };
   }, [composer, input, suffix]);
   return <>
     <div ref={mirror} aria-hidden="true" style={{position:"absolute", overflow:"hidden",

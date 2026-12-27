@@ -10,6 +10,16 @@ import { MarkdownMessage } from "./MarkdownMessage";
 afterEach(cleanup);
 
 describe("MarkdownMessage", () => {
+  it.each([true, false])("keeps language and direction local to prose blocks while streaming=%s", streaming => {
+    const { container } = render(<MarkdownMessage interactive streaming={streaming}
+      content={"## 星空と時間\n\n**별빛**과 시간\n\nرحلة الضوء\n\n例子 `かな`\n\n```txt\nالعربية\n```"} />);
+    expect(container.querySelector("h2")).toHaveAttribute("lang", "ja");
+    const paragraphs = container.querySelectorAll("p");
+    expect(paragraphs[0]).toHaveAttribute("lang", "ko");
+    expect(paragraphs[1]).toHaveAttribute("dir", "auto");
+    expect(paragraphs[2]).not.toHaveAttribute("lang");
+    expect(container.querySelector("pre")).not.toHaveAttribute("dir");
+  });
   it.each([["M01", "output_limit"], ["P01", "completed"]])("offers a draft for the real %s source-only answer without executing it", (task, status) => {
     const content = readFileSync(resolve(`e2e/fixtures/m4c3-first/${task}.txt`), "utf-8");
     const draft = vi.fn();

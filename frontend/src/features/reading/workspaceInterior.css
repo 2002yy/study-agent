@@ -1,8 +1,17 @@
-.app-shell[data-typography="sans"] { --font-display: var(--font-interface); }
-.app-shell[data-typography="serif"] { --font-reading: var(--font-display); }
-.app-shell[data-typography="kaiti"] { --font-display: "KaiTi", "Kaiti SC", "STKaiti", "DFKai-SB", "Noto Serif CJK SC", serif; --font-reading: var(--font-display); }
-.app-shell[data-typography="fangsong"] { --font-display: "FangSong", "STFangsong", "FangSong_GB2312", "Noto Serif SC", serif; --font-reading: var(--font-display); }
-.app-shell[data-typography="mono"] { --font-display: "Sarasa Mono SC", "Noto Sans Mono CJK SC", "Consolas", "Microsoft YaHei", monospace; --font-reading: var(--font-display); }
+:is(.app-shell, .type-specimen)[data-typography="sans"] { --font-display: var(--font-interface); }
+:is(.app-shell, .type-specimen)[data-typography="serif"] { --font-reading: var(--font-display); }
+:is(.app-shell, .type-specimen)[data-typography="kaiti"] { --font-display: "KaiTi", "Kaiti SC", "STKaiti", "DFKai-SB", var(--font-serif); --font-reading: var(--font-display); }
+:is(.app-shell, .type-specimen)[data-typography="fangsong"] { --font-display: "FangSong", "STFangsong", "FangSong_GB2312", var(--font-serif); --font-reading: var(--font-display); }
+:is(.app-shell, .type-specimen)[data-typography="mono"] { --font-display: var(--font-mono); --font-reading: var(--font-display); }
+.type-specimen {
+  --font-reading: var(--font-interface);
+  --font-display: var(--font-serif);
+  display: block;
+  margin-top: 3px;
+  font: 400 16px/1.55 var(--font-reading);
+  color: #374555;
+}
+.type-specimen b { font: 600 18px/1.4 var(--font-display); margin-right: 12px; }
 .document-paper { font-family: var(--font-reading); }
 .reading-layout .message-copy-button { width: auto; justify-self: start; display: inline-flex; border: 0; background: transparent; color: var(--muted); }
 .reading-layout .message-copy-button:hover { background: var(--surface-strong); color: var(--accent); }
@@ -30,16 +39,20 @@
 .app-shell .settings-advanced-main { padding: 12px 0; margin-top: 4px; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
 .app-shell .settings-advanced-main > summary { min-height: 44px; font-size: 13px; color: var(--muted); }
 .typography-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.typography-options { display: grid; gap: 6px; margin-top: 12px; }
-.typography-options label { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 10px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.typography-options { display: grid; gap: 3px; margin-top: 12px; }
+.typography-options label { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+.typography-options label:not(.is-selected):hover { background: var(--bg); }
 .typography-options label.is-selected { background: #edf2f5; border-color: #d4e0e8; }
-.typography-options label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.typography-options label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .typography-options input { flex-shrink: 0; margin: 0; }
-.typography-options strong { display: block; font-size: 13px; font-weight: 500; }
-.typography-options small { display: block; margin-top: 4px; font-size: 11px; line-height: 1.7; color: var(--muted); }
-.typography-preview { padding: 16px 0 0; border-top: 1px solid var(--border); margin-top: 12px; }
-.typography-preview strong { font-family: var(--font-display); font-size: 19px; font-weight: 500; }
-.typography-preview p { font-family: var(--font-reading); font-size: 14px; line-height: 1.8; margin: 8px 0 0; }
+.typography-options strong { display: block; font-size: 13px; font-weight: 550; color: var(--muted); }
+.typography-options .is-selected strong { color: var(--accent-strong); }
+.typography-language { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 16px 0 10px; font-size: 13px; font-weight: 550; }
+.typography-language select { width: auto; max-width: 65%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.typography-preview { padding: 16px; border: 1px solid var(--border); border-radius: 10px; text-align: start; overflow-wrap: anywhere; }
+.typography-preview strong { font-family: var(--font-display); font-size: 21px; line-height: 1.5; font-weight: 600; }
+.typography-preview p { font-family: var(--font-reading); font-size: 17px; line-height: 1.82; margin: 6px 0 12px; }
+.typography-preview code { display: inline-block; max-width: 100%; font-size: 13px; color: var(--accent-strong); }
 .app-shell .sources-tabs { gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: #f0f4f6; }
 .app-shell .sources-tabs button { border: 0; background: transparent; font-size: 12px; font-weight: 500; color: var(--muted); }
 .app-shell .sources-tabs button[aria-selected="true"] { background: white; color: var(--accent); box-shadow: 0 1px 4px #203a5108; }

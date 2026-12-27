@@ -150,15 +150,15 @@
 .reading-layout .message.user .message-bubble { border: 0; border-radius: 18px; background: #f3f3f3; padding: 12px 18px; }
 .reading-layout .markdown-message {
   font-family:var(--font-reading); font-size:17px; line-height:1.82;
-  color:#252d36; letter-spacing:.008em; overflow-wrap:anywhere;
+  color:#252d36; letter-spacing:normal; overflow-wrap:anywhere;
 }
-.reading-layout .markdown-message > :is(h1,h2,h3) {
-  font-family:var(--font-display); font-weight:600; letter-spacing:.005em; text-wrap:balance; color:#19232f;
+.reading-layout .markdown-message > :is(h1,h2,h3,h4,h5,h6) {
+  font-family:var(--font-display); font-weight:600; letter-spacing:normal; text-wrap:balance; color:#19232f;
 }
 .reading-layout .markdown-message :is(p,li) { text-wrap:pretty; }
 .reading-layout .markdown-message strong { font-weight:650; color:#19232f; }
 .reading-layout .markdown-message :is(p,li) > code {
-  font: .91em/1.55 "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  font: .91em/1.55 var(--font-mono);
   background:#f1f4f7; color:#31475e; border-radius:5px; padding:.12em .34em;
 }
 .reading-layout :is(.topbar-actions,.answer-tools,.composer-main,.session-sidebar) svg.lucide {
@@ -299,7 +299,7 @@
 .reader-size-control select:hover { border-color:#a7b6c7; }
 .reader-size-control svg { position:absolute; top:50%; right:7px; transform:translateY(-50%); pointer-events:none; }
 .document-reader-actions .more-panel button[aria-pressed=true] svg:last-child { margin-left:auto; color:#33664e; }
-.document-reader .document-heading { font-family: var(--font-interface); text-wrap: pretty; letter-spacing: -.015em; }
+.document-reader .document-heading { font-family: var(--font-display); text-wrap: pretty; letter-spacing: -.015em; }
 .document-reader .document-heading.heading-1 { font-size: 1.38em; }
 .document-reader .document-heading.heading-2 { font-size: 1.15em; }
 .document-reader .document-reader-footer {
@@ -840,3 +840,17 @@
 .branch-preview button { background:white; border:1px solid #dce4ec; }
 .branch-preview button[aria-pressed=true] { color:#22624e; border-color:#bfd7ce; }
 .branch-origin button:not(:disabled):hover { background:#e7edf3; }
+
+/* Kana and Hangul share many Han characters with Chinese. Resolve them in
+   the paragraph's own language while keeping Latin text in the chosen face. */
+:is(.markdown-message, .document-paper) [dir="auto"] { text-align: start; }
+:is(.markdown-message, .document-paper, .typography-preview):lang(ja),
+:is(.markdown-message, .document-paper) [lang="ja"] { --regional-face: "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic"; }
+:is(.markdown-message, .document-paper, .typography-preview):lang(ko),
+:is(.markdown-message, .document-paper) [lang="ko"] { --regional-face: "Noto Sans KR Variable", "Apple SD Gothic Neo", "Malgun Gothic"; }
+.app-shell :is(.markdown-message, .document-paper) [lang]:is(:lang(ja), :lang(ko)),
+.app-shell .typography-preview:is(:lang(ja), :lang(ko)) :is(strong, p) {
+  font-family: var(--regional-latin, "Inter Variable"), var(--regional-face), var(--font-interface);
+}
+.app-shell[data-typography="mono"] { --regional-latin: "JetBrains Mono Variable"; }
+.app-shell[data-typography="serif"] { --regional-latin: "Source Serif 4 Variable"; }

@@ -2,9 +2,6 @@
    Shared tokens cover both conversation and reading. */
 .app-shell:has(.reading-layout) {
   color: var(--text);
-  --font-interface: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-display: "Noto Serif SC", "Source Han Serif SC", STSong, serif;
-  --font-reading: var(--font-interface);
   font-family: var(--font-interface);
 }
 .reading-layout { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }

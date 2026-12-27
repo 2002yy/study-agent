@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { humanizeUiError } from "./utils/uiLabels";
 import { adoptTokenFromLocation } from "./apiToken";
+import { watchOptionalFonts } from "./optionalFonts";
 import App from "./App";
 import { WorkspaceProvider } from "./app/WorkspaceProvider";
 import { seedMessages } from "./features/single-chat/chatHistory";
@@ -46,6 +47,8 @@ class AppErrorBoundary extends React.Component<React.PropsWithChildren, AppError
 
 // Adopt the launcher's one-time #token=... handoff before the first request.
 adoptTokenFromLocation();
+const stopFontWatcher = watchOptionalFonts(document.body);
+if (import.meta.hot) import.meta.hot.dispose(stopFontWatcher);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

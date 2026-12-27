@@ -403,7 +403,12 @@ export function ChatPanel(props: ChatPanelProps) {
       resize();
     });
     observer?.observe(textarea);
-    return () => observer?.disconnect();
+    // A web font swap can change the line count without changing the field width.
+    document.fonts?.addEventListener("loadingdone", resize);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener("loadingdone", resize);
+    };
   }, [input]);
   const roleSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const roleSettingsId = useId();
