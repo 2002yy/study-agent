@@ -590,10 +590,9 @@ def _research_messages(
         f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
         f"{platform_map_instruction()}\n"
         f"Research mode: {'deep' if deep else 'standard'}.\n"
-        f"Emergency ceilings (not targets): {budget.max_model_calls} model calls, "
-        f"{budget.max_tool_calls} tool calls, {budget.max_searches} searches, "
-        f"{budget.max_reads} page reads, {budget.max_rounds} rounds, "
-        f"{int(budget.max_seconds)} seconds.\n"
+        f"Research deadline: {int(budget.max_seconds)} seconds. Decide when the evidence "
+        "is sufficient. Do not fill a quota. If a read fails, choose a different "
+        "route or report the gap. Respect login and human checks.\n"
         f"Current UTC date: {normalize_web_query(stripped).as_of_date}.\n"
         f"Research question: {query}"
     )
@@ -647,6 +646,7 @@ class _AutonomousExecution:
     last_advice_key: tuple[Any, ...] | None = None
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
+    failed_reads: int = 0
     round_call_count: int = 0
     synthesis_started: bool = False
     synthesis_prompted: bool = False
@@ -706,8 +706,13 @@ class _AutonomousExecution:
         self.stop.pop("synthesis_outline", None)
         all_evidence = [*self.checkpoint_resume, *evidence]
         usage = self.gate.snapshot()
-        model_remaining = min(self.budget.max_model_calls, self.budget.max_rounds) - int(
-            self.stop.get("model_calls", 0)
+        def exhausted(key: str) -> bool:
+            limit = usage[f"max_{key}"]
+            return limit is not None and usage[key] >= limit
+
+        model_exhausted = (
+            self.budget.max_rounds is not None
+            and int(self.stop.get("model_calls", 0)) >= self.budget.max_rounds
         )
         gap = None
         advice_kind = "retrieval"
@@ -717,9 +722,9 @@ class _AutonomousExecution:
             )
             if gap:
                 reason = ""
-                if model_remaining <= 0:
+                if model_exhausted:
                     reason = "model_call_budget"
-                elif usage["tool_calls"] >= usage["max_tool_calls"]:
+                elif exhausted("tool_calls"):
                     reason = "tool_quota"
                 elif usage["remaining_seconds"] <= 5:
                     reason = "deadline"
@@ -731,13 +736,13 @@ class _AutonomousExecution:
                     gap = None
                 else:
                     self.firsthand_prompted = True
-                    if usage["searches"] >= usage["max_searches"]:
+                    if exhausted("searches"):
                         gap += (
                             "\nSearch quota reached. Use already known source URLs, recall "
                             "or other permitted source tools if useful; otherwise report "
                             "RESEARCH_BLOCKED: search_quota with the unresolved claim."
                         )
-                    if usage["reads"] >= usage["max_reads"]:
+                    if exhausted("reads"):
                         gap += (
                             "\nRead quota reached. Use stored bodies via recall or other "
                             "permitted source tools if useful; otherwise report "
@@ -752,9 +757,9 @@ class _AutonomousExecution:
                 (code for code in ("access_blocked", "routes_exhausted") if reason_text.startswith(code)),
                 "unfinished_gap",
             )
-            if reason_text.startswith("search_quota") and usage["searches"] >= usage["max_searches"]:
+            if reason_text.startswith("search_quota") and exhausted("searches"):
                 reason = "search_quota"
-            elif reason_text.startswith("read_quota") and usage["reads"] >= usage["max_reads"]:
+            elif reason_text.startswith("read_quota") and exhausted("reads"):
                 reason = "read_quota"
             self.stop.setdefault("blocked_completion_reason", reason)
             self.stop["completion_gap"] = reason_text[:2000]
@@ -848,13 +853,13 @@ class _AutonomousExecution:
                 self.stop["model_declared_sufficient"] = True
             return None
         self.stop["completion_gap"] = gap
-        if model_remaining <= 0:
+        if model_exhausted:
             self.stop["blocked_completion_reason"] = "model_call_budget"
             return None
         if usage["remaining_seconds"] <= 5:
             self.stop["blocked_completion_reason"] = "deadline"
             return None
-        if usage["tool_calls"] >= usage["max_tool_calls"] and advice_kind not in {"draft_start", "draft_finish"}:
+        if exhausted("tool_calls") and advice_kind not in {"draft_start", "draft_finish"}:
             self.stop["blocked_completion_reason"] = "tool_quota"
             return None
 
@@ -914,6 +919,18 @@ class _AutonomousExecution:
         elif retrieval_round:
             self.repeated_rounds += 1
         self.last_round_paths = paths
+        # Changing the URL can mask repeated access failures. Advise the
+        # model without imposing a stop on independent retrieval routes.
+        for call in recent_calls:
+            result = call.get("result")
+            if call.get("name") != "web_read" or not isinstance(result, dict):
+                continue
+            if result.get("status") in {"pending", "duplicate", "budget_exhausted"} or result.get("cached"):
+                continue
+            if result.get("ok"):
+                self.failed_reads = 0
+            elif result.get("error") or result.get("error_code"):
+                self.failed_reads += 1
         state = build_research_state(
             all_evidence,
             next_round=next_round,
@@ -923,7 +940,7 @@ class _AutonomousExecution:
         usage = (
             f"{self.gate.usage_line()}, "
             f"model calls {self.stop.get('model_calls', 0)}"
-            f"/{self.budget.max_model_calls}"
+            + (f"/{self.budget.max_model_calls}" if self.budget.max_model_calls is not None else "")
         )
         tasks = self.gate.task_state_line()
         coverage = coverage_summary(self.gate.coverage_snapshot())
@@ -933,6 +950,12 @@ class _AutonomousExecution:
             "Choose a genuinely different route or explain the blocker; do not repeat blindly."
             if self.repeated_rounds >= 2 else ""
         )
+        if self.failed_reads >= 2:
+            warning += (
+                f" {self.failed_reads} consecutive page reads failed. Check the errors. "
+                "Choose an independent source or finish with explicit gaps if further "
+                "reads would not help. Never treat snippets as read evidence."
+            )
         return "\n".join(part for part in (phase, coverage, state, tasks, usage, self.gate.catalog_summary(), warning) if part)
 
     def writer_max_tokens(self) -> int:

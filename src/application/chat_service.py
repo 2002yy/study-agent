@@ -1282,7 +1282,8 @@ class ChatService:
         research_calls = int(web_tools.get("model_calls") or 0)
         if isinstance(semantic, dict):
             research_calls = max(research_calls, int(semantic.get("model_calls", 0)))
-        if research_calls + next_calls > _turn_model_call_ceiling():
+        ceiling = _turn_model_call_ceiling()
+        if ceiling is not None and research_calls + next_calls > ceiling:
             self.fail_turn(prepared)
             raise TimeoutError("research_model_call_budget_exhausted")
 
@@ -1590,6 +1591,20 @@ class ChatService:
             prepared.messages,
             prepared.turn.user_message,
         )
+        if _configured_llm_provider() == "deepseek" and prepared.route.get("model_profile") == "flash":
+            from src.llm_spend_guard import remaining_budget_cny
+            from src.performance_budget import flash_output_tokens
+
+            remaining = remaining_budget_cny()
+            prompt_chars = 0
+            if remaining is not None:
+                from src.llm_client import _request_prompt_upper
+
+                prompt_chars = _request_prompt_upper(
+                    {"messages": self._messages_with_citation_scope(prepared)},
+                    provider_profile="deepseek",
+                )
+            budget["max_tokens"] = flash_output_tokens(remaining, prompt_chars)
         prepared.route["output_budget"] = budget
         prepared.route["generation"] = {"status": "unknown", "finish_reason": "unknown"}
         # Match generation instructions to the reserved ceiling. The capability

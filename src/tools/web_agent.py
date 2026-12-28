@@ -141,7 +141,7 @@ def build_research_state(
     evidence: list[dict[str, Any]],
     *,
     next_round: int,
-    max_rounds: int,
+    max_rounds: int | None,
     remaining_seconds: float | None = None,
     max_chars: int = _STATE_CHARS,
 ) -> str:
@@ -180,7 +180,8 @@ def build_research_state(
     if not trace.searches and not trace.reads and not trace.candidates:
         return ""
 
-    lines = [f"[research_state] next round {next_round}/{max_rounds}"]
+    suffix = f"/{max_rounds}" if max_rounds is not None else ""
+    lines = [f"[research_state] next round {next_round}{suffix}"]
     lines.append(_STATE_UNTRUSTED_NOTE)
     if read_ok:
         lines.append(

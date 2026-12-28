@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from src.env_config import research_turn_model_call_ceiling
+from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
 from src.tools.research_structured import StructuredArchive
@@ -29,11 +29,11 @@ from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
 class AutonomousBudget:
-    max_rounds: int
-    max_searches: int
-    max_reads: int
-    max_model_calls: int
-    max_tool_calls: int
+    max_rounds: int | None
+    max_searches: int | None
+    max_reads: int | None
+    max_model_calls: int | None
+    max_tool_calls: int | None
     max_seconds: float
 
     def to_dict(self) -> dict[str, Any]:
@@ -52,39 +52,21 @@ def autonomous_deep_enabled() -> bool:
     return _env_flag("WEB_AUTONOMOUS_DEEP_ENABLED", True)
 
 def autonomous_budget(deep: bool) -> AutonomousBudget:
-    """Loose time and call bounds for the autonomous path.
-
-    The old four/five research calls existed to fit a six-call turn ceiling,
-    which made a 600-second Deep run unable to follow more than a handful of
-    leads. The spend ledger is the hard money boundary; these numbers are the
-    second-layer runaway guards. A simple question can still finish in three
-    rounds.
-    """
-
+    """Let the model decide when to finish within time and spending limits."""
     prefix = "WEB_AUTONOMOUS_DEEP" if deep else "WEB_AUTONOMOUS"
-    max_model_calls = _env_int(
-        f"{prefix}_MAX_MODEL_CALLS", 96 if deep else 48, minimum=1, maximum=160
-    )
-    # Keep calls available for answer generation under an explicit small
-    # turn-wide ceiling. The spend ledger is unchanged.
-    max_model_calls = min(max_model_calls, research_turn_model_call_ceiling() - 4)
+    turn = research_turn_model_call_ceiling()
+    calls = optional_limit(f"{prefix}_MAX_MODEL_CALLS")
+    if turn is not None:
+        calls = min(calls, turn - 4) if calls is not None else turn - 4
+    rounds = optional_limit(f"{prefix}_MAX_ROUNDS")
+    if calls is not None:
+        rounds = min(rounds, calls) if rounds is not None else calls
     return AutonomousBudget(
-        max_rounds=min(max_model_calls, _env_int(
-            f"{prefix}_MAX_ROUNDS",
-            max_model_calls,
-            minimum=1,
-            maximum=160,
-        )),
-        max_searches=_env_int(
-            f"{prefix}_MAX_SEARCHES", 96 if deep else 48, minimum=1, maximum=192
-        ),
-        max_reads=_env_int(
-            f"{prefix}_MAX_READS", 192 if deep else 96, minimum=1, maximum=320
-        ),
-        max_model_calls=max_model_calls,
-        max_tool_calls=_env_int(
-            f"{prefix}_MAX_TOOL_CALLS", 320 if deep else 160, minimum=1, maximum=512
-        ),
+        max_rounds=rounds,
+        max_searches=optional_limit(f"{prefix}_MAX_SEARCHES"),
+        max_reads=optional_limit(f"{prefix}_MAX_READS"),
+        max_model_calls=calls,
+        max_tool_calls=optional_limit(f"{prefix}_MAX_TOOL_CALLS"),
         max_seconds=float(
             _env_int(
                 f"{prefix}_MAX_SECONDS",
@@ -100,7 +82,7 @@ def _answer_spend_reserve_cny(deep: bool) -> float:
     """Money the research loop must leave for the final answer.
 
     The default is computed from the actual model price, a conservative answer
-    context and the configured output ceiling. An explicit env value still wins
+    context and an initial answer allowance. An explicit env value still wins
     for experiments; without pricing it falls back to a small fixed reserve.
     """
 
@@ -802,14 +784,17 @@ class AutonomousToolBudget:
     def _refusal(self, name: str, *, cached: bool = False) -> str:
         if self._clock() >= self._deadline:
             return "wall_time"
-        if self._tool_calls >= self._budget.max_tool_calls:
+        if self._budget.max_tool_calls is not None and self._tool_calls >= self._budget.max_tool_calls:
             return "tool_quota"
-        if name == "web_search" and not cached and self._searches >= self._budget.max_searches:
+        if (
+            name == "web_search" and not cached
+            and self._budget.max_searches is not None and self._searches >= self._budget.max_searches
+        ):
             return "search_quota"
         if (
             name == "web_read"
             and not cached
-            and self._reads >= self._budget.max_reads
+            and self._budget.max_reads is not None and self._reads >= self._budget.max_reads
         ):
             return "read_quota"
         return ""
@@ -829,9 +814,9 @@ class AutonomousToolBudget:
     def _local_vision_has_room(self) -> bool:
         # Leave one planner call to interpret the worker result. The local
         # worker and planner share the same model-call ceiling.
-        return (
-            self.planner_calls() + self._local_vision_calls + 1 < self._budget.max_model_calls
-            and self._clock() < self._deadline
+        limit = self._budget.max_model_calls
+        return self._clock() < self._deadline and (
+            limit is None or self.planner_calls() + self._local_vision_calls + 1 < limit
         )
 
     def _admit_local_vision(self) -> bool:
@@ -1044,12 +1029,16 @@ class AutonomousToolBudget:
 
     def usage_line(self) -> str:
         snap = self.snapshot()
+
+        def count(key: str) -> str:
+            limit = snap[f"max_{key}"]
+            return str(snap[key]) if limit is None else f"{snap[key]}/{limit}"
+
         return (
-            f"budget: tools {snap['tool_calls']}/{snap['max_tool_calls']}, "
-            f"searches {snap['searches']}/{snap['max_searches']}, "
-            f"reads {snap['reads']}/{snap['max_reads']}, "
-            f"remaining {snap['remaining_seconds']}s"
+            f"budget: tools {count('tool_calls')}, searches {count('searches')}, "
+            f"reads {count('reads')}, remaining {snap['remaining_seconds']}s"
         )
+
 
 #: The retrieval window and the writing window are different budgets. A 16k
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than

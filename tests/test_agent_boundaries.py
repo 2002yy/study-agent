@@ -206,11 +206,11 @@ def test_checkpoint_error_is_reported(monkeypatch):
     assert "checkpoint offline" in trace.error
 
 
-def test_autonomous_max_model_calls_has_a_wide_runaway_ceiling(monkeypatch):
+def test_explicit_model_limit_is_not_replaced_by_a_lower_software_ceiling(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "999")
     monkeypatch.setenv("WEB_AUTONOMOUS_DEEP_MAX_MODEL_CALLS", "999")
-    assert autonomous_budget(deep=True).max_model_calls == 160
-    assert autonomous_budget(deep=False).max_model_calls == 160
+    assert autonomous_budget(deep=True).max_model_calls == 999
+    assert autonomous_budget(deep=False).max_model_calls == 999
 
 
 def test_autonomous_admits_successful_public_reads_without_discovery(monkeypatch):
