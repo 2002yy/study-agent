@@ -73,6 +73,7 @@ import type { TaskIntent } from "../task/taskContract";
 import { ChatResearchRecovery, ResearchReadPreview } from "../web-lookup/ChatResearchRecovery";
 import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup/researchReplies";
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
+import { ThemePreview } from "../reading/ThemePreview";
 import { seedMessages } from "./chatHistory";
 import { RestoreCard } from "./RestoreCard";
 import { ChatRoleSettings } from "./ChatRoleSettings";
@@ -790,6 +791,7 @@ export function ChatPanel(props: ChatPanelProps) {
           <div className="topbar-actions">
             {props.learningState && <LearningMenu>{props.learningState}</LearningMenu>}
             <MoreActions label="更多对话操作">
+              <ThemePreview />
               {reading?.openSide && <button type="button" onClick={() => reading.side ? reading.showReader() : reading.openSide?.()}>
                 <PanelRight size={17} aria-hidden/>边看边聊
               </button>}
