@@ -132,6 +132,7 @@ class AutonomousToolBudget:
         | None = None,
     ) -> None:
         self._execute_tool = execute_tool
+        self.recall_room: Callable[[], int | None] | None = None
         self._budget = budget
         self._deadline = deadline
         self._clock = clock
@@ -312,7 +313,9 @@ class AutonomousToolBudget:
                 "include_ocr": bool(arguments.get("include_ocr", False)),
                 "comment_page": arguments.get("comment_page"),
                 "chars": len(content),
-                "content": content[:30000],
+                # Keep the already acquired string. Paging belongs at delivery,
+                # otherwise even an explicit recall cannot recover the tail.
+                "content": content,
             }
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
@@ -680,9 +683,16 @@ class AutonomousToolBudget:
         except (TypeError, ValueError):
             return {"ok": False, "error": "invalid body offset"}
         try:
-            max_chars = max(500, min(int(arguments.get("max_chars") or 8000), 30000))
-        except (TypeError, ValueError):
+            max_chars = max(500, int(arguments.get("max_chars") or 8000))
+        except (TypeError, ValueError, OverflowError):
             max_chars = 8000
+        from src.context_material import input_room
+
+        room = self.recall_room() if self.recall_room is not None else input_room()
+        if room is None:
+            max_chars = min(max_chars, 30000)
+        else:
+            max_chars = min(max_chars, room)
         with self._lock:
             entry = self._sources.get(source_id) if source_id else None
             if entry is None and url_key:
@@ -744,6 +754,22 @@ class AutonomousToolBudget:
                     start = max(0, match.start() - 200)
             start = min(start, len(body))
             end = min(len(body), start + max_chars)
+            if room is not None:
+                # A recall is a contiguous range. Never use head/tail excerpts
+                # here: next_offset must point to the first unseen character.
+                from src.llm_spend_guard import serialized_request_chars
+
+                if serialized_request_chars(body[start:end]) > room:
+                    low, high = start, end
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if serialized_request_chars(body[start:mid]) <= room:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    end = low
+                if end == start and start < len(body):
+                    return {"ok": False, "status": "budget_exhausted", "reason": "recall_context"}
             return {
                 "ok": True,
                 "kind": "recall",
@@ -936,6 +962,11 @@ class AutonomousToolBudget:
                 cached["duplicate"] = not first_recovery
                 if first_recovery:
                     cached["recovered_replay"] = True
+                # Cache delivery follows the same preview contract. Never
+                # accidentally dump the entire archive on a repeated read.
+                read_id = str(cached.get("read_id") or "")
+                if read_id in self._reads_by_id:
+                    self.preview_read(cached, read_id)
                 return cached
             if not reason and query_key and query_key in self._search_queries:
                 reason = "duplicate_query"

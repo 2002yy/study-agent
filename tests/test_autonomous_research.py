@@ -1122,3 +1122,26 @@ def test_long_diagnostics_explain_stall_without_adding_late_arguments_or_source_
     assert rows[-2]["reason"] == "cached_replay"
     assert rows[-1]["reason"] == "repeated_read_failure"
     assert "sensitive" not in str(rows) and "private.example" not in str(rows)
+
+def test_flash_recall_can_request_a_large_range_without_growing_default_preview(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    monkeypatch.delenv("WEB_TOOL_PREVIEW_CHARS", raising=False)
+    url = "https://example.org/long"
+    body = "长" * 42000 + "last"
+    gate = _budget_for(lambda *_: {"ok": True, "url": url, "content": body})
+    first = gate("web_read", {"url": url})
+    assert len(first["content"]) == 6000
+    cached = gate("web_read", {"url": url})
+    assert cached["cached"] and len(cached["content"]) == len(first["content"])
+    assert cached["read_id"] == first["read_id"] and cached["full_chars"] == len(body)
+    args = {"read_id": first["read_id"]}
+    assert len(gate("research_recall", args)["content"]) == 8000
+    full = gate("research_recall", {**args, "max_chars": 50000})
+    assert full["content"] == body and full["next_offset"] is None
+    assert gate.hydrate_calls([{"name": "web_read", "result": first}])[0]["result"]["content"] == body
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 6600)
+    part = gate("research_recall", {**args, "offset": 500, "max_chars": 50000})
+    assert 0 < len(part["content"]) <= 1100
+    assert part["content"] == body[500:part["next_offset"]]
+    assert gate.snapshot()["reads"] == 1

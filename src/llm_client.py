@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 
 from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
-from src.llm_context import compress_working_context
+from src.llm_context import ResearchDraft, compress_working_context, research_messages
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
 from src.llm_vision import has_image_parts, request_prompt_upper, visual_tool_message
@@ -1047,7 +1047,7 @@ def run_tool_loop(
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
     on_tool_progress: Callable[[list[dict[str, Any]]], None] | None = None,
     round_stop_check: Callable[[], str | None] | None = None,
-    request_context_provider: Callable[[list[dict[str, Any]]], str] | None = None,
+    request_context_provider: Callable[[list[dict[str, Any]]], str | ResearchDraft] | None = None,
     request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
     media_tool_name: str | None = None,
     on_media_delivered: Callable[[], None] | None = None,
@@ -1081,6 +1081,8 @@ def run_tool_loop(
     caller asks for it. ``stop_state`` receives ``reason``, ``error`` and
     ``model_calls`` for the caller's durable trace.
 
+    Autonomous research sends the latest progress snapshot and one copy
+    of any passage shared with the writer, even with ample room.
     ``context_budget`` enables deterministic working-context compression. Once
     the transcript crosses that many characters, tool results older than the
     most recent ``context_keep_rounds`` are replaced by bounded summaries; the
@@ -1152,49 +1154,23 @@ def run_tool_loop(
         if max_model_calls is not None and total_model_calls() >= max_model_calls:
             mark_stop("model_call_budget")
             return evidence
-        if context_budget is not None:
-            try:
-                working_limit = int(context_budget)
-                if model_sized:
-                    from src.context_material import input_room
-                    from src.llm_context import transcript_chars
-
-                    room = input_room(occupied=tools, reserve_cny=spend_reserve_cny)
-                    if room is not None:
-                        wire_size = _prompt_chars(transcript)
-                        if wire_size > room:
-                            working_limit = min(
-                                working_limit, max(1, transcript_chars(transcript) * room // wire_size),
-                            )
-                stats = compress_working_context(
-                    transcript,
-                    completed_rounds=_round,
-                    budget=working_limit,
-                    keep_rounds=context_keep_rounds,
-                    state_indexes=state_indexes,
-                )
-                if stop_state is not None and stats["compressed"]:
-                    stop_state["working_context"] = stats
-            except Exception as exc:  # A compression bug must not end research.
-                if stop_state is not None:
-                    stop_state["context_compression_error"] = (
-                        f"{type(exc).__name__}: {exc}"
-                    )
         # Phase-specific working material is ephemeral. In particular the
         # writer's evidence projection must be regenerated after new reads;
         # retaining every old projection in the transcript wastes context.
-        wire_messages = list(transcript)
         wire_tools = tools
         output_tokens = 4096
         media_messages: list[dict[str, Any]] = []
+        context = ""
+        projected: dict[tuple[str, str], str] = {}
         try:
             if request_context_provider is not None:
-                context = request_context_provider(list(evidence))
-                if context:
-                    wire_messages.append({"role": "user", "content": context})
+                extra = request_context_provider(list(evidence))
+                if isinstance(extra, ResearchDraft):
+                    context, projected = extra.text, extra.projected
+                else:
+                    context = extra or ""
             if request_media_provider is not None:
                 media_messages = request_media_provider()
-                wire_messages.extend(media_messages)
                 # Pixels are transient. Offer the observation tool on this
                 # request, then restore normal planning on the next round.
                 if media_messages and media_tool_name:
@@ -1213,6 +1189,41 @@ def run_tool_loop(
                 mark_stop("unfinished_gap", f"research_context_error: {type(exc).__name__}: {exc}")
                 return evidence
             raise
+        autonomous = task_name == "autonomous_research"
+        wire_messages = (
+            research_messages(transcript, state_indexes, projected) if autonomous else list(transcript)
+        )
+        if context_budget is not None:
+            try:
+                working_limit = int(context_budget)
+                if model_sized:
+                    from src.context_material import input_room
+                    from src.llm_context import transcript_chars
+
+                    room = input_room(occupied=(wire_tools, context), reserve_cny=spend_reserve_cny)
+                    if room is not None:
+                        wire_size = _prompt_chars(wire_messages)
+                        if wire_size > room:
+                            working_limit = min(
+                                working_limit, max(1, transcript_chars(wire_messages) * room // wire_size),
+                            )
+                stats = compress_working_context(
+                    wire_messages,
+                    completed_rounds=_round,
+                    budget=working_limit,
+                    keep_rounds=context_keep_rounds,
+                    state_indexes=() if autonomous else state_indexes,
+                )
+                if stop_state is not None and stats["compressed"]:
+                    stop_state["working_context"] = stats
+            except Exception as exc:  # A compression bug must not end research.
+                if stop_state is not None:
+                    stop_state["context_compression_error"] = (
+                        f"{type(exc).__name__}: {exc}"
+                    )
+        if context:
+            wire_messages.append({"role": "user", "content": context})
+        wire_messages.extend(media_messages)
         if spend_reserve_cny > 0 or model_sized:
             # Keep enough money for the final answer. Compress first: a
             # compressed transcript can make the next call cheap enough to

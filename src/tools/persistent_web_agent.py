@@ -39,6 +39,7 @@ from src.tools.research_budget import (
     research_route_signatures,
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
+from src.llm_context import ResearchDraft
 from src.tools.research_deferred_reads import DeferredReads, deferred_tools
 from src.tools.research_find import RESEARCH_FIND_TOOL
 from src.tools.research_visual import VISUAL_NOTE_TOOL, visual_model_enabled
@@ -157,8 +158,10 @@ _RESEARCH_RECALL_TOOL = {
                 "max_chars": {
                     "type": "integer",
                     "minimum": 500,
-                    "maximum": 30000,
-                    "description": "Maximum characters to return (default 8000).",
+                    "description": (
+                        "Requested characters (default 8000). Ask for a larger range when needed; "
+                        "check next_offset for any remainder."
+                    ),
                 },
             },
             "additionalProperties": False,
@@ -983,7 +986,10 @@ class _AutonomousExecution:
         # existing spend ledger and leaves the final answer reserve unchanged.
         return chat_max_tokens("deep" if self.deep else "standard") if self.synthesis_started else 4096
 
-    def writer_context(self, evidence: list[dict[str, Any]]) -> str:
+    def writer_context(
+        self, evidence: list[dict[str, Any]], *, projected: dict[tuple[str, str], str],
+        occupied: object, reserve_cny: float,
+    ) -> str:
         if not self.synthesis_started:
             return ""
         all_calls = self.gate.hydrate_calls([*self.checkpoint_resume, *evidence])
@@ -1011,7 +1017,9 @@ class _AutonomousExecution:
             "its specific evidence gap. Check when a stated limit applies, what triggers "
             "it and what can exceed it. Keep conditional results conditional. "
             "Only when sufficient return RESEARCH_READY: with a substantive draft.\n\n"
-            + (trace.context_block(for_model=True, occupied=self.user_input) or "(No admitted source body yet.)")
+            + (trace.context_block(
+                for_model=True, occupied=occupied, projected=projected, reserve_cny=reserve_cny,
+            ) or "(No admitted source body yet.)")
             + ("\n\n" + dependence if dependence else "")
             + "\n\nFor material claims, distinguish original observations, experiments, official "
             "records and firsthand accounts from summaries or reposts. Trace material "
@@ -1667,14 +1675,24 @@ class PersistentWebToolAgent(WebToolAgent):
                 return "Collect the outstanding read ticket(s) before declaring research complete. " + deferred.state_line()
             return execution.completion_check(rows, final_text, finish_reason)
 
-        def request_context(rows: list[dict[str, Any]]) -> str:
+        from src.context_material import input_room
+
+        answer_reserve = _answer_spend_reserve_cny(deep)
+        base_input = (messages, research_tools)
+        gate.recall_room = lambda: input_room(occupied=base_input, reserve_cny=answer_reserve)
+
+        def request_context(rows: list[dict[str, Any]]) -> str | ResearchDraft:
             # Recompute immediately before each model request, including
             # continuations, rather than relying on a compressed old reply.
-            return "\n".join(part for part in (
-                execution.writer_context(rows),
+            projected: dict[tuple[str, str], str] = {}
+            text = "\n".join(part for part in (
+                execution.writer_context(
+                    rows, projected=projected, occupied=base_input, reserve_cny=answer_reserve,
+                ),
                 deferred.state_line() if deferred is not None else "",
                 execution.supplement_context(rows),
             ) if part)
+            return ResearchDraft(text, projected) if projected else text
 
         def finish_round(rows: list[dict[str, Any]]) -> None:
             execution.acknowledge_supplements(rows)
@@ -1738,7 +1756,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     round_max_tokens=execution.writer_max_tokens,
                     completion_check=check_completion,
                     max_continuations=budget.max_rounds,
-                    spend_reserve_cny=_answer_spend_reserve_cny(deep),
+                    spend_reserve_cny=answer_reserve,
                     request_max_retries=0,
                 )
         except Exception as exc:

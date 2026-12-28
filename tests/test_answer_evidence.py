@@ -218,3 +218,23 @@ def test_flash_model_projection_expands_while_saved_preview_and_explicit_limit_r
     monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: 0.0)
     assert trace.context_block(for_model=True) == ""
     assert trace.context_block()
+
+def test_draft_passages_are_rebuilt_after_budget_shrink_and_never_mark_unseen_text(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    url = "https://docs.example/article"
+    body = "开始。" + "资料正文。" * 3000 + "结束。"
+    call = _read(url, body)
+    call["result"]["read_id"] = "R01"
+    trace = WebToolTrace(evidence_calls=(call,), query="资料")
+    passages = {}
+    assert body in trace.context_block(for_model=True, projected=passages)
+    assert passages == {(url, "R01"): body}
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 8000)
+    block = trace.context_block(for_model=True, projected=passages)
+    assert passages and body not in block
+    assert passages[url, "R01"] in block
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 0)
+    assert not trace.context_block(for_model=True, projected=passages)
+    assert passages == {}
