@@ -6,6 +6,13 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 工作区主题预览
+
+- `feat/workspace-theme-preview` 基于 #922 的 `feat/glass-controls`（`d1a8647e14cdd9f61d078df64217c7bafc8ff7d1`），功能提交 `182e74ad02697c947ca6147608fe3264bd49065f`。已核对跟踪文件干净，原有未跟踪 `_evidence/t1/attribution/run_export.json` 未动。交接提交后再记录远端 PR 和 CI 至本机证据目录。未合并部署。
+- UI 预览入口为右上角「更多对话操作 → 主题预览」。翡翠保持默认。蓝白和深色预览覆盖新对话、聊天、侧栏与文章阅读，保留当前草稿和资料。仅在当前标签页记忆，存储不可写时仍能切换，设置页等未铺开。蓝紫书页图标走 asset-ai 的 vector_ui 测试和发布校验，生产构建 PNG 哈希与产物一致。
+- 本机 `D:/study-agent-validation/theme-d1a8647e/compare.html` 可离线对照 36 张截图。Ruff、生产构建、935 项 Vitest 通过。Chromium 固定数据在 320、390、768、1440 宽下共通过 52 项（主题 8、输入框与补全及阅读 44）。已复核深色图标和边框修改，核验离线对比页 36 张原图可用。未调用付费模型，未作动态比较、跨浏览器或实机验收。
+- 未修的邻近发现无新增。既有主包体积告警仍见 [AF-040](ADJACENT_FINDINGS.md)。下一项根据预览反馈确定默认主题和推广范围，保留上一批浏览器限制。
+
 ### 2026-12-29 输入框、阅读控件与草稿保护
 
 - `feat/glass-controls` 基于 #921 `fix/research-resume-context` / `0dbc08a83898a7fd02aee224c42ab9abff145d18`，草稿修复 `8a610e95f6eb0d6d41563f9ddd833d5ed9b270b5`，界面与浏览器回归 `4c537be24897cd07807db522108fc8667694ffeb`。交接另提交，保留原有未跟踪证据。拟开草稿 PR，等待对应 CI 与评审，未合并部署。
