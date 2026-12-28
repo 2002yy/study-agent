@@ -307,6 +307,8 @@ class AutonomousToolBudget:
                 "source_id": source_id,
                 "url": url,
                 "anchor": anchor,
+                "title": str(result.get("title") or entry["title"]),
+                "cross_task": bool(result.get("cross_task")),
                 "mode": str(arguments.get("mode") or "auto").strip().lower(),
                 "start_seconds": arguments.get("start_seconds"),
                 "video_seconds": arguments.get("video_seconds"),
@@ -359,8 +361,10 @@ class AutonomousToolBudget:
 
         restored = 0
         seen: set[tuple[Any, ...]] = set()
-        for call in calls:
-            if not isinstance(call, dict) or call.get("name") != "web_read":
+        # A prior question can reuse a read ID. Current evidence owns that ID.
+        ordered = sorted((c for c in calls if isinstance(c, dict)), key=lambda c: bool(c.get("cross_task")))
+        for call in ordered:
+            if call.get("name") != "web_read":
                 continue
             arguments = call.get("arguments")
             arguments = dict(arguments) if isinstance(arguments, dict) else {}
@@ -391,10 +395,12 @@ class AutonomousToolBudget:
                 )
             if dedupe in seen:
                 continue
-            seen.add(dedupe)
             if classify_read_outcome(result) != READ_USABLE:
                 continue
+            seen.add(dedupe)
             seeded = dict(result)
+            if call.get("cross_task"):
+                seeded["cross_task"] = True
             if call.get("recovered_unreviewed"):
                 # This saved read has never reached the planner. Its first
                 # cache replay is a new delivery, not a duplicate of a trace row.
@@ -408,9 +414,8 @@ class AutonomousToolBudget:
             with self._lock:
                 previous = self._read_cache.get(identity)
                 # Keep the deepest cached body for this request identity.
-                if previous is None or requested >= previous[1]:
+                if not seeded.get("cross_task") and (previous is None or requested >= previous[1]):
                     self._read_cache[identity] = (seeded, requested)
-            with self._lock:
                 self._catalog.record("web_read", arguments, seeded)
             restored += 1
         with self._lock:
@@ -575,20 +580,62 @@ class AutonomousToolBudget:
                 + ("\n" + visual if visual else "")
             )
 
-    def source_state_line(self, limit: int = 12) -> str:
+    def _resume_index(self, question: str, gap: str, *, brief: bool = False) -> dict[str, list[str]]:
+        """Rank metadata only. Keep the latest read and one best lead per source first."""
+        from src.web.link_discovery import question_terms
+
+        active = {
+            ref for item in self._coverage.snapshot()
+            if item["status"] in {"open", "conflicting", "blocked"}
+            for ref in item["evidence_refs"]
+        }
+        terms, needed = question_terms(question), question_terms(gap)
+        ranked = []
+        for read_id, read in reversed(self._reads_by_id.items()):
+            words = question_terms(f"{read['title']} {read['url']}")
+            referenced = read_id in active or read["url"] in active or read["source_id"] in active
+            score = (referenced, len(needed & words), len(terms & words))
+            ranked.append((read_id, score))
+        # Stable ties prefer recent reads. Keep the latest current read even without a match.
+        latest = next((rid for rid, _ in ranked if not self._reads_by_id[rid]["cross_task"]), None)
+        ranked.sort(key=lambda pair: (
+            not self._reads_by_id[pair[0]]["cross_task"], pair[0] == latest, pair[1]
+        ), reverse=True)
+        index: dict[str, list[str]] = {}
+        for read_id, score in ranked:
+            if brief and len(index) >= 3 and not any(score):
+                continue
+            source = self._reads_by_id[read_id]["source_id"]
+            index.setdefault(source, []).append(read_id)
+        return index
+
+    def source_state_line(self, *, question: str = "", gap: str = "") -> str:
         with self._lock:
             rows = []
-            for source_id, entry in list(self._sources.items())[:limit]:
-                read_ids = [
-                    read_id
-                    for read_id in entry.get("reads") or []
-                    if read_id in self._reads_by_id
+            index = self._resume_index(question, gap, brief=True)
+            if not index:
+                return ""
+            # Only the initial navigation hint is short. The catalog holds every read.
+            remaining = 600
+            for source_id, ids in index.items():
+                read = self._reads_by_id[ids[0]]
+                title = " ".join(read["title"].split())[:60]
+                labels = [
+                    rid + (" prior lead" if self._reads_by_id[rid]["cross_task"] else "")
+                    for rid in ids[:2]
                 ]
-                title = str(entry.get("title") or entry.get("url") or "")[:60]
-                rows.append(
-                    f"{source_id} {title} ({','.join(read_ids) or 'no reads'})"
+                row = f"{source_id} {title} ({','.join(labels)})"
+                if len(row) > remaining:
+                    break
+                rows.append(row)
+                remaining -= len(row) + 2
+            hint = ""
+            if len(rows) < len(self._reads_by_id):
+                hint = (
+                    f"\nPreview of {len(self._sources)} sources, {len(self._reads_by_id)} reads. "
+                    "Use research_catalog(view='reads') to filter/page all IDs, research_find for text."
                 )
-        return "stored_sources: " + "; ".join(rows) if rows else ""
+            return "stored_sources: " + "; ".join(rows) + hint
 
     def preview_read(self, result: dict[str, Any], read_id: str) -> None:
         """Bound what the model sees; the stored read keeps the full body."""
@@ -627,7 +674,7 @@ class AutonomousToolBudget:
             result = call.get("result")
             result = result if isinstance(result, dict) else {}
             record = records.get(str(result.get("read_id") or ""))
-            if record is None:
+            if record is None or bool(call.get("cross_task")) != record["cross_task"]:
                 hydrated.append(call)
                 continue
             copy = dict(call)
@@ -640,12 +687,14 @@ class AutonomousToolBudget:
             hydrated.append(copy)
         return hydrated
 
-    def continuity_state(self) -> dict[str, Any]:
+    def continuity_state(self, *, question: str = "", gap: str = "") -> dict[str, Any]:
         """A small, body-free snapshot persisted with each round checkpoint."""
 
         with self._lock:
             sources = []
-            for source_id, entry in list(self._sources.items())[:20]:
+            index = self._resume_index(question, gap)
+            for source_id in list(index)[:20]:
+                entry = self._sources[source_id]
                 sources.append(
                     {
                         "source_id": source_id,
@@ -658,8 +707,7 @@ class AutonomousToolBudget:
                                 "mode": self._reads_by_id[read_id].get("mode") or "auto",
                                 "chars": self._reads_by_id[read_id].get("chars") or 0,
                             }
-                            for read_id in entry.get("reads") or []
-                            if read_id in self._reads_by_id
+                            for read_id in index[source_id]
                         ],
                     }
                 )
@@ -667,6 +715,8 @@ class AutonomousToolBudget:
                 "tasks": [dict(task) for task in self._tasks],
                 "coverage": self._coverage.snapshot(),
                 "sources": sources,
+                "source_count": len(index),
+                "read_count": len(self._reads_by_id),
                 "read_ids": list(self._reads_by_id)[-60:],
                 "unusable_reads": len(self._skipped_reads),
             }
@@ -698,8 +748,13 @@ class AutonomousToolBudget:
             if entry is None and url_key:
                 entry = self._sources.get(self._source_by_url.get(url_key, ""))
             chosen = self._reads_by_id.get(read_id) if read_id else None
+            if read_id and (chosen is None or (source_id and chosen["source_id"] != source_id)):
+                return {
+                    "ok": False, "error": "read_not_found", "read_id": read_id,
+                    "hint": "Check the read and source IDs with research_catalog(view='reads').",
+                }
             if chosen is not None:
-                entry = self._sources.get(str(chosen.get("source_id") or "")) or entry
+                entry = self._sources[chosen["source_id"]]
             reads = self._recall_reads(entry)
             if entry is None and query:
                 needle = query.casefold()
@@ -727,21 +782,21 @@ class AutonomousToolBudget:
                         chosen = candidate
                         break
             if chosen is None and reads:
-                chosen = reads[-1]
+                chosen = next((row for row in reversed(reads) if not row["cross_task"]), reads[-1])
             if chosen is None or entry is None:
                 return {
                     "ok": False,
                     "error": "source_not_found",
                     "skipped": list(self._skipped_reads[-5:]),
+                    "hint": "Use research_catalog(view='reads') for all stored IDs.",
                     "available": [
-                        {
-                            "source_id": item["source_id"],
-                            "url": item["url"],
-                            "reads": [read["read_id"] for read in self._recall_reads(item)],
-                        }
-                        for item in self._sources.values()
-                    ][:20],
+                        {"source_id": key, "reads": ids[:1]}
+                        for key, ids in list(self._resume_index(query, anchor).items())[:3]
+                    ],
                 }
+            preview = [chosen] if read_id else reads[-12:]
+            if chosen not in preview:
+                preview[0] = chosen
             body = str(chosen.get("content") or "")
             needle = anchor or query
             start = offset if offset is not None else 0
@@ -776,8 +831,12 @@ class AutonomousToolBudget:
                 "method": "research_recall",
                 "source_id": entry["source_id"],
                 "read_id": chosen["read_id"],
-                "url": entry["url"],
-                "title": entry["title"],
+                "url": chosen["url"],
+                "title": chosen["title"],
+                **({"cross_task": True, "answer_eligible": False} if chosen["cross_task"] else {}),
+                "read_count": len(reads),
+                **({"catalog_hint": f"research_catalog(view='reads', query='{entry['source_id']}')"}
+                   if len(preview) < len(reads) else {}),
                 "content": body[start:end],
                 "offset": start,
                 "end_offset": end,
@@ -786,11 +845,12 @@ class AutonomousToolBudget:
                 "reads": [
                     {
                         "read_id": read["read_id"],
+                        **({"cross_task": True} if read["cross_task"] else {}),
                         "anchor": read.get("anchor") or "",
                         "mode": read.get("mode") or "auto",
                         "chars": read.get("chars") or 0,
                     }
-                    for read in reads
+                    for read in preview
                 ],
                 "cached": True,
             }
@@ -913,8 +973,11 @@ class AutonomousToolBudget:
             if name == "research_coverage":
                 return self._update_coverage(dict(arguments or {}))
             if name == "research_catalog":
+                from src.context_material import input_room
+
+                room = self.recall_room() if self.recall_room is not None else input_room()
                 with self._lock:
-                    return self._catalog.inspect(arguments)
+                    return self._catalog.inspect(arguments, room=room)
             if name == "research_find":
                 with self._lock:
                     reads = list(self._reads_by_id.values())

@@ -70,7 +70,7 @@ def test_a_resumed_attempt_marks_restored_reads_and_a_changed_question(monkeypat
 
     prompt = loop.messages[0][1]["content"]
     assert "[Continue the interrupted research task]" in prompt
-    assert "leads from the same task" in prompt
+    assert "from a different question are leads only" in prompt
 
 
 def test_the_same_question_keeps_restored_reads_inside_the_task(monkeypatch):
