@@ -11,6 +11,7 @@ import { humanizeUiError, labelFor } from "../../utils/uiLabels";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { StatusDot } from "../../components/StatusDot";
 import { roleLabel, roleOptions, roleVoices } from "../roles/roleCatalog";
+import { ThemePicker } from "./ThemePicker";
 import { TypographySettings } from "./TypographySettings";
 import { PredictionSetting } from "./PredictionSetting";
 import { ApiTokenSettings } from "./ApiTokenSettings";
@@ -460,6 +461,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <Settings size={18} />
       </div>
 
+      <ThemePicker />
       <TypographySettings/>
 
       <ApiTokenSettings

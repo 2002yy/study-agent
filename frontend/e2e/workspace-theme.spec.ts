@@ -7,7 +7,7 @@ const themes = [["sky", "蓝白"], ["night", "深色"], ["jade", "翡翠"]] as c
 async function choose(page: Page, label: string) {
   const trigger = page.getByRole("button", { name: "更多对话操作" });
   await trigger.click();
-  await expect(page.locator(".theme-preview")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".theme-picker")).toBeInViewport({ ratio: 1 });
   const radio = page.getByRole("radio", {name:label, exact:true});
   await expect(radio).toBeInViewport();
   await radio.check();
@@ -23,12 +23,12 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({path:info.outputPath(name+".png"), animations:"disabled"});
 }
 
-test("theme preview keeps the new conversation usable and restores only valid choices", async ({page}, info) => {
+test("theme preference keeps the new conversation usable and restores only valid choices", async ({page}, info) => {
   await installApiFixture(page);
   await page.goto("/");
   await expect(page.locator(".chat-welcome")).toBeVisible();
   const shell = page.locator(".app-shell");
-  await expect(shell).toHaveAttribute("data-theme","jade");
+  await expect(shell).toHaveAttribute("data-theme","sky");
   for (const [key, name] of themes) {
     await choose(page,name);
     await expect(shell).toHaveAttribute("data-theme",key);
@@ -38,20 +38,21 @@ test("theme preview keeps the new conversation usable and restores only valid ch
   await choose(page,"深色");
   await page.reload();
   await expect(shell).toHaveAttribute("data-theme","night");
-  await page.evaluate(() => sessionStorage.setItem("study-agent:workspace-preview:v1","unknown"));
+  await page.evaluate(() => localStorage.setItem("study-agent:theme:v1","unknown"));
   await page.reload();
-  await expect(shell).toHaveAttribute("data-theme","jade");
+  await expect(shell).toHaveAttribute("data-theme","sky");
   await page.evaluate(() => {
     const save = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
-      if (key === "study-agent:workspace-preview:v1") throw new DOMException("Blocked", "SecurityError");
+      if (key === "study-agent:theme:v1") throw new DOMException("Blocked", "SecurityError");
       save.call(this, key, value);
     };
   });
-  await choose(page,"蓝白");
-  await expect(shell).toHaveAttribute("data-theme","sky");
+  await choose(page,"深色");
+  await expect(shell).toHaveAttribute("data-theme","night");
   await page.getByRole("button", { name: "更多对话操作" }).click();
-  await capture(page,info,"sky-menu");
+  await expect(page.getByText("无法保存，仅本页生效")).toBeVisible();
+  await capture(page,info,"night-menu");
 });
 
 test("changing colors keeps the same conversation, unsent text and side article", async ({page},info) => {
@@ -88,4 +89,47 @@ test("changing colors keeps the same conversation, unsent text and side article"
     await expect(page.locator(".side-article")).toContainText("每次比较后");
     await capture(page,info,key+"-article");
   }
+});
+
+test("settings and quick actions share a live system choice, including other tabs", async ({page, context}, info) => {
+  await installApiFixture(page);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  const shell = page.locator(".app-shell");
+  await expect(shell).toHaveAttribute("data-theme", "sky");
+  const menu = page.getByLabel("打开更多学习工具").filter({visible:true});
+  if (!await menu.isVisible()) await page.getByLabel("打开会话历史").click();
+  await menu.click();
+  await capture(page, info, "sky-tools");
+  await page.getByRole("menuitem", { name: /设置/ }).click();
+  const settings = page.getByRole("region", { name: "学习设置" });
+  await expect(settings.getByRole("radio", {name:"蓝白"})).toBeChecked();
+  await capture(page, info, "sky-settings");
+  await settings.getByRole("radio", { name:"跟随系统" }).check();
+  await expect(shell).toHaveAttribute("data-theme", "night");
+  const swatch = settings.getByRole("radio", {name:"跟随系统"});
+  await expect(swatch).toHaveCSS("height", "14px");
+  await capture(page, info, "night-settings");
+  await expect(settings.getByText("学习方式", {exact:true})).toHaveCSS("color", "rgb(232, 237, 247)");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(shell).toHaveAttribute("data-theme", "sky");
+  const other = await context.newPage();
+  await installApiFixture(other);
+  await other.goto("/");
+  await choose(other, "深色");
+  await expect(settings.getByRole("radio", { name:"深色" })).toBeChecked();
+  await expect(shell).toHaveAttribute("data-theme", "night");
+  await other.close();
+  await page.getByRole("button", {name:"关闭设置", exact:true}).click();
+  if (!await menu.isVisible()) await page.getByLabel("打开会话历史").click();
+  await menu.click();
+  await expect(page.locator(".workspace-usage").filter({visible:true})).toHaveCSS("background-color", "rgb(36, 46, 66)");
+  await expect(menu).toHaveCSS("background-color", "rgb(41, 52, 75)");
+  await capture(page, info, "night-tools");
+  await page.getByRole("menuitem", {name:/资料与来源/}).click();
+  await expect(page.locator(".sources-panel")).toBeVisible();
+  await expect(page.locator(".sources-tab-panel .empty-state")).toHaveCSS("background-color", "rgb(29, 35, 49)");
+  await capture(page, info, "night-sources");
+  await page.getByRole("tab", {name:"我的资料"}).click();
+  await capture(page, info, "night-library");
 });

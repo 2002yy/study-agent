@@ -81,6 +81,8 @@ test("glass controls keep predictions readable and respect reduced motion", asyn
   const session = makeLearningSession();
   await installApiFixture(page, {session});
   await seedWorkspaceRecovery(page, session.row.session_id);
+  // Exercise the original jade glass asset even though new installations default to blue.
+  await page.addInitScript(() => localStorage.setItem("study-agent:theme:v1", "jade"));
   await page.goto("/");
   const input = page.getByLabel("输入学习问题");
   await input.focus();
