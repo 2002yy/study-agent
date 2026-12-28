@@ -69,11 +69,11 @@ def test_autonomous_normal_research_uses_the_existing_loop(monkeypatch):
     assert service.created[0][1]["run_kind"] == "autonomous_research"
     assert service.created[0][1]["research_mode"] == "standard"
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 48
+    assert loop.kwargs[0]["max_rounds"] is None
     assert isinstance(loop.kwargs[0]["execute_tool"], AutonomousToolBudget)
     assert "You decide the next action" in loop.messages[0][0]["content"]
-    assert "Emergency ceilings (not targets): 48 model calls" in loop.messages[0][0]["content"]
-    assert "48 searches" in loop.messages[0][0]["content"]
+    assert "Decide when the evidence is sufficient" in loop.messages[0][0]["content"]
+    assert "48 searches" not in loop.messages[0][0]["content"]
     assert service.traces and service.traces[0][0] == "run-auto"
 
 
@@ -107,9 +107,9 @@ def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkey
     agent.resolve("deep topic", research_intent=True, deep_requested=True)
     # New deep requests run on the autonomous loop by default.
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 96
-    assert "Emergency ceilings (not targets): 96 model calls" in loop.messages[0][0]["content"]
-    assert "96 searches" in loop.messages[0][0]["content"]
+    assert loop.kwargs[0]["max_rounds"] is None
+    assert "Decide when the evidence is sufficient" in loop.messages[0][0]["content"]
+    assert "96 searches" not in loop.messages[0][0]["content"]
     assert service.traces[0][0] == "run-auto"
 
     # The retired switch no longer selects an engine: the autonomous loop runs
@@ -224,18 +224,35 @@ def test_state_provider_reports_budget_without_page_body(monkeypatch):
     )
 
     assert "[research_state]" in block
-    assert "searches 0/48" in block
+    assert "searches 0" in block and "/None" not in block
     assert "SECRET BODY" not in block
+
+
+def test_access_warning_allows_fresh_routes_and_clears_after_success(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research topic", research_intent=True)
+    callbacks = loop.kwargs[0]
+    calls = []
+    for i in range(8):
+        calls.append({"name": "web_read", "arguments": {"url": f"https://example.org/{i}"},
+                      "result": {"ok": False, "error": "unsafe_or_empty_url"}})
+        state = callbacks["state_provider"](calls, i + 2)
+        assert callbacks["round_stop_check"]() is None
+    assert "8 consecutive page reads failed" in state
+    calls.append({"name": "web_read", "arguments": {"url": "https://other.org/"},
+                  "result": {"ok": True, "content": "Article body" * 30}})
+    assert "consecutive page reads failed" not in callbacks["state_provider"](calls, 10)
 
 
 def test_autonomous_budget_defaults_and_env_override(monkeypatch):
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (48, 48, 96)
-    assert (normal.max_model_calls, normal.max_tool_calls) == (48, 160)
+    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (None, None, None)
+    assert (normal.max_model_calls, normal.max_tool_calls) == (None, None)
     assert normal.max_seconds == 1200
-    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (96, 96, 192)
-    assert (deep.max_model_calls, deep.max_tool_calls) == (96, 320)
+    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (None, None, None)
+    assert (deep.max_model_calls, deep.max_tool_calls) == (None, None)
     assert deep.max_seconds == 3600
 
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_ROUNDS", "3")

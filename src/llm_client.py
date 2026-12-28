@@ -1025,7 +1025,7 @@ def run_tool_loop(
     model_profile: ModelProfile | None = None,
     provider_profile: str | None = None,
     task_name: str | None = None,
-    max_rounds: int = 3,
+    max_rounds: int | None = 3,
     should_cancel: Callable[[], bool] | None = None,
     timeout: float | None = None,
     request_max_retries: int | None = None,
@@ -1055,7 +1055,7 @@ def run_tool_loop(
     completion_check: (
         Callable[[list[dict[str, Any]], str, str], str | None] | None
     ) = None,
-    max_continuations: int = 2,
+    max_continuations: int | None = 2,
     spend_reserve_cny: float = 0.0,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
@@ -1132,7 +1132,14 @@ def run_tool_loop(
     evidence: list[dict[str, Any]] = []
     state_indexes: list[int] = []
     max_parallel = max(1, int(max_parallel_tools))
-    for _round in range(max(1, max_rounds)):
+    from itertools import count
+    from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS, flash_output_tokens
+
+    if max_rounds is None and deadline is None and max_model_calls is None:
+        raise ValueError("An open-ended tool loop requires a deadline or call budget")
+    model_sized = task_name == "autonomous_research" and _normalize_provider_profile(provider_profile) == "deepseek"
+    rounds = count() if max_rounds is None else range(max(1, max_rounds))
+    for _round in rounds:
         # User cancellation stays visible even after the clock runs out.
         if should_cancel is not None and should_cancel():
             if return_partial_on_cancel:
@@ -1185,14 +1192,16 @@ def run_tool_loop(
                     ]
                     if not wire_tools:
                         raise ValueError("media observation tool unavailable")
-            if round_max_tokens is not None:
+            if model_sized:
+                output_tokens = FLASH_MAX_OUTPUT_TOKENS
+            elif round_max_tokens is not None:
                 output_tokens = max(1, min(16384, int(round_max_tokens())))
         except Exception as exc:
             if return_partial_on_error:
                 mark_stop("unfinished_gap", f"research_context_error: {type(exc).__name__}: {exc}")
                 return evidence
             raise
-        if spend_reserve_cny > 0:
+        if spend_reserve_cny > 0 or model_sized:
             # Keep enough money for the final answer. Compress first: a
             # compressed transcript can make the next call cheap enough to
             # continue, and the old order stopped research before that saving.
@@ -1210,12 +1219,18 @@ def run_tool_loop(
                         "model": get_model_name(model_profile, provider_profile=provider_profile),
                         "extra_body": thinking_off,
                     }
+                    prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
+                    if model_sized:
+                        from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+                        output_tokens = flash_output_tokens(remaining - spend_reserve_cny, prompt_chars)
+                        prompt_chars += TRANSPORT_REQUEST_OVERHEAD_CHARS
                     worst_next = reservation_cny(
-                        prompt_chars=_request_prompt_upper(request_shape, provider_profile=provider_profile),
+                        prompt_chars=prompt_chars,
                         max_tokens=output_tokens,
                         attempts=1,
                     )
-                    if remaining < spend_reserve_cny + worst_next:
+                    if worst_next > remaining - spend_reserve_cny:
                         mark_stop("spend_reserve")
                         return evidence
             except Exception:  # noqa: BLE001 - headroom is advisory
@@ -1239,11 +1254,7 @@ def run_tool_loop(
                 model_profile=model_profile,
                 provider_profile=provider_profile,
                 task_name=task_name,
-                # A reasoning model can spend the whole budget before it emits
-                # the tool call; 600 tokens produced empty completions with
-                # finish_reason=length. A planner decision is still small, but
-                # 4096 leaves room for a multi-step JSON decision without
-                # making the ceiling a target.
+                # Use the same output allowance for admission and the wire request.
                 max_tokens=output_tokens,
                 timeout=round_timeout,
                 response_format=None,
@@ -1327,7 +1338,7 @@ def run_tool_loop(
                     return evidence
             can_continue = bool(
                 continuation
-                and continuations < max(0, int(max_continuations))
+                and (max_continuations is None or continuations < max(0, max_continuations))
                 and (
                     max_model_calls is None
                     or total_model_calls() < max_model_calls
@@ -1345,7 +1356,7 @@ def run_tool_loop(
             if continuation:
                 # The check found a real gap but the loop cannot act on it.
                 # Record that truth instead of reporting a clean completion.
-                if continuations >= max(0, int(max_continuations)):
+                if max_continuations is not None and continuations >= max(0, max_continuations):
                     blocked = "continuation_limit"
                 elif (
                     max_model_calls is not None
@@ -1406,7 +1417,7 @@ def run_tool_loop(
             stop_state["planner_model_calls"] = model_calls
 
         _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
-        if not cancelled_mid_round and state_provider is not None and _round + 1 < max(1, max_rounds):
+        if not cancelled_mid_round and state_provider is not None and (max_rounds is None or _round + 1 < max(1, max_rounds)):
             block = state_provider(list(evidence), _round + 2)
             if block:
                 state_indexes.append(len(transcript))

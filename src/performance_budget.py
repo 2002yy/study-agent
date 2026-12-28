@@ -12,9 +12,40 @@ def normalize_performance_mode(mode: str | None) -> str:
     return "standard"
 
 
+# DeepSeek Flash API maximum, including reasoning. The provider also enforces
+# the shared context window. Keep internal cost estimates separate from it.
+FLASH_MAX_OUTPUT_TOKENS = 393_216
+
+
+def flash_output_tokens(remaining_cny: float | None, prompt_chars: int) -> int:
+    """Offer the model its full window within the caller's spending authority.
+
+    This is a sizing hint only. The transport still reserves the exact request
+    atomically and refuses a send if even the minimum cannot be afforded.
+    """
+    if remaining_cny is None:
+        return FLASH_MAX_OUTPUT_TOKENS
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    def cost(tokens: int) -> float:
+        return reservation_cny(
+            prompt_chars=prompt_chars + TRANSPORT_REQUEST_OVERHEAD_CHARS,
+            max_tokens=tokens, attempts=1,
+        )
+
+    low, high = 1, FLASH_MAX_OUTPUT_TOKENS
+    while low < high:
+        mid = (low + high + 1) // 2
+        if cost(mid) <= remaining_cny:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def chat_max_tokens(mode: str | None) -> int:
-    # Deep research reports need room for the full report; ordinary chat and
-    # research keep the established 8k ceiling. This is a maximum, not a target.
+    # Fallback for other providers and a planning estimate for answer reserves.
     if normalize_performance_mode(mode) == "deep":
         return 16384
     return 8192
