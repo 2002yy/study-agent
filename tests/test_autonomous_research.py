@@ -1062,3 +1062,63 @@ def test_browser_views_have_distinct_cached_read_identities():
     assert again["cached"] is True
     assert executed == [{"scroll_steps": 1}, {"scroll_steps": 2}]
     assert budget.snapshot()["reads"] == 2
+
+def test_repeated_failed_route_cools_down_without_blocking_new_reads():
+    now = [0.0]
+    sent = []
+
+    def execute(name, args):
+        sent.append(dict(args))
+        return {"ok": False, "error": "timeout", "url": args["url"]}
+
+    gate = AutonomousToolBudget(
+        execute, AutonomousBudget(30, 10, 10, 30, 50, 600), 300,
+        clock=lambda: now[0],
+    )
+    args = {"url": "https://example.org/docs"}
+    for _ in range(2):
+        assert gate("web_read", args)["error"] == "timeout"
+    blocked = gate("web_read", args)
+    assert blocked["status"] == "duplicate" and blocked["reason"] == "repeated_read_failure"
+    assert "independent" in blocked["error"] and not blocked["ok"]
+    assert gate.snapshot()["reads"] == len(sent) == 2
+    for changed in ({"mode": "browse"}, {"url": args["url"] + "#section"}, {"url": "https://other.org/"}):
+        assert gate("web_read", {**args, **changed})["error"] == "timeout"
+    now[0] += 31
+    assert gate("web_read", args)["error"] == "timeout"
+    assert len(sent) == 6
+
+def test_repeated_unusable_shell_does_not_block_reader_change_or_a_new_run():
+    args = {"url": "https://docs.example/web"}
+    sent = []
+
+    def execute(_name, params):
+        sent.append(params)
+        return {"ok": True, "url": params["url"], "content": "JS shell", "answer_eligible": False}
+
+    gate = _budget_for(execute)
+    for _ in range(2):
+        assert gate("web_read", args)["read_usable"] is False
+    assert gate("web_read", {**args, "max_chars": 15000})["reason"] == "repeated_read_failure"
+    assert gate("web_read", {**args, "mode": "browser"})["read_usable"] is False
+    assert _budget_for(execute)("web_read", args)["read_usable"] is False
+    assert len(sent) == 4
+
+def test_long_diagnostics_explain_stall_without_adding_late_arguments_or_source_text():
+    from src.web.tool_evidence import diagnostic_tool_calls
+
+    calls = [{"name": "web_search", "arguments": {"query": "start"}} for _ in range(40)]
+    calls[21] = {"name": "web_read", "arguments": {"url": "https://private.example"}}
+    calls[-2] = {"name": "web_read", "result": {"cached": True, "duplicate": True, "reason": "sensitive"}}
+    calls[-1] = {
+        "name": "research_recall", "arguments": {"query": "sensitive"},
+        "result": {"reason": "repeated_read_failure", "content": "sensitive",
+                   "status": "duplicate", "error": "sensitive", "provider_errors": ["sensitive"]},
+    }
+    rows = diagnostic_tool_calls(calls)
+    assert len(rows) == 20
+    assert rows[0]["arguments"] == {"query": "start"}
+    assert rows[9]["name"] == "web_read"
+    assert rows[-2]["reason"] == "cached_replay"
+    assert rows[-1]["reason"] == "repeated_read_failure"
+    assert "sensitive" not in str(rows) and "private.example" not in str(rows)

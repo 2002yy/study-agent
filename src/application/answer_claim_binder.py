@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from src.domain.answer_claims import (
@@ -199,15 +199,13 @@ def bind_answer_claims(
                 "verification_budget_batches": _MAX_BATCHES,
             },
         )
-    rows = tuple(_bounded_rows(request.evidence_rows))
-    rows_by_link = {
-        (row.claim_id, row.evidence_id): row
-        for row in rows
-        if row.claim_id and row.evidence_id
-    }
-    known_evidence_ids = {row.evidence_id for row in rows if row.evidence_id}
-    known_research_claim_ids = {row.claim_id for row in rows if row.claim_id}
-
+    # Inline pages are already admitted by the tool loop. Select from the
+    # entire set for each batch, never from a prefix chosen before the answer.
+    inline = bool(request.evidence_rows) and all(
+        row.claim_id == "inline_tool_read" and row.relation == "read" and row.grounding_text
+        for row in request.evidence_rows
+    )
+    fixed_rows = () if inline else tuple(_bounded_rows(request.evidence_rows))
     attempts = max(0, min(int(max_attempts), 2))
     claims: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
@@ -216,6 +214,10 @@ def bind_answer_claims(
     offset = 0
     for batch_index, batch in enumerate(batches, start=1):
         refs = tuple(_segment_ref(offset + index) for index in range(len(batch)))
+        rows = _inline_batch_rows(request.evidence_rows, batch) if inline else fixed_rows
+        rows_by_link = {(row.claim_id, row.evidence_id): row for row in rows}
+        known_evidence_ids = {row.evidence_id for row in rows}
+        known_research_claim_ids = {row.claim_id for row in rows}
         messages = _binding_messages(
             question=request.question,
             answer=answer,
@@ -662,7 +664,7 @@ def _paraphrase_confidence(
 ) -> float | None:
     """Confidence for a paraphrase whose quotation the server can verify.
 
-    The quotation must be a real substring of the page body; that is what
+    The quotation must contain complete sentences from the page body; that is what
     separates a translation from an invented citation. Quoting a page that is
     not the cited row fails, and quoting a different part of the same page that
     does not carry the assertion fails the specifics check that follows.
@@ -670,21 +672,19 @@ def _paraphrase_confidence(
 
     if not row.grounding_text:
         return None
-    body = _grounding_text(row.grounding_text)
-    quote = _clean_text(source_quote)
-    # A producer may quote a short passage rather than one sentence. Every
-    # sentence in it must still occur verbatim: joining real sentences is
-    # allowed, inventing one is not.
-    parts = [part for part in re.split(r"(?<=[.!?;。！？；])\s*|\n+", quote) if part.strip()]
-    verified = 0
-    for part in parts:
-        normalized = _grounding_text(part)
-        if len(normalized) < _MIN_QUOTE_CHARS:
-            continue
-        if normalized not in body:
-            return None
-        verified += 1
-    if not verified:
+    # Check complete sentences, not a prefix stripped of its conditions.
+    # Short additions must be authentic too, even if they cannot alone
+    # provide enough material for support.
+    def sentences(text: str) -> set[str]:
+        return {
+            _clean_text(part).casefold().rstrip("。.!?！？；;")
+            for part in _SENTENCE_SPLIT.split(text) if part.strip()
+        }
+
+    parts = sentences(source_quote)
+    if not any(len(_grounding_text(part)) >= _MIN_QUOTE_CHARS for part in parts):
+        return None
+    if not parts.issubset(sentences(row.grounding_text)):
         return None
     return _PARAPHRASE_CONFIDENCE
 
@@ -793,11 +793,20 @@ def claim_grounded_in_text(claim_text: str, page_text: str) -> bool:
     This proves what the retrieved page *states*, not whether the page is true.
     The existing binder still decides which source id belongs to each segment.
     """
-    claim = _grounding_text(claim_text)
-    if not claim or not _grounding_text(page_text):
+    if not _grounding_text(claim_text) or not _grounding_text(page_text):
         return False
+
+    def literal_key(text: str) -> str:
+        # Keep operators, signs, decimal points and open/closed interval
+        # endpoints. Stripping every non-word character can invert a limit.
+        return "".join(re.findall(
+            r"\w+|(?<=\d)[.,](?=\d)|!=|[+\-−±×÷*/%=<>≤≥≠％\[\]()（）]",
+            text.casefold(),
+        ))
+
+    claim = literal_key(claim_text)
     return any(
-        _grounding_text(sentence) == claim
+        literal_key(sentence) == claim
         for sentence in _SENTENCE_SPLIT.split(str(page_text or ""))
     )
 
@@ -1026,8 +1035,9 @@ def _binding_messages(
         "source statement. recommendation may stand without support only when "
         "it contains no specific number/version.\n"
         "4d. A source that does not support the segment, contradicts it, or "
-        "supports only a weaker claim must not be cited; the segment is "
-        "rejected instead. If the pages cannot settle the question, say so "
+        "supports only a weaker claim must not be cited. Preserve conditions, "
+        "exceptions, timing and the scope of any guarantee. If the pages "
+        "cannot settle the question, say so "
         "through kind=uncertainty rather than asserting it.\n"
         "5. instructional/question/uncertainty segments omit status, "
         "research_claim_id and both support lists.\n"
@@ -1054,11 +1064,72 @@ def _binding_messages(
     ]
 
 
+def _inline_batch_rows(
+    rows: tuple[AnswerClaimBindingRow, ...], batch: tuple[str, ...],
+) -> tuple[AnswerClaimBindingRow, ...]:
+    """Rank by this batch's citations and statements, never by discovery order alone.
+
+    Ranking can choose a passage but cannot approve it. Verification always
+    uses the original continuous body, including qualifiers past a preview.
+    """
+    from src.domain.answer_links import links_in_answer, normalize_link
+    from src.web.link_discovery import question_terms
+
+    cited = {normalize_link(url) for url in links_in_answer("\n".join(batch))} - {""}
+    terms = []
+    for segment in batch:
+        plain = _CITATION.sub("", segment)
+        # A compound identifier can occur far after its common component
+        # words. Keep the whole identifier as a higher-priority anchor.
+        identifiers = re.findall(r"[a-z0-9]+(?:[._-][a-z0-9]+)+", plain.lower())
+        words = question_terms(plain)
+        terms.append(
+            sorted(set(identifiers), key=lambda t: (-len(t), t))[:12]
+            + sorted(words, key=lambda t: (-len(t), t))[:12]
+        )
+    ranked = []
+    for row in rows:
+        body = row.grounding_text
+        lower = body.lower()
+        hits = []
+        for group in terms:
+            positions = [(len(term), lower.find(term)) for term in group]
+            matched = [(length, pos) for length, pos in positions if pos >= 0]
+            if matched:
+                hits.append((sum(length for length, _ in matched), matched[0][1]))
+        hits.sort(reverse=True)
+        spans = []
+        starts: list[int] = []
+        for _, pos in hits:
+            start = max(0, pos - 90)
+            if all(abs(start - other) >= _MAX_ANCHOR_CHARS for other in starts):
+                starts.append(start)
+                spans.append(body[start:start + _MAX_ANCHOR_CHARS])
+        priority = (normalize_link(row.url) in cited, hits[0][0] if hits else 0)
+        ranked.append((priority, replace(row, anchored_spans=(*spans, *row.anchored_spans)[:3])))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return tuple(_bounded_rows((item[1] for item in ranked), inline=True))
+
+
 def _render_context(rows: tuple[AnswerClaimBindingRow, ...]) -> str:
     rendered: list[str] = []
     budget = _MAX_CONTEXT_CHARS
-    for row in rows:
+    for index, row in enumerate(rows):
         line = _render_row(row)
+        if row.claim_id == "inline_tool_read" and row.grounding_text:
+            # Reserve a visible ID and an authentic passage for every selected
+            # page, including a late citation in a dense batch.
+            left = len(rows) - index
+            share = (budget - left + 1) // left
+            if len(line) > share:
+                excerpt = next(iter(row.anchored_spans), row.grounding_text)
+                line = (
+                    f"[{row.evidence_id}] | claim={row.claim_id} | {_clip(row.url, 200)} "
+                    f"| excerpt: {_clip(excerpt, _MAX_ANCHOR_CHARS)}"
+                )[:share]
+            if index:
+                budget -= 1
         if budget - len(line) < 0:
             break
         budget -= len(line)
@@ -1098,7 +1169,7 @@ def _render_row(row: AnswerClaimBindingRow) -> str:
 
 
 def _bounded_rows(
-    rows: Iterable[AnswerClaimBindingRow],
+    rows: Iterable[AnswerClaimBindingRow], *, inline: bool = False,
 ) -> Iterable[AnswerClaimBindingRow]:
     seen: set[tuple[str, str]] = set()
     count = 0
@@ -1130,7 +1201,9 @@ def _bounded_rows(
             caveats=tuple(
                 _clip(caveat, _MAX_CAVEAT_CHARS) for caveat in row.caveats
             )[:_MAX_CAVEATS_PER_ROW],
-            grounding_text=_clean_text(row.grounding_text)[:_MAX_GROUNDING_CHARS],
+            grounding_text=(
+                row.grounding_text if inline else _clean_text(row.grounding_text)[:_MAX_GROUNDING_CHARS]
+            ),
         )
 
 

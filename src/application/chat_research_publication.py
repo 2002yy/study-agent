@@ -155,7 +155,6 @@ def _tool_read_validation_plan(
 
     from src.web.tool_evidence import evidence_tool_calls
 
-    row_limit = 8
     require_discovery = bool(getattr(trace, "require_discovery", True))
     calls = evidence_tool_calls(
         [call for call in getattr(trace, "calls", ()) or ()
@@ -169,14 +168,12 @@ def _tool_read_validation_plan(
         call for call in getattr(trace, "resume_calls", ()) or ()
         if isinstance(call, dict) and call.get("resumed") and not call.get("cross_task")
     ]
-    if history and admitted and len(calls) < row_limit:
+    if history and admitted:
         for call in evidence_tool_calls(history, require_discovery=require_discovery):
             if call in admitted and call not in calls:
                 calls.append(call)
-                if len(calls) == row_limit:
-                    break
     rows: list[dict[str, Any]] = []
-    for index, call in enumerate(calls[:row_limit], start=1):
+    for index, call in enumerate(calls, start=1):
         result = call.get("result") if isinstance(call, dict) else None
         if not isinstance(result, dict):
             continue
@@ -203,7 +200,8 @@ def _tool_read_validation_plan(
                 "locator": "",
                 "anchored_spans": _question_excerpts(body, question),
                 "caveats": ("read_by_inline_tool_loop",),
-                "grounding_text": body[:12_000],
+                # Server-only reference. Only selected excerpts go to the binder.
+                "grounding_text": body,
             }
         )
     if not rows:
