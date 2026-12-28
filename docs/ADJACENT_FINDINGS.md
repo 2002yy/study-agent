@@ -8,7 +8,9 @@
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | AF-032 | P2 | src/wechat_generator.py 的本地资料判断 | 资料正文引用英文空结果提示时，微信生成分支可能整块丢掉有效资料。主聊天已改为完整匹配 | 复用空结果判定，加混合正文与真正空结果对照 | open，静态检查，未跑微信 |
-| AF-036 | P3 | frontend/src/features/single-chat/DraftPreview.tsx 与 reading/workspacePolish.css | 预测字 #818791 在白底上按色值计算约 3.62∶1，若改成 80% 白色覆盖黑色视频会降到约 2.25∶1，有看不清的风险 | 试用 #596570 和稳定浅底，玻璃仅用于边缘、浮层和操作反馈，实测输入法、视频和高对比模式 | open，方案探索，未改 UI 或实机验收 |
+| AF-038 | P2 | Windows 本机 Playwright Firefox 及 frontend/e2e/golden-journeys.spec.ts | 导航、元素操作或关闭上下文时有超时，缺少 Firefox 成功截图。基线生产构建也能复现卡顿。偶见 WorkspacePersistence.flush 在关闭时抛出 NS_ERROR_ABORT，不能据此认定根因 | 对比 CI 与本机独立 Firefox 进程的加载、实机存储与退出时间线，保留原断言 | open，见 glass-0dbc08a8 的 official、base-tests 和 final-check 记录 |
+| AF-039 | P2 | frontend/e2e/draft-completion.spec.ts、composer-layout.spec.ts 和 frontend/src/features/single-chat | 扩展浏览器矩阵中 Firefox 合成输入期间曾见补全按钮，WebKit 关来源面板后焦点未返回。旧版也能复现。另有 Firefox 运行中模拟高对比切换后旧样式短暂或持续保留的现象 | 用实机输入法、键盘及系统偏好变更分别验证事件顺序和焦点回归，区分模拟器限制和真实使用影响 | open，首两项有基线对照，预设高对比已单测 |
+| AF-040 | P3 | frontend 构建的主入口和 Three.js 分块 | Vite 提示单块超过 500 kB，主入口约 930 kB，基线同样触发。弱网首次启动可能受影响 | 按初始加载与按需功能分析依赖，实测后拆分，保留原告警阈值 | open，基线与候选构建记录 |
 | AF-037 | P3 | tests/test_research_finalization_deadline.py 的异步流绝对期限测试 | Windows 上两次观察到 100ms 内首段未交付，空列表与期望 prefix 不符。测量重试时启动记录耗时约 15ms，未证实首次延迟来自哪里 | 将启动耗时与流中超时分别观测，增加可控时钟用例，保留真实期限与迟到片段保护 | open，独立诊断通过，未修改生产超时和断言 |
 | AF-034 | P3 | src/application/chat_service.py 的 _delivery_sources | 核实失败时的来源展示仍取前 8 个公开网址。常规回答已可引用后排来源，草稿展示可能遗漏实际引用页 | 保留紧凑展示，按回答实际引用优先并支持展开，继续排除私有网址 | open，静态检查，仅降级展示 |
 | AF-028 | P2 | 研究终答与通用复测题，见 PROJECT_STATUS §0 | SQLite 将 journal_size_limit 写成无条件文件上界，Python 给了插入后索引表却没直接写出新区间，可能误导运维或漏答 | 独立复核有条件保证和多问覆盖，加入跨题型回归，避免写死站点答案 | 离线部分修复。草稿与终答增加多问检查和条件约束，严格核实拒绝截掉条件的引文与翻转数值边界的直接引文。普通模式不做逐句语义核实，待独立真实任务复测 |
@@ -28,6 +30,7 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-036 | frontend/src/features/single-chat/DraftPreview.tsx 与 reading/glassControls.css | P3 预测字在白底对比度由约 3.62∶1 调至 5.97∶1，预测文字下方使用稳定浅色背景，强制色用点线区分后缀 | 本地已修。含零输入、部分输入、窄屏回退、强制色与减少透明度的浏览器样本，未做实机验收 |
 | AF-035 | src/tools/research_budget.py 与 persistent_web_agent.py | P3 旧摘要只列最先 20 个来源，恢复提示只列最先 12 个。现按问题、缺口、未解决引用及近期读取组织导航。全部已存正文保留，目录分页可调，精确编号回读不再错配章节和旧问题 | 本地离线已修。40 来源、80 次读取中 R23 与 R80 进入恢复提示，未列出的 R05 可回读 |
 | AF-033 | src/application/chat_research_publication.py 与 src/application/answer_claim_binder.py | P2 前 8 条和前 12000 字符导致已读引用被标成未读。保留所有已准入行，严格核实按批选择证据，完整正文只用于本地核对。9、27、32 号来源、末尾条件、同批 16 条引用及跨任务负例通过 | 本地离线已修。原 SQLite 七份正文回放定位到偏移 15089 的参数名，未重新问模型 |
 | AF-029 | src/application/chat_research_publication.py | P2 普通聊天无验证方案时误关思考。现在沿用提供方默认值，研究阻断策略单独保留 | 本地离线已修，未对比真实思考效果与费用 |

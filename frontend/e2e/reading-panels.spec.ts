@@ -101,7 +101,7 @@ test("side reader quotes articles and local video time without sending or upload
   const reader = page.getByRole("region", {name:"边看边聊工作区"});
   await expect(reader).toBeVisible();
   await page.screenshot({path:info.outputPath("side-start.png"), animations:"disabled"});
-  const mobile = info.project.name === "mobile-chromium";
+  const mobile = page.viewportSize()!.width <= 900;
   if (!mobile) {
     expect((await reader.boundingBox())!.x).toBeGreaterThan((await draft.boundingBox())!.x);
     await reader.getByLabel("专注查看").click();
@@ -164,7 +164,7 @@ test("side reader quotes articles and local video time without sending or upload
     requests.push(route.request().url());
     return route.fulfill({contentType:"video/webm", body:Buffer.from(bytes)});
   });
-  if (mobile) await page.getByLabel("打开会话历史").click();
+  if (!await launcher.isVisible()) await page.getByLabel("打开会话历史").click();
   await launcher.click();
   await reader.getByLabel("网页或视频链接").fill(direct);
   await reader.getByRole("button", {name:"打开", exact:true}).click();
