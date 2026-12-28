@@ -7,6 +7,10 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-028 | P2 | 研究终答与通用复测题，见 PROJECT_STATUS §0 | SQLite 将 journal_size_limit 写成无条件文件上界，Python 给了插入后索引表却没直接写出新区间，可能误导运维或漏答 | 独立复核有条件保证和多问覆盖，加入跨题型回归，避免写死站点答案 | open |
+| AF-029 | P2 | src/application/chat_research_publication.py 的 _answer_generation_extra_body | 无验证方案的普通对话也匹配无证据分支，可能意外关闭思考 | 分开验证普通问答和研究阻断时的请求参数与成本，保持本轮原有思考模式 | open |
+| AF-026 | P2 | src/web/safe_http.py、src/news/article_fetcher.py 和检索状态页 | TUN 占位地址或解析失败只显示 unsafe_or_empty_url，用户难区分安全拒绝和网络故障。本机 DoH 仍偶发超时 | 仅提供脱敏诊断，区分解析超时、非公网地址和人机验证，不放行内网或静默更换 DNS | 本机启用应用级 DoH，产品诊断待改 |
+| AF-027 | P2 | src/tools/research_budget.py、src/tools/persistent_web_agent.py | SQLite 原配置 69 次读取仅 3 次可用，48 轮研究调用后才结束，耗时 621 秒 | 失败时提示模型换来源或说明缺口，继续验证重复读取能否转向新证据 | 部分修复。单轮次数限制已取消，8 个独立失败路径不会强停。SQLite 共享余额复测仍触发重复无进展保护，见 §0 |
 | AF-024 | P2 | tools/manage-searxng.ps1 的 retained 容器 | 回滚容器使用 unless-stopped，与主容器同时运行，采样额外占用约 124 MiB | 在保留旧实例时显式禁止自动重启，验证 Docker 重启和回滚 | 本机两实例已停止并保留，管理脚本未改 |
 | AF-022 | P2 | frontend/src/features/answer-ui/AnswerMedia.tsx | 原回答内媒体控件仍设置 anonymous，可能拒绝不带 CORS 头的直链，右栏已验证可播 | 单独验证音频与视频的外站凭据告知、授权、加载和时间点行为后统一 | open |
 | AF-021 | P2 | frontend/vite.config.ts 的 /assets 代理 | vite preview 把构建的入口 JS、CSS 转发到后端，后端关闭时 ECONNREFUSED 并白屏，阻碍独立预览。相同构建由静态服务托管时 6 项通过 | 单独限定 preview.proxy 的后端资源前缀，验证角色图片与构建资源均可读取 | open |
@@ -21,6 +25,7 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-025 | src/application/chat_service.py 与 src/llm_client.py | P1 原 8192 token 导致 SQLite 迁移步骤与 Python 引用截断。Flash 改用提供方窗口并按输入和剩余额度缩放。两题在相同应用 DNS 下均正常结束，保留引用。 | 本地已修，待 CI |
 | AF-023 | README.md、tools/start-study-agent.ps1 | P2 旧默认启动在搜索未就绪时中止，与说明矛盾。默认改为不调用 Docker，增强模式需 -StartSearXNG。移除 PATH 中的 Docker 且 8080 无监听，桌面启动、授权请求与设置页通过 | 本地已修 |
 | AF-015 | ChatRoleSettings.tsx | P2 入口难找且误读为默认外发。ac238225 增加预测设置入口、区分本地与动态，截图复测正确识别 | 本地已修 |
 | AF-016 | DraftPreview.tsx | P2 手机点灰字无效。ac238225 支持触屏点空输入预览，保留已有草稿编辑，手机模拟验证填入未发送 | 本地已修 |
