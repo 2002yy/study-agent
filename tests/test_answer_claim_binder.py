@@ -832,3 +832,72 @@ def test_segment_chars_overflow_is_reported() -> None:
     assert segments == ()
     assert stats["segment_overflow"] is True
     assert stats["overflow_reason"] == "segment_chars"
+
+def test_inline_verification_reselects_pages_for_each_batch():
+    first = "红色通道将在本月关闭。"
+    last = "地下停车场需要事先申请。"
+    rows = tuple(
+        AnswerClaimBindingRow(
+            evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+            url=f"https://docs.example/route/{i}",
+            grounding_text="一般说明。" * 2500 + (first if i == 1 else last if i == 32 else "其他内容。"),
+        ) for i in range(1, 33)
+    )
+    seen = []
+
+    def model(messages):
+        prompt = str(messages[1]["content"])
+        seen.append(prompt)
+        source = "tool_read_1" if len(seen) == 1 else "tool_read_32"
+        return _payload([
+            _segment(ref, "factual", status="asserted", support=(source,))
+            for ref in re.findall(r"\[(s\d+)\] ", prompt)
+        ])
+
+    result = bind_answer_claims(request=_request(first * 16 + last, rows), model_fn=model)
+    assert result.snapshot.status == "validated" and len(seen) == 2
+    assert "[tool_read_32]" not in seen[0] and "[tool_read_32]" in seen[1]
+
+
+def test_strict_quote_cannot_drop_a_condition_or_add_a_short_sentence():
+    body = "The queue is capped at 50 entries only after the cleanup finishes."
+    row = AnswerClaimBindingRow(
+        evidence_id="tool_read_1", claim_id="inline_tool_read", relation="read",
+        url="https://docs.example/queue", grounding_text="Background. " * 1300 + body,
+    )
+
+    def verify(quote):
+        def model(_messages):
+            entry = _segment("s1", "synthesis", status="asserted")
+            entry["support_claims"] = [{
+                "evidence_id": row.evidence_id, "relation": "paraphrase", "source_quote": quote,
+            }]
+            return _payload([entry])
+        return bind_answer_claims(
+            request=_request("清理后队列限制为 50 条。", (row,)), model_fn=model,
+        ).snapshot
+
+    assert verify(body).status == "validated"
+    for bad in ("The queue is capped at 50 entries.", body + " Always.", body.replace("50", "55")):
+        rejected = verify(bad)
+        assert rejected.status == "rejected" and "unverified_source_quote" in rejected.reason
+
+def test_dense_batch_keeps_all_cited_ids_and_exact_compound_terms():
+    from src.application.answer_claim_binder import _inline_batch_rows, _render_context
+
+    rows = tuple(
+        AnswerClaimBindingRow(
+            evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+            url=f"https://docs.example/source/{i}", title="Long title " * 20,
+            anchored_spans=("intro " * 50, "text " * 60),
+            grounding_text="queue size limit. " * 1000 + f"queue_size_limit_{i} only applies after cleanup.",
+        ) for i in range(1, 33)
+    )
+    batch = tuple(f"See queue_size_limit_{i} [reference](https://docs.example/source/{i})."
+                  for i in range(17, 33))
+    selected = _inline_batch_rows(rows, batch)
+    rendered = _render_context(selected)
+    assert len(rendered) <= 16000
+    for i in range(17, 33):
+        assert f"[tool_read_{i}]" in rendered
+        assert f"queue_size_limit_{i} only applies after cleanup." in rendered

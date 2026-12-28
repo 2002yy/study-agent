@@ -486,6 +486,8 @@ def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monke
     assert trace.stop_reason == "repeated_routes"
     assert client.calls == 7
     assert "Repeated effective retrieval routes" in trace.continuity_gap
+    advice = str(client.requests[2]["messages"])
+    assert "status='unread'" in advice and "research_find" in advice
     assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
 
 
@@ -577,6 +579,8 @@ def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monke
     assert docs in first_draft[0] and report not in first_draft[0]
     assert docs in last_draft[0] and report in last_draft[0]
     assert "Measured latency is 20 ms." in last_draft[0]
+    assert "each part of the original request" in last_draft[0]
+    assert "Keep conditional results conditional" in last_draft[0]
     assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}
     assert report in trace.context_block()
     assert docs in trace.context_block()

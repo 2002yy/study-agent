@@ -339,7 +339,19 @@ def diagnostic_tool_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep failure diagnostics without persisting retrieved page content."""
 
     diagnostics: list[dict[str, Any]] = []
-    for call in calls[:20]:
+    # Keep the start and the stop, including the six-round stall window.
+    # The chat failure notice also needs to know whether a read was tried.
+    indices = list(range(min(20, len(calls))))
+    if len(calls) > 20:
+        indices = [*range(10), *range(len(calls) - 10, len(calls))]
+        first_read = next(
+            (i for i, call in enumerate(calls) if isinstance(call, dict) and call.get("name") == "web_read"),
+            None,
+        )
+        if first_read is not None and first_read not in indices:
+            indices[9] = first_read
+    for index in indices:
+        call = calls[index]
         if not isinstance(call, dict):
             continue
         result = call.get("result")
@@ -364,8 +376,23 @@ def diagnostic_tool_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 else 0,
             }
         )
+        if index >= 20:
+            # Previously unrecorded late calls need only routing metadata,
+            # never additional raw arguments, error strings or source text.
+            row = diagnostics[-1]
+            row.update(arguments={}, error="", provider_errors=[])
+            if not re.fullmatch(r"[a-z0-9_]{1,80}", row["name"]):
+                row["name"] = "web_tool"
+            if result.get("cached") and result.get("duplicate"):
+                row.update(status="duplicate", reason="cached_replay")
+            elif row["reason"] not in {
+                "repeated_read_failure", "duplicate_query", "read_in_flight", "search_in_flight",
+            }:
+                row["reason"] = ""
+            if row["status"] not in {"ok", "empty", "failed", "pending", "duplicate", "budget_exhausted"}:
+                row["status"] = "ok" if result.get("ok") else "failed" if result.get("ok") is False else ""
+            continue
         # Semantic fallback details are local validation codes, not source text.
-        # Preserve those codes so persisted traces explain rejected plans.
         detail = result.get("detail")
         if (
             call.get("name") == "research_semantic_fallback"

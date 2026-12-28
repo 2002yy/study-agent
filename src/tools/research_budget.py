@@ -145,6 +145,8 @@ class AutonomousToolBudget:
         self._resumed_searches: dict[str, dict[str, Any]] = {}
         self._searches_in_flight: set[str] = set()
         self._reads_in_flight: set[tuple[tuple[Any, ...], int]] = set()
+        # Attempt-local. Do not carry transient access failures across runs.
+        self._read_failures: dict[tuple[Any, ...], tuple[int, float]] = {}
         self._read_cache: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
         self._sources: dict[str, dict[str, Any]] = {}
         self._source_by_url: dict[str, str] = {}
@@ -941,6 +943,19 @@ class AutonomousToolBudget:
                 reason = "search_in_flight"
             if not reason and read_key is not None and read_key in self._reads_in_flight:
                 reason = "read_in_flight"
+            if not reason and identity:
+                failures, last_failure = self._read_failures.get(identity, (0, 0.0))
+                if failures >= 2 and self._clock() - last_failure < 30:
+                    return {
+                        "ok": False,
+                        "status": "duplicate",
+                        "reason": "repeated_read_failure",
+                        "error": (
+                            "This route failed twice recently. Do not wait or change only max_chars. "
+                            "Try an independent source or a different permitted reader, recall an "
+                            "existing passage, or report the gap if nothing more can be verified."
+                        ),
+                    }
             if not reason:
                 self._tool_calls += 1
                 if name == "web_search":
@@ -997,6 +1012,13 @@ class AutonomousToolBudget:
                     )
 
                     outcome = classify_read_outcome(result)
+                    with self._lock:
+                        if outcome == READ_USABLE:
+                            self._read_failures.pop(identity, None)
+                        elif result.get("status") not in {"pending", "duplicate", "budget_exhausted"}:
+                            now = self._clock()
+                            count, last = self._read_failures.get(identity, (0, 0.0))
+                            self._read_failures[identity] = (count + 1 if now - last < 30 else 1, now)
                     if outcome != READ_FAILED:
                         self._record_read(
                             result,
