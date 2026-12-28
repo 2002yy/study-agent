@@ -61,19 +61,14 @@ def _evidence_rows_present(prepared: Any) -> bool:
 
 
 def _answer_generation_extra_body(prepared: Any) -> dict[str, dict[str, str]] | None:
-    """Return the per-turn generation policy.
+    """Apply the research writer override only to turns with a validation plan.
 
-    ``BLOCK`` (no evidence rows / no attempt budget) disables hidden reasoning;
-    any other gate outcome keeps the production default. This is derived from the
-    same two inputs the release gate uses, so the policy cannot drift away from
-    the gate decision.
-
-    ``RESEARCH_ANSWER_BOUNDED_POLICY=on`` is a diagnostic override (§40c): the
-    gate-pass path also runs the bounded thinking-off policy, because the
-    captured gate-pass answer calls returned empty content with thinking on
-    (reasoning consumed the output budget). Default off: production unchanged.
+    A normal chat has no plan. Its absence must never be taken for a blocked
+    publication decision. Explicit blocked plans keep their bounded draft.
     """
 
+    if prepared.answer_validation is None:
+        return None
     if _answer_attempt_budget(prepared) < 1 or not _evidence_rows_present(prepared):
         return THINKING_DISABLED_EXTRA_BODY
     if _answer_bounded_policy_enabled():

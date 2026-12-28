@@ -234,7 +234,7 @@ def build_system_prompt(
     for filename, content in _select_memory(memory_bundle, context_mode):
         parts.append(f"[Memory: {filename}]\n{content}")
 
-    if rag_context.strip() and "No relevant local documents retrieved" not in rag_context:
+    if rag_context.strip() and rag_context.strip() != "No relevant local documents retrieved.":
         parts.append(
             "[Retrieved local documents]\n"
             "Use these snippets only when they are relevant. Preserve citation numbers when answering.\n"

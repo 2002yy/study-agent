@@ -113,15 +113,24 @@ class WebLookupService:
         # Message-level attachment material: user-provided task material only.
         # It never becomes web evidence and never enters the source block.
         if attachment_material:
+            from src.context_material import select_material
+            from src.application.session_attachment_service import MAX_FILES_PER_THREAD
+
+            # Keep the previous aggregate persistence budget, shared by all
+            # selected files. Live model input is planned separately.
+            excerpts = select_material(
+                attachment_material[:MAX_FILES_PER_THREAD],
+                question=normalized, total=16_000, per_file=4_000,
+            )
             context["attachments"] = [
                 {
                     "attachment_id": str(item.get("attachment_id", "")),
                     "filename": str(item.get("filename", "")),
                     "content_hash": str(item.get("content_hash", "")),
-                    "text": str(item.get("text", ""))[:4_000],
+                    "text": item["text"],
+                    "truncated": item["truncated"],
                 }
-                for item in attachment_material[:4]
-                if str(item.get("text", "")).strip()
+                for item in excerpts
             ]
         context.update(
             {

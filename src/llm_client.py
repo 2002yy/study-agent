@@ -1154,10 +1154,22 @@ def run_tool_loop(
             return evidence
         if context_budget is not None:
             try:
+                working_limit = int(context_budget)
+                if model_sized:
+                    from src.context_material import input_room
+                    from src.llm_context import transcript_chars
+
+                    room = input_room(occupied=tools, reserve_cny=spend_reserve_cny)
+                    if room is not None:
+                        wire_size = _prompt_chars(transcript)
+                        if wire_size > room:
+                            working_limit = min(
+                                working_limit, max(1, transcript_chars(transcript) * room // wire_size),
+                            )
                 stats = compress_working_context(
                     transcript,
                     completed_rounds=_round,
-                    budget=int(context_budget),
+                    budget=working_limit,
                     keep_rounds=context_keep_rounds,
                     state_indexes=state_indexes,
                 )

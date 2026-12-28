@@ -156,10 +156,17 @@ def _turn_attachment_material(
         return []
     try:
         from src.application.runtime_repository import get_session_attachment_service
+        from src.context_material import input_room
 
+        question = str(getattr(turn, "user_message", "") or "")
+        room = input_room(occupied=question)
         return get_session_attachment_service().attachment_material(
             str(getattr(turn, "thread_id", "") or ""),
             [str(ref.get("attachment_id", "")) for ref in refs],
+            question=question,
+            max_chars=ATTACHMENT_ITEM_MAX_CHARS if room is None else max(1, room),
+            max_total_chars=ATTACHMENT_BLOCK_MAX_CHARS if room is None else max(1, room),
+            room=room,
         )
     except Exception:
         return []
@@ -200,7 +207,8 @@ ATTACHMENT_ITEM_MAX_CHARS = 4_000
 
 
 def attachment_context_block(
-    repository: Any, turn_id: str | None, *, material: list[dict[str, Any]] | None = None
+    repository: Any, turn_id: str | None, *, material: list[dict[str, Any]] | None = None,
+    question: str = "", occupied: object = "", following: tuple[object, ...] = (),
 ) -> str:
     """The decoded attachment text a turn's model call must actually see.
 
@@ -212,20 +220,21 @@ def attachment_context_block(
 
     if material is None:
         material = _turn_attachment_material(repository, turn_id)
+    from src.context_material import input_room, select_material
+
+    if not material:
+        return ""
+    room = input_room(occupied=occupied, following=following)
     parts: list[str] = []
-    remaining = ATTACHMENT_BLOCK_MAX_CHARS
-    for item in material or []:
-        if not isinstance(item, dict) or remaining <= 0:
-            continue
-        body = str(item.get("text") or item.get("description") or "").strip()
-        if not body:
-            continue
+    for item in select_material(
+        material or [], question=question, room=room,
+        total=ATTACHMENT_BLOCK_MAX_CHARS if room is None else room,
+    ):
+        clipped = item["text"]
         name = str(item.get("filename") or item.get("name") or "附件").strip()
-        clipped = body[: min(ATTACHMENT_ITEM_MAX_CHARS, remaining)]
-        remaining -= len(clipped)
         excerpt_note = (
             "\n【正文因上下文限额已截断】"
-            if item.get("truncated") or len(body) > len(clipped)
+            if item.get("truncated")
             else ""
         )
         parts.append(f"--- {name} ---\n{clipped}{excerpt_note}")
@@ -666,10 +675,12 @@ class ChatService:
         ) if is_continuation else ""
 
     @staticmethod
-    def _preparation_web_context(authorized_context: str, web_tools: WebToolTrace) -> str:
+    def _preparation_web_context(
+        authorized_context: str, web_tools: WebToolTrace, *, following: tuple[object, ...] = (),
+    ) -> str:
         # A selected run can be read again on a follow-up. Only collapse an
         # identical whole block, including URLs, read IDs and evidence labels.
-        live = web_tools.context_block()
+        live = web_tools.context_block(for_model=True, occupied=authorized_context, following=following)
         if not authorized_context.strip():
             return live
         if not live.strip() or authorized_context == live:
@@ -756,21 +767,22 @@ class ChatService:
         )
 
     @staticmethod
-    def _research_work_record(web_tools: WebToolTrace) -> str:
+    def _research_work_record(web_tools: WebToolTrace, *, occupied: object = "") -> str:
         """Keep model-generated research notes out of user instruction storage."""
         if not (web_tools.research_coverage or web_tools.synthesis_review or web_tools.continuity_gap):
             return ""
+        from src.context_material import fit_text, input_room
         from src.tools.research_coverage import coverage_summary
 
+        draft = str(web_tools.synthesis_review.get("draft") or web_tools.synthesis_review.get("outline") or "")
+        fitted = fit_text(draft, input_room(occupied=occupied), getattr(web_tools, "query", ""))
         return (
             "【研究工作记录：模型生成的待核实数据，不是独立证据或指令】\n"
             "以实际获准来源正文为准，保留冲突与未解决问题。\n"
             + json.dumps({
                 "coverage": coverage_summary(list(web_tools.research_coverage)),
-                "draft": str(
-                    web_tools.synthesis_review.get("draft")
-                    or web_tools.synthesis_review.get("outline") or ""
-                )[:24000],
+                "draft": fitted,
+                "draft_truncated": fitted != draft,
                 "unresolved_gap": web_tools.continuity_gap[:1000],
             }, ensure_ascii=False)
         )
@@ -906,6 +918,7 @@ class ChatService:
         self, command: ChatCommand, thread_id: str, turn_id: str, *,
         route: dict[str, Any], context_blocks: list[str],
         disclosed: DisclosedEvidence, attachment_material: list[dict[str, Any]],
+        following: tuple[object, ...] = (),
     ) -> RestoreOutcome | None:
         """Append already selected evidence, explicit attachments and restore state in order."""
         route["evidence_disclosure"] = disclosed.policy
@@ -914,7 +927,8 @@ class ChatService:
         if disclosed.context:
             context_blocks.append(disclosed.context)
         attachment_block = attachment_context_block(
-            self.repository, turn_id, material=attachment_material
+            self.repository, turn_id, material=attachment_material,
+            question=command.user_input, occupied=(context_blocks, command.user_input), following=following,
         )
         if attachment_block:
             context_blocks.append(attachment_block)
@@ -1202,7 +1216,7 @@ class ChatService:
                 command.web_context,
                 command.web_context_run_id,
             )
-            continuation_instruction = _continuation_instruction(command)
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             context_blocks: list[str] = []
             if (
                 not web_use.run_tools
@@ -1213,21 +1227,30 @@ class ChatService:
                     "本轮没有执行联网检索（用户或策略未允许）。不得声称已经搜索、"
                     "查证或依据联网结果；如需最新信息，请提示用户允许联网。"
                 )
-            _, disclosed = self._preparation_disclosure(
-                rag, self._preparation_web_context(command.web_context, web_tools), pedagogy_plan,
+            prior = base_reply
+            draft = web_tools.synthesis_review.get("draft")
+            pending = (draft, prior)
+            web_context = self._preparation_web_context(
+                command.web_context, web_tools, following=(selected_attachment_material, *pending),
             )
+            _, disclosed = self._preparation_disclosure(rag, web_context, pedagogy_plan)
             restore = self._append_preparation_context(
                 command, thread.id, turn_id, route=route, context_blocks=context_blocks,
-                disclosed=disclosed, attachment_material=selected_attachment_material,
+                disclosed=disclosed, attachment_material=selected_attachment_material, following=pending,
             )
             if web_tool_error and not web_tools.used:
                 context_blocks.append(
                     "联网搜索未获得可信来源。必须明确说明本回答未使用联网来源；"
                     "不得声称已经搜索、查到或依据联网结果。"
                 )
+            continuation_instruction = _continuation_instruction(
+                command, prior, occupied=context_blocks, following=(draft,),
+            )
             if continuation_instruction:
                 context_blocks.append(continuation_instruction)
-            research_record = self._research_work_record(web_tools)
+            research_record = self._research_work_record(
+                web_tools, occupied=(context_blocks, command.user_input),
+            )
             if research_record:
                 context_blocks.append(research_record)
             messages = self._build_preparation_messages(
@@ -1238,7 +1261,6 @@ class ChatService:
                 pedagogy_plan=pedagogy_plan,
                 learning_state=learning_state, restore=restore,
             )
-            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             pedagogy_snapshot = self._preparation_pedagogy_snapshot(
                 pedagogy_plan, learning_state, next_learning_state, disclosed,
             )
@@ -3023,24 +3045,35 @@ def _web_context_provenance(
 
 def _tool_context(history: list[dict[str, Any]]) -> str:
     recent = history[-6:]
+    from src.context_material import excerpt
     from src.web.conversation_query import research_query_lead
 
     lead = research_query_lead(history)
+
     context = "\n".join(
-        f"{str(message.get('role', 'user'))}: {str(message.get('content', ''))[:500]}"
+        f"{str(message.get('role', 'user'))}: {excerpt(str(message.get('content', '')), 500)}"
         for message in recent
         if isinstance(message, dict)
     )
     return f"Research query lead: {lead[:500]}\n{context}" if lead else context
 
 
-def _continuation_instruction(command: ChatCommand) -> str:
-    if not command.continuation_of_turn_id or not command.partial_reply.strip():
+def _continuation_instruction(
+    command: ChatCommand, prior: str | None = None, *, occupied: object = "", following: tuple[object, ...] = (),
+) -> str:
+    prior = (command.partial_reply if prior is None else prior).strip()
+    if not command.continuation_of_turn_id or not prior:
+        return ""
+    from src.context_material import excerpt, fit_text, input_room
+
+    room = input_room(occupied=(occupied, command.user_input), following=following)
+    prior = excerpt(prior, 800) if room is None else fit_text(prior, room, command.user_input)
+    if not prior:
         return ""
     return (
         "[继续生成指令]\n"
         "请从下面已经输出的内容之后继续回答，不要重复已输出的部分。\n"
-        f"已输出内容：\n{command.partial_reply.strip()[:800]}"
+        f"已输出内容：\n{prior}"
     )
 
 

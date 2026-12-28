@@ -535,6 +535,8 @@ class SessionAttachmentService:
         max_chars: int = 4_000,
         max_attachments: int = MAX_FILES_PER_THREAD,
         max_total_chars: int = 12_000,
+        question: str = "",
+        room: int | None = None,
     ) -> list[dict[str, Any]]:
         """Bounded extracted text for exactly the selected attachments.
 
@@ -545,10 +547,8 @@ class SessionAttachmentService:
         wanted = list(dict.fromkeys(str(item) for item in attachment_ids))[:max_attachments]
         if not wanted:
             return []
-        # Preserve a bounded excerpt of *every* selected file. The old default
-        # of four files silently discarded the fifth even though the composer
-        # and durable binding allowed up to ten per thread.
-        per_item_chars = min(max_chars, max_total_chars // len(wanted))
+        from src.context_material import select_material
+
         try:
             index = load_rag_index(self.temp_index_path)
         except FileNotFoundError:
@@ -576,11 +576,12 @@ class SessionAttachmentService:
                     "attachment_id": attachment.id,
                     "filename": attachment.filename,
                     "content_hash": attachment.content_hash,
-                    "text": text[:per_item_chars],
-                    "truncated": len(text) > per_item_chars,
+                    "text": text,
                 }
             )
-        return material
+        return select_material(
+            material, question=question, total=max_total_chars, per_file=max_chars, room=room,
+        )
 
     def attachment_ids_in_results(
         self, results: list[RagSearchResult]

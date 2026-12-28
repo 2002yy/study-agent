@@ -837,7 +837,20 @@ class WebToolTrace:
     def used(self) -> bool:
         return bool(self.admitted_calls())
 
-    def context_block(self) -> str:
+    def _stored_review(self) -> dict[str, Any]:
+        """A compact audit copy must not truncate the live writer's input."""
+        from src.context_material import excerpt
+
+        review = dict(self.synthesis_review)
+        draft = review.get("draft")
+        if isinstance(draft, str) and len(draft) > 48000:
+            review["draft"] = excerpt(draft, 48000)
+            review["draft_truncated"] = True
+        return review
+
+    def context_block(
+        self, *, for_model: bool = False, occupied: object = "", following: tuple[object, ...] = (),
+    ) -> str:
         evidence_calls = self.admitted_calls()
         if not evidence_calls:
             return ""
@@ -848,17 +861,33 @@ class WebToolTrace:
             for ref in item.get("evidence_refs", [])
             if isinstance(ref, str)
         ]
-        return assemble_answer_evidence(
-            evidence_calls,
-            query=self.query,
-            priority_refs=priorities,
-            limit=_env_int(
-                "WEB_TOOL_CONTEXT_MAX_CHARS",
-                30000,
-                minimum=5000,
-                maximum=100000,
-            ),
+        limit = _env_int("WEB_TOOL_CONTEXT_MAX_CHARS", 30000, minimum=5000, maximum=100000)
+        room = None
+        if for_model:
+            from src.context_material import input_room
+            from src.env_config import optional_limit
+
+            room = input_room(occupied=(occupied, self.query), following=following)
+            if room is not None:
+                configured = optional_limit("WEB_TOOL_CONTEXT_MAX_CHARS", minimum=5000)
+                limit = min(configured or room, room)
+        block = assemble_answer_evidence(
+            evidence_calls, query=self.query, priority_refs=priorities, limit=limit,
         )
+        if room is not None:
+            from src.llm_spend_guard import serialized_request_chars
+
+            size = serialized_request_chars(block)
+            while size > room and limit > 1000:
+                # Reallocate per source rather than cutting a citation in half.
+                limit = max(1000, min(limit * 9 // 10, len(block) * room // size))
+                block = assemble_answer_evidence(
+                    evidence_calls, query=self.query, priority_refs=priorities, limit=limit,
+                )
+                size = serialized_request_chars(block)
+            if size > room:
+                return ""
+        return block
 
     def to_dict(self) -> dict[str, Any]:
         display_calls = trusted_tool_calls(
@@ -988,7 +1017,7 @@ class WebToolTrace:
             ],
             "continuity_gap": self.continuity_gap,
             "research_coverage": [dict(item) for item in self.research_coverage],
-            "synthesis_review": dict(self.synthesis_review),
+            "synthesis_review": self._stored_review(),
             "usage": dict(self.usage),
             "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),
