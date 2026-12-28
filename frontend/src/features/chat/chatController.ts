@@ -800,7 +800,7 @@ export function useChatController(options: ControllerOptions) {
         // Another tab may already have claimed or completed this same turn.
         const detail = await loadSessionDetail(activeSessionId).catch(() => null);
         if (!isOwned()) return;
-        if (detail?.session_id === activeSessionId) applySessionDetail(detail, true);
+        if (detail?.session_id === activeSessionId) applySessionDetail(detail, "refresh");
         else setMessages(historyBase);
         if (detail?.turns?.[detail.turns.length - 1]?.status !== "completed") options.setOperationError(message);
         return;
@@ -924,7 +924,7 @@ export function useChatController(options: ControllerOptions) {
       if (sessionEpoch.current !== epoch || sendingRef.current) return;
       if (detail?.session_id === sessionId &&
           detail.turns?.some(turn => turn.turn_id === saved && turn.status === "completed")) {
-        applySessionDetail(detail, true);
+        applySessionDetail(detail, "refresh");
       } else retain("回答已保存，请重新打开会话查看。");
       return;
     }
@@ -997,7 +997,10 @@ export function useChatController(options: ControllerOptions) {
     }
   };
 
-  const applySessionDetail = (detail: SessionDetailResponse, keepComposer = false) => {
+  const applySessionDetail = (
+    detail: SessionDetailResponse,
+    mode: "switch" | "hydrate" | "refresh" = "switch",
+  ) => {
     const restoredMessages = detail.messages.filter(
       (message) => message.role === "user" || message.role === "assistant"
     );
@@ -1137,7 +1140,7 @@ export function useChatController(options: ControllerOptions) {
         tail.user_message.trimStart().startsWith("请深度研究：")) {
       followAnswer({ sessionId: detail.session_id, turnId: tail.turn_id, operationId: tail.operation_id });
     }
-    if (keepComposer) {
+    if (mode === "refresh") {
       // A passive refresh must not discard a draft, attachments or settings.
       if (tail?.status === "completed" && tail.assistant_message) setRestoredAnswerId(tail.turn_id);
       if (tail?.status === "failed" || (tail?.status === "interrupted" && !tail.assistant_message && !restoredResearchRunId)) {
@@ -1154,7 +1157,9 @@ export function useChatController(options: ControllerOptions) {
       options.setKeepCurrentRole(restoredSettings.keepCurrentRole);
     }
     options.setConversationInstruction(detail.conversation_instruction ?? "");
-    options.setInput("");
+    // During startup the composer already belongs to this session. A late
+    // response must not erase text the user entered while it was loading.
+    if (mode === "switch") options.setInput("");
     options.clearChatArtifacts();
   };
 
@@ -1164,7 +1169,7 @@ export function useChatController(options: ControllerOptions) {
     answerReader.current = controller;
     setWaitingAnswer(owner);
     observeResearchAnswer(owner, controller.signal, (detail) => {
-      if (detail) applySessionDetail(detail, true);
+      if (detail) applySessionDetail(detail, "refresh");
       else {
         stopReadingAnswer();
         options.setOperationError("未能确认原回答的状态，请重新打开会话查看。");
@@ -1183,7 +1188,7 @@ export function useChatController(options: ControllerOptions) {
       const detail = await loadSessionDetail(sessionId);
       if (!mounted.current || epoch !== sessionEpoch.current) return;
       if (detail.session_id !== sessionId) throw new Error("返回的会话与当前选择不符");
-      applySessionDetail(detail);
+      applySessionDetail(detail, hydrate ? "hydrate" : "switch");
     } catch (error) {
       if (!mounted.current || epoch !== sessionEpoch.current) return;
       if (!hydrate) options.setOperationError(
