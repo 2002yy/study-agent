@@ -8,10 +8,10 @@
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | AF-032 | P2 | src/wechat_generator.py 的本地资料判断 | 资料正文引用英文空结果提示时，微信生成分支可能整块丢掉有效资料。主聊天已改为完整匹配 | 复用空结果判定，加混合正文与真正空结果对照 | open，静态检查，未跑微信 |
-| AF-033 | P2 | src/application/chat_research_publication.py 的 _tool_read_validation_plan 与 src/application/answer_claim_binder.py | 终答能读到更多来源，但校验计划只取前 8 条，单条定位正文取前 12000 字符。后排来源及较晚段落可能无法核实 | 按已准入来源与关键主张选择原文窗口，分批验证，覆盖第 9 条及尾段。保留来源归属、引用定位和校验成本保护 | open，静态检查，待反例与专项验证 |
-| AF-028 | P2 | 研究终答与通用复测题，见 PROJECT_STATUS §0 | SQLite 将 journal_size_limit 写成无条件文件上界，Python 给了插入后索引表却没直接写出新区间，可能误导运维或漏答 | 独立复核有条件保证和多问覆盖，加入跨题型回归，避免写死站点答案 | open |
+| AF-034 | P3 | src/application/chat_service.py 的 _delivery_sources | 核实失败时的来源展示仍取前 8 个公开网址。常规回答已可引用后排来源，草稿展示可能遗漏实际引用页 | 保留紧凑展示，按回答实际引用优先并支持展开，继续排除私有网址 | open，静态检查，仅降级展示 |
+| AF-028 | P2 | 研究终答与通用复测题，见 PROJECT_STATUS §0 | SQLite 将 journal_size_limit 写成无条件文件上界，Python 给了插入后索引表却没直接写出新区间，可能误导运维或漏答 | 独立复核有条件保证和多问覆盖，加入跨题型回归，避免写死站点答案 | 离线部分修复。草稿与终答增加多问检查和条件约束，严格核实拒绝截掉条件的引文与翻转数值边界的直接引文。普通模式不做逐句语义核实，待独立真实任务复测 |
 | AF-026 | P2 | src/web/safe_http.py、src/news/article_fetcher.py 和检索状态页 | TUN 占位地址或解析失败只显示 unsafe_or_empty_url，用户难区分安全拒绝和网络故障。本机 DoH 仍偶发超时 | 仅提供脱敏诊断，区分解析超时、非公网地址和人机验证，不放行内网或静默更换 DNS | 本机启用应用级 DoH，产品诊断待改 |
-| AF-027 | P2 | src/tools/research_budget.py、src/tools/persistent_web_agent.py | SQLite 原配置 69 次读取仅 3 次可用，48 轮研究调用后才结束，耗时 621 秒 | 失败时提示模型换来源或说明缺口，继续验证重复读取能否转向新证据 | 部分修复。单轮次数限制已取消，8 个独立失败路径不会强停。SQLite 共享余额复测仍触发重复无进展保护，见 §0 |
+| AF-027 | P2 | src/tools/research_budget.py、src/tools/persistent_web_agent.py | SQLite 原配置 69 次读取仅 3 次可用，48 轮研究调用后才结束，耗时 621 秒 | 失败时提示模型换来源或说明缺口，继续验证重复读取能否转向新证据 | 部分修复。单轮次数限制已取消，8 个独立失败路径不会强停。同读法近期连续两次失败后暂停 30 秒，可换来源和读法。首次重复即提示目录与已读材料。旧 SQLite 共 56 次工具调用仅留前 20 条诊断，无法确认尾段是否属于同类失败。现保留首尾，待动态复测 |
 | AF-024 | P2 | tools/manage-searxng.ps1 的 retained 容器 | 回滚容器使用 unless-stopped，与主容器同时运行，采样额外占用约 124 MiB | 在保留旧实例时显式禁止自动重启，验证 Docker 重启和回滚 | 本机两实例已停止并保留，管理脚本未改 |
 | AF-022 | P2 | frontend/src/features/answer-ui/AnswerMedia.tsx | 原回答内媒体控件仍设置 anonymous，可能拒绝不带 CORS 头的直链，右栏已验证可播 | 单独验证音频与视频的外站凭据告知、授权、加载和时间点行为后统一 | open |
 | AF-021 | P2 | frontend/vite.config.ts 的 /assets 代理 | vite preview 把构建的入口 JS、CSS 转发到后端，后端关闭时 ECONNREFUSED 并白屏，阻碍独立预览。相同构建由静态服务托管时 6 项通过 | 单独限定 preview.proxy 的后端资源前缀，验证角色图片与构建资源均可读取 | open |
@@ -26,6 +26,7 @@
 
 | ID | 位置 | 发现与处理 | 状态 |
 | --- | --- | --- | --- |
+| AF-033 | src/application/chat_research_publication.py 与 src/application/answer_claim_binder.py | P2 前 8 条和前 12000 字符导致已读引用被标成未读。保留所有已准入行，严格核实按批选择证据，完整正文只用于本地核对。9、27、32 号来源、末尾条件、同批 16 条引用及跨任务负例通过 | 本地离线已修。原 SQLite 七份正文回放定位到偏移 15089 的参数名，未重新问模型 |
 | AF-029 | src/application/chat_research_publication.py | P2 普通聊天无验证方案时误关思考。现在沿用提供方默认值，研究阻断策略单独保留 | 本地离线已修，未对比真实思考效果与费用 |
 | AF-030 | src/tools/persistent_web_agent.py 与 src/application/chat_service.py、policy_chat_service.py | P2 草稿的 24000/48000 截断与正式路径遗漏。实时工作记录按可用空间传给终答，注明待核实，保存副本仍有界。35000 字符后的条件进入写作请求，未当作校验证据 | 本地离线已修，未证明影响此前三题 |
 | AF-031 | src/application/chat_service.py、session_attachment_service.py 与 web_lookup_service.py | P2 直接拼接 4 份各 4004 字符时第 4 份缺席。正常上传原有均分，但只留开头，恢复另有前 4 份限制和键名错位。现按问题和容量分配各份节选，恢复测试覆盖 10 份、空选择及跨会话和消息隔离 | 本地离线已修，超长文件仍是节选，未新增按页读取 |
