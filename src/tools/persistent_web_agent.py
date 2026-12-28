@@ -518,7 +518,7 @@ def _resume_plan(
 
 
 def _continuation_block(
-    plan: _ResumePlan, gate: AutonomousToolBudget
+    plan: _ResumePlan, gate: AutonomousToolBudget, *, question: str = ""
 ) -> str:
     """Prompt block that tells the model where the interrupted task stopped."""
 
@@ -537,12 +537,10 @@ def _continuation_block(
         f"Previous attempt stopped: {plan.stop_reason or 'interrupted'}.",
         gate.task_state_line(),
         coverage_summary(gate.coverage_snapshot()),
-        gate.source_state_line(),
+        gate.source_state_line(question=question, gap=plan.last_gap),
         gate.catalog_summary(),
         (
-            "The stored reads are leads from the same task; do not cite "
-            "them as this attempt's new evidence unless they still answer "
-            "the question."
+            "Stored reads from a different question are leads only, not current evidence."
             if not plan.same_question
             else "Stored reads belong to this task; reopen them by read_id."
         ),
@@ -598,7 +596,7 @@ def _research_messages(
     system_prompt = (
         f"{_TOOL_SYSTEM_PROMPT.replace('When research is sufficient, reply exactly TOOL_RESEARCH_COMPLETE.', '')}\n"
         f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
-        f"{platform_map_instruction()}\n"
+        f"{platform_map_instruction(compact=True)}\n"
         f"Research mode: {'deep' if deep else 'standard'}.\n"
         f"Research deadline: {int(budget.max_seconds)} seconds. Decide when the evidence "
         "is sufficient. Do not fill a quota. If a read fails, choose a different "
@@ -608,9 +606,11 @@ def _research_messages(
     )
     from src.context_material import excerpt, fit_text, input_room
 
+    continuation = _continuation_block(plan, gate, question=query)
+    request = f"{continuation}User request:\n{user_input}"
     context_block = str(conversation_context or "").strip()
     if context_block:
-        room = input_room(occupied=(system_prompt, user_input), following=(attachment_material,))
+        room = input_room(occupied=(system_prompt, request), following=(attachment_material,))
         context_block = (
             excerpt(context_block, 7000, query) if room is None
             else fit_text(context_block, room, query)
@@ -620,18 +620,12 @@ def _research_messages(
             "constraints; use it to shape the research, never as external "
             "evidence):\n" + context_block
         )
-    attachment_block = attachment_prompt_block(attachment_material, question=query, occupied=(system_prompt, user_input))
+    attachment_block = attachment_prompt_block(attachment_material, question=query, occupied=(system_prompt, request))
     if attachment_block:
         system_prompt += "\n\n" + attachment_block
     return [
         {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": (
-                f"{_continuation_block(plan, gate)}"
-                f"User request:\n{user_input}"
-            ),
-        },
+        {"role": "user", "content": request},
     ]
 
 
@@ -1044,7 +1038,10 @@ class _AutonomousExecution:
     def continuity_snapshot(self) -> dict[str, Any]:
         from src.context_material import excerpt
 
-        snapshot = {**self.gate.continuity_state(), "question": self.query}
+        snapshot = self.gate.continuity_state(
+            question=self.query, gap=str(self.stop.get("completion_gap") or "")
+        )
+        snapshot["question"] = self.query
         if self.supplement_rounds:
             snapshot["supplement_rounds"] = self.supplement_rounds
         snapshot["research_stop"] = {

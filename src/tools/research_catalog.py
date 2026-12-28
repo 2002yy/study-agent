@@ -17,7 +17,7 @@ RESEARCH_CATALOG_TOOL = {
     "function": {
         "name": "research_catalog",
         "description": (
-            "Inspect all attempted search routes, discovered candidate URLs, "
+            "Inspect platform directions, attempted search routes, candidate URLs, "
             "and stored read identities, including records omitted from the "
             "short progress summary. Filter by keyword or status; use offset "
             "and next_offset to page. This is local, not another network search. "
@@ -27,11 +27,14 @@ RESEARCH_CATALOG_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                "view": {"type": "string", "enum": ["searches", "candidates", "reads"]},
+                "view": {"type": "string", "enum": ["searches", "candidates", "reads", "platforms"]},
                 "query": {"type": "string", "description": "Filter metadata by substring."},
                 "status": {"type": "string", "description": "Filter status, e.g. unread, usable, failed."},
                 "offset": {"type": "integer", "minimum": 0},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 30},
+                "limit": {
+                    "type": "integer", "minimum": 1,
+                    "description": "Default 12. Request more rows if useful; check next_offset for overflow.",
+                },
             },
             "required": ["view"],
             "additionalProperties": False,
@@ -44,7 +47,9 @@ def _text(value: Any, limit: int = 500) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def page_rows(rows: list[dict[str, Any]], arguments: dict[str, Any]) -> dict[str, Any]:
+def page_rows(
+    rows: list[dict[str, Any]], arguments: dict[str, Any], *, room: int | None = None
+) -> dict[str, Any]:
     """Page stable metadata, never silently substitute a different view."""
     query = _text(arguments.get("query")).casefold()
     status = _text(arguments.get("status")).casefold()
@@ -55,15 +60,38 @@ def page_rows(rows: list[dict[str, Any]], arguments: dict[str, Any]) -> dict[str
     ]
     try:
         offset = max(0, int(arguments.get("offset", 0)))
-        limit = max(1, min(30, int(arguments.get("limit", 12))))
-    except (TypeError, ValueError):
+        limit = max(1, int(arguments.get("limit", 12)))
+    except (TypeError, ValueError, OverflowError):
         return {"ok": False, "error": "invalid offset or limit"}
-    page = filtered[offset:offset + limit]
-    return {
-        "ok": True, "kind": "research_catalog", "total": len(filtered),
-        "offset": offset, "items": page,
-        "next_offset": offset + len(page) if offset + len(page) < len(filtered) else None,
-    }
+    total = len(filtered)
+
+    def response(size: int) -> dict[str, Any]:
+        end = offset + size
+        return {
+            "ok": True, "kind": "research_catalog", "total": total,
+            "offset": offset, "items": filtered[offset:end],
+            "next_offset": end if end < total else None,
+        }
+
+    if room is None:
+        return response(min(limit, 30))
+    from src.llm_spend_guard import serialized_request_chars
+
+    # Charge the entire envelope and only emit whole rows. A cursor must advance.
+    size = min(limit, max(0, total - offset))
+    page = response(size)
+    if not size or serialized_request_chars(page) <= room:
+        return page
+    low, high = 0, size - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if serialized_request_chars(response(mid)) <= room:
+            low = mid
+        else:
+            high = mid - 1
+    if not low:
+        return {"ok": False, "status": "budget_exhausted", "reason": "catalog_context"}
+    return response(low)
 
 
 class ResearchCatalog:
@@ -123,6 +151,7 @@ class ResearchCatalog:
                 "url": url, "title": _text(result.get("title"), 300),
                 "source_id": str(result.get("source_id") or ""),
                 "read_id": read_id, "status": status,
+                **({"cross_task": True, "answer_eligible": False} if result.get("cross_task") else {}),
                 "mode": _text(arguments.get("mode") or "auto"),
                 "start_seconds": arguments.get("start_seconds"),
                 "video_seconds": arguments.get("video_seconds"),
@@ -148,8 +177,15 @@ class ResearchCatalog:
                          "read_id": read_id},
                     )
 
-    def inspect(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def inspect(self, arguments: dict[str, Any], *, room: int | None = None) -> dict[str, Any]:
         view = arguments.get("view")
+        if view == "platforms":
+            from src.web.site_pool import platform_directions
+
+            return page_rows([
+                {"key": key, "label": label, "topic": topic, "capability": method}
+                for key, label, topic, method in platform_directions()
+            ], arguments, room=room)
         if view == "searches":
             rows = list(self.searches)
         elif view == "reads":
@@ -167,5 +203,5 @@ class ResearchCatalog:
                 for key, item in self.candidates.items()
             ]
         else:
-            return {"ok": False, "error": "view must be searches, candidates or reads"}
-        return page_rows(rows, arguments)
+            return {"ok": False, "error": "view must be searches, candidates, reads or platforms"}
+        return page_rows(rows, arguments, room=room)

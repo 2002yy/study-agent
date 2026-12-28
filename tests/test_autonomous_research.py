@@ -634,6 +634,35 @@ def test_research_recall_survives_an_exhausted_read_quota():
     assert recalled["cached"] is True
 
 
+def test_resume_index_tracks_open_questions_and_keeps_prior_leads_out_of_live_cache():
+    def execute(_name, arguments):
+        return {"ok": True, "url": arguments["url"], "content": "fresh body " * 100}
+
+    gate = _budget_for(execute)
+    calls = []
+    for i in range(1, 28):
+        url = f"https://example.org/{i}"
+        calls.append({
+            "name": "web_read", "arguments": {"url": url},
+            "result": {"read_id": f"R{i:02}", "source_id": f"S{i:02}", "ok": True,
+                       "url": url, "title": "升级说明" if i == 4 else "Docs",
+                       "content": "stored body " * 100},
+        })
+    calls[0]["cross_task"] = True
+    old = {**calls[0], "result": {**calls[0]["result"], "read_id": "R02", "content": "old " * 100}}
+    assert gate.seed_from_calls([old, *calls]) == 27
+    gate.seed_coverage([{"id": "gap", "question": "pending", "assessment": "check references",
+                         "status": "conflicting", "evidence_refs": ["R03"]}])
+    line = gate.source_state_line(gap="怎么升级")
+    assert "R03" in line and "R04" in line and "R27" in line
+    assert gate("research_recall", {"read_id": "R02"})["content"].startswith("stored")
+    assert gate.hydrate_calls([old])[0]["result"]["content"].startswith("old")
+    assert gate("research_recall", {"read_id": "R01"})["answer_eligible"] is False
+    found = gate("research_find", {"query": "stored", "read_id": "R01"})
+    assert found["items"][0]["answer_eligible"] is False
+    assert gate("web_read", calls[0]["arguments"])["content"].startswith("fresh")
+
+
 def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
     contents = {
         "https://docs.example/page#install": "install section: run the installer. " * 60,
@@ -673,6 +702,11 @@ def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
     exact = gate("research_recall", {"read_id": "R02"})
     assert exact["read_id"] == "R02"
     assert "upgrade section" in exact["content"]
+    assert exact["url"].endswith("#upgrade")
+    for args in ({"read_id": "R99", "source_id": "S01"}, {"read_id": "R02", "source_id": "S02"},
+                 {"read_id": "R99", "query": "installer"}):
+        missing = gate("research_recall", args)
+        assert not missing["ok"] and "content" not in missing
 
     listed = gate("research_recall", {"source_id": "S01"})
     assert [read["read_id"] for read in listed["reads"]] == ["R01", "R02"]
@@ -850,6 +884,27 @@ def test_parallel_admission_never_overspends_kind_quota(name, quota):
     assert sum(row.get("reason") == quota for row in results) == 13
     assert gate.snapshot()["tool_calls"] == 3
     assert gate.snapshot()["reads" if name == "web_read" else "searches"] == 3
+
+
+def test_model_can_expand_catalog_within_remaining_room_and_continue_at_exact_boundary():
+    from src.llm_spend_guard import serialized_request_chars
+
+    gate = _budget_for(lambda *_: None)
+    args = {"view": "platforms", "limit": 1000}
+    gate.recall_room = lambda: 1_000_000
+    full = gate("research_catalog", args)
+    assert len(full["items"]) == full["total"] > 30 and full["next_offset"] is None
+    assert len(gate("research_catalog", {"view": "platforms"})["items"]) == 12
+    room = serialized_request_chars(gate("research_catalog", {**args, "limit": 37}))
+    gate.recall_room = lambda: room
+    first = gate("research_catalog", args)
+    assert first["next_offset"] == 37 and serialized_request_chars(first) <= room
+    second = gate("research_catalog", {**args, "offset": first["next_offset"]})
+    assert first["items"] + second["items"] == full["items"][:second["next_offset"]]
+    gate.recall_room = lambda: 1
+    assert gate("research_catalog", args)["reason"] == "catalog_context"
+    gate.recall_room = lambda: None
+    assert gate("research_catalog", args)["next_offset"] == 30
 
 
 def test_catalog_recovers_old_candidates_without_network_or_read_quota():

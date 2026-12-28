@@ -63,6 +63,7 @@ def find_passages(reads: list[dict[str, Any]], arguments: dict[str, Any]) -> dic
                 items.append({
                     "source_id": read.get("source_id"),
                     "read_id": read.get("read_id"),
+                    **({"cross_task": True, "answer_eligible": False} if read.get("cross_task") else {}),
                     "url": read.get("url"),
                     "mode": read.get("mode"),
                     "start_seconds": read.get("start_seconds"),
