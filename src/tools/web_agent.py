@@ -850,7 +850,10 @@ class WebToolTrace:
 
     def context_block(
         self, *, for_model: bool = False, occupied: object = "", following: tuple[object, ...] = (),
+        projected: dict[tuple[str, str], str] | None = None, reserve_cny: float = 0.0,
     ) -> str:
+        if projected is not None:
+            projected.clear()
         evidence_calls = self.admitted_calls()
         if not evidence_calls:
             return ""
@@ -867,12 +870,12 @@ class WebToolTrace:
             from src.context_material import input_room
             from src.env_config import optional_limit
 
-            room = input_room(occupied=(occupied, self.query), following=following)
+            room = input_room(occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny)
             if room is not None:
                 configured = optional_limit("WEB_TOOL_CONTEXT_MAX_CHARS", minimum=5000)
                 limit = min(configured or room, room)
         block = assemble_answer_evidence(
-            evidence_calls, query=self.query, priority_refs=priorities, limit=limit,
+            evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
         )
         if room is not None:
             from src.llm_spend_guard import serialized_request_chars
@@ -882,10 +885,12 @@ class WebToolTrace:
                 # Reallocate per source rather than cutting a citation in half.
                 limit = max(1000, min(limit * 9 // 10, len(block) * room // size))
                 block = assemble_answer_evidence(
-                    evidence_calls, query=self.query, priority_refs=priorities, limit=limit,
+                    evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
                 )
                 size = serialized_request_chars(block)
             if size > room:
+                if projected is not None:
+                    projected.clear()
                 return ""
         return block
 

@@ -579,6 +579,8 @@ def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monke
     assert docs in first_draft[0] and report not in first_draft[0]
     assert docs in last_draft[0] and report in last_draft[0]
     assert "Measured latency is 20 ms." in last_draft[0]
+    assert str(client.requests[-1]["messages"]).count("Measured latency is 20 ms.") == 1
+    assert "Measured latency is 20 ms." in trace.context_block()
     assert "each part of the original request" in last_draft[0]
     assert "Keep conditional results conditional" in last_draft[0]
     assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}

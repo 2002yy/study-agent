@@ -6,7 +6,9 @@ threshold compaction and Codex's history compaction solve the same problem.
 This implementation stays deterministic:
 
 * the original system/user messages are never rewritten;
-* the transcript is compressed only after it crosses the caller's budget;
+* autonomous research removes superseded states and duplicate passages
+  on the wire without changing the source transcript;
+* lossy compression is used only after crossing the caller's budget;
 * the most recent rounds keep their results verbatim;
 * older tool results become a stable summary (url, status, size, digest-sized
   excerpt) that still answers "what did this call return";
@@ -22,6 +24,7 @@ does not lose evidence.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 STATE_NOTE = "【早期研究状态已由最新状态块替代】"
@@ -35,6 +38,12 @@ _SUMMARY_KEYS = (
     "kind",
     "source_id",
     "read_id",
+    "content_reference",
+    "offset",
+    "end_offset",
+    "next_offset",
+    "stored_chars",
+    "full_chars",
     "read_usable",
     "answer_eligible",
     "content_kind",
@@ -54,6 +63,81 @@ _SUMMARY_KEYS = (
     "may_be_partial",
     "subtitle_type",
 )
+
+
+@dataclass(frozen=True)
+class ResearchDraft:
+    """Writer input plus the literal passages included on this request only."""
+
+    text: str
+    projected: dict[tuple[str, str], str]
+
+
+def research_messages(
+    transcript: list[dict[str, Any]], state_indexes: Sequence[int],
+    projected: dict[tuple[str, str], str],
+) -> list[dict[str, Any]]:
+    """Trim redundant input, preserving the tool protocol and original trace."""
+    from src.web.answer_evidence import normalize_evidence_text
+
+    stale = set(state_indexes[:-1])
+    messages = [dict(row) for i, row in enumerate(transcript) if i not in stale]
+    # Tool IDs need only match within their assistant turn. Some clients
+    # start counting at one for each new response.
+    names: dict[str, str] = {}
+    tools = []
+    for row in messages:
+        if row.get("role") == "assistant":
+            names = {
+                call["id"]: call["function"].get("name")
+                for call in (row.get("tool_calls") or ())
+                if isinstance(call, dict) and isinstance(call.get("id"), str)
+                and isinstance(call.get("function"), dict)
+            }
+        elif row.get("role") == "tool":
+            tools.append((row, names.get(str(row.get("tool_call_id")))))
+    seen: set[tuple[str, str, str]] = set()
+    for row, name in reversed(tools):
+        if name not in ("web_search", "web_read", "research_recall"):
+            continue
+        try:
+            result = json.loads(row["content"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not isinstance(result, dict):
+            continue
+        if name == "web_search":
+            # Ranking traces are for audit. Keep candidates and failures.
+            candidates = result.get("results")
+            if not isinstance(candidates, list):
+                continue
+            urls = [r.get("url") for r in candidates if isinstance(r, dict) and r.get("url")]
+            if urls and result.get("ranked_urls") == urls:
+                result.pop("ranked_urls")
+            if urls:
+                result.pop("merge_traces", None)
+        else:
+            url = result.get("url")
+            read_id = result.get("read_id")
+            body = result.get("content")
+            if not (
+                isinstance(url, str) and url and isinstance(read_id, str) and read_id
+                and isinstance(body, str) and body.strip() and result.get("ok") is True
+            ):
+                continue
+            key = (url, read_id, body)
+            passage = projected.get((url, read_id))
+            if passage and normalize_evidence_text(body) in passage:
+                reference = "draft_evidence"
+            elif key in seen:
+                reference = "later_tool_result"
+            else:
+                seen.add(key)
+                continue
+            result.pop("content")
+            result["content_reference"] = reference
+        row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    return messages
 
 
 def transcript_chars(transcript: Sequence[dict[str, Any]]) -> int:
@@ -177,6 +261,8 @@ def compress_working_context(
 
 
 __all__ = [
+    "ResearchDraft",
+    "research_messages",
     "STATE_NOTE",
     "compress_working_context",
     "transcript_chars",

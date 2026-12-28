@@ -34,7 +34,7 @@ MARKER = "…"
 MIN_EXCERPT_CHARS = 240
 
 
-def _clean(text: str) -> str:
+def normalize_evidence_text(text: str) -> str:
     """Collapse structural blank lines so one source stays one evidence unit."""
 
     cleaned = re.sub(r"[ \t]+\n", "\n", text)
@@ -202,7 +202,7 @@ def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
         url = str(result.get("url") or arguments.get("url") or "")
         title = str(result.get("title") or "").strip()
         method = str(result.get("method") or result.get("status") or "web_read")
-        return url, title, _clean(content), method
+        return url, title, normalize_evidence_text(content), method
     if name in {"research_visual_note", "video_inspect_local"}:
         views: dict[str, list[str]] = {}
         for frame in result.get("frames") or []:
@@ -228,7 +228,7 @@ def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
             or arguments.get("repo_url")
             or ""
         )
-        return url, name, _clean(payload), "structured"
+        return url, name, normalize_evidence_text(payload), "structured"
     return "", "", "", ""
 
 
@@ -251,9 +251,12 @@ def assemble_answer_evidence(
     query: str = "",
     limit: int = DEFAULT_TOTAL_CHARS,
     priority_refs: Sequence[str] = (),
+    projected: dict[tuple[str, str], str] | None = None,
 ) -> str:
     """One bounded block per admitted source, or "" when nothing was admitted."""
 
+    if projected is not None:
+        projected.clear()
     limit = max(1000, int(limit))
     sources: list[dict[str, Any]] = []
     priorities = set(priority_refs)
@@ -335,12 +338,16 @@ def assemble_answer_evidence(
         )
         headers.append("\n".join(headings))
 
+    # A full allocation must also fit the per-source body labels. Otherwise
+    # the fallback discards the last whole passage, even for a single source.
+    body_label = "\n正文：\n"
     overhead = (
         len(HEADING)
         + len(COMPRESSED_NOTE)
         + len(omission_note)
         + 2
         + sum(len(header) + 2 for header in headers)
+        + len(body_label) * len(unique_sizes)
     )
     body_budget = max(0, limit - overhead)
     priority_sizes = [
@@ -365,13 +372,18 @@ def assemble_answer_evidence(
         unique_index += 1
         body = _excerpt(source["text"], terms, share)
         if body:
-            blocks.append(f"{header}\n正文：\n{body}")
+            blocks.append(f"{header}{body_label}{body}")
+            if projected is not None and source["url"] and source["read_id"]:
+                projected[source["url"], source["read_id"]] = body
         else:
             blocks.append(header)
 
     text = f"{HEADING}\n\n" + "\n\n".join(blocks) + f"\n\n{COMPRESSED_NOTE}{omission_note}"
     if len(text) <= limit:
         return text
+    if projected is not None:
+        # Do not elide previews on a fallback path that can omit blocks.
+        projected.clear()
     # Only a pathological source header set can land here; keep the cut on a
     # unit boundary instead of slicing a source mid-sentence, and reserve room
     # for the closing note so the result still respects the limit.
