@@ -62,3 +62,27 @@ def test_user_denied_web_policy_bypasses_publication_gate():
         answer_validation={"evidence_rows": [{"id": "e"}]},
     )
     assert not answer_validation_active(prepared)
+
+
+def test_unvalidated_chat_uses_provider_thinking_default_even_with_research_override(monkeypatch):
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "on")
+    prepared = SimpleNamespace(answer_validation=None, rag={}, route={})
+    assert _answer_generation_extra_body(prepared) is None
+
+
+def test_deep_research_notes_preserve_late_conditions():
+    trace = SimpleNamespace(research_coverage=(), continuity_gap="gap",
+                            synthesis_review={"draft": "x" * 35000 + "CAVEAT_AT_END"})
+    block = chat_service.ChatService._research_work_record(trace)
+    assert "CAVEAT_AT_END" in block and "gap" in block
+
+
+def test_long_continuation_includes_the_actual_stopping_point(monkeypatch):
+    command = chat_service.ChatCommand(
+        user_input="continue", continuation_of_turn_id="t", partial_reply="HEAD" + "a" * 9000 + "STOPPED HERE",
+    )
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    assert command.partial_reply in chat_service._continuation_instruction(command)
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "openai")
+    assert chat_service._continuation_instruction(command).endswith("STOPPED HERE")

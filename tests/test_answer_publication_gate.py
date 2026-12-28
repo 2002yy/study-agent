@@ -1101,6 +1101,7 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
             return _binding_payload(
                 [_segment_entry("s1", support=(_support_id(messages),))]
             )
+        seen["writer"] = _prompt_text(_messages(args, kwargs))
         return CANDIDATE
 
     from src.pedagogy.evaluation import SemanticEvaluation
@@ -1119,7 +1120,8 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
         read_memory_bundle=lambda _mode: {},
         retrieve_local_knowledge=lambda *_args, **_kwargs: _FakeRagResult(),
         resolve_web_tools=lambda *args, **kwargs: WebToolTrace(
-            calls=_read_backed_calls()
+            calls=_read_backed_calls(),
+            synthesis_review={"draft": "x" * 35000 + "UNVERIFIED_TAIL"},
         ),
         build_messages=lambda **kwargs: [
             {"role": "system", "content": kwargs.get("rag_context", "")},
@@ -1147,6 +1149,8 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
     assert reply == CANDIDATE
     assert "https://official.example/release" in seen["binder_prompt"]
     audit = _audit(turn)
+    assert "UNVERIFIED_TAIL" in seen["writer"]
+    assert "UNVERIFIED_TAIL" not in seen["binder_prompt"]
     assert audit["phases"]["answer_generation"]["model_calls"] == 1
     assert audit["phases"]["answer_claim_binding"]["outcome"] == "passed"
 

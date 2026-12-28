@@ -299,3 +299,20 @@ def test_compressed_directory_reads_keep_a_bounded_entry_index(monkeypatch):
         f"file{index}.py" for index in range(5)
     ]
     assert payload["entries"][0]["type"] == "file"
+
+
+def test_flash_compresses_earlier_results_as_serialized_room_shrinks(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 3500)
+    client = FakeCompletions([
+        _message([_tool_call("a", "https://a.example")]),
+        _message([_tool_call("b", "https://b.example")]),
+        _message(),
+    ])
+    _run(
+        monkeypatch, client, lambda *_: {"ok": True, "content": "证据" * 1000},
+        context_budget=60000, context_keep_rounds=1, task_name="autonomous_research",
+    )
+    earlier, current = _tool_messages(client.requests[-1])
+    assert json.loads(earlier["content"])["_compressed"]
+    assert json.loads(current["content"])["content"] == "证据" * 1000

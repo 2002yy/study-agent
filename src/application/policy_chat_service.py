@@ -439,13 +439,18 @@ class ExternalDataPolicyChatService(ChatService):
                 is_continuation=is_continuation, history_allowed=decision.history_allowed,
             )
             web_tool_error = str(rag["web_tools"].get("error") or "")
-            continuation_instruction = _continuation_instruction(command)
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             context_blocks: list[str] = []
             effective_instruction = self._preparation_instruction(
                 command, web_tools, skill_instruction,
             )
+            live_notes = decision.web_allowed and web_tools.used and command.saved_research is None
+            prior = base_reply if decision.history_allowed else command.partial_reply
+            draft = web_tools.synthesis_review.get("draft") if live_notes else ""
+            pending = (draft, prior)
             web_context = self._preparation_web_context(
                 manual_web_context if decision.web_allowed else "", web_tools,
+                following=(selected_attachment_material, *pending),
             )
             rag["web_context"] = _web_context_provenance(
                 manual_web_context if decision.web_allowed else "",
@@ -530,7 +535,7 @@ class ExternalDataPolicyChatService(ChatService):
             rag["external_data_policy"] = external_data_execution
             restore = self._append_preparation_context(
                 command, thread.id, turn_id, route=route, context_blocks=context_blocks,
-                disclosed=disclosed, attachment_material=selected_attachment_material,
+                disclosed=disclosed, attachment_material=selected_attachment_material, following=pending,
             )
             recovery = rag["web_tools"].get("recovery")
             if web_use.run_tools and (task_contract.task_intent == "research" or recovery is not None):
@@ -563,8 +568,19 @@ class ExternalDataPolicyChatService(ChatService):
                         "联网搜索未获得可用于回答的已读来源。必须明确说明本回答未使用联网"
                         "来源；不得声称已经查证或依据搜索摘要得出结论。"
                     )
+            continuation_instruction = _continuation_instruction(
+                command, prior, occupied=context_blocks, following=(draft,),
+            )
             if continuation_instruction:
                 context_blocks.append(continuation_instruction)
+            # A restored run must be reconstructed from admitted evidence alone.
+            # Only the current writer sees these unverified notes, never the binder.
+            if live_notes:
+                record = self._research_work_record(
+                    web_tools, occupied=(context_blocks, command.user_input),
+                )
+                if record:
+                    context_blocks.append(record)
             model_learning_state = (
                 learning_state
                 if decision.memory_allowed
@@ -606,7 +622,6 @@ class ExternalDataPolicyChatService(ChatService):
                     "role": "user",
                     "content": "【过去确认的背景】" + json.dumps(dict(personal), ensure_ascii=False),
                 })
-            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             pedagogy_snapshot = self._preparation_pedagogy_snapshot(
                 pedagogy_plan, learning_state, next_learning_state, disclosed,
             )

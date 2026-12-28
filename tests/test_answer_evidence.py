@@ -199,3 +199,22 @@ def test_manual_and_live_research_only_share_an_identical_evidence_block():
     assert merge(block, trace) == block
     for other in (block.replace(url, "https://b.example/guide"), block + " updated"):
         assert merge(other, trace) == other + "\n\n" + block
+
+
+def test_flash_model_projection_expands_while_saved_preview_and_explicit_limit_remain_bounded(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    url = "https://source.example/doc"
+    row = _read(url, _page("research", paragraphs=1800))
+    trace = WebToolTrace(evidence_calls=(row,), query="report")
+    assert len(trace.context_block()) <= 30000
+    expanded = trace.context_block(for_model=True)
+    assert len(expanded) > 30000 and "第1799段" in expanded
+    monkeypatch.setenv("WEB_TOOL_CONTEXT_MAX_CHARS", "6000")
+    assert len(trace.context_block(for_model=True)) <= 6000
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: 0.0)
+    assert trace.context_block(for_model=True) == ""
+    assert trace.context_block()
