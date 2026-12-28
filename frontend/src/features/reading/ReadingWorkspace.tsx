@@ -12,6 +12,7 @@ import { DocumentReader } from "./DocumentReader";
 import "./readingWorkspace.css";
 import "./workspaceInterior.css";
 import "./workspacePolish.css";
+import "./glassControls.css";
 import { PanelResizeHandle } from "./PanelResizeHandle";
 
 type Request = {target: ReadingTarget; line: number; sessionKey: string; navigationKey: number};

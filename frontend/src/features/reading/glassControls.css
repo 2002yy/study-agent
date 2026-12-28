@@ -1,0 +1,136 @@
+/* Keep the text plane light even over a black backdrop. The rim is painted
+   with backgrounds, so selection, IME, the draft mirror and popovers stay live. */
+.reading-layout .composer .composer-main {
+  border-radius: 25px;
+  border: 1px solid #b6cbc4;
+  background: #fff;
+  box-shadow: 0 4px 18px #153e3210;
+}
+.reading-layout .composer .composer-main:focus-within {
+  border-color: #478672;
+  box-shadow: 0 0 0 3px #28846918, 0 6px 22px #17483715;
+}
+.reading-layout .composer .composer-footer .send-button:focus-visible,
+.document-reader .document-reader-actions button:focus-visible {
+  outline: 2px solid #216650;
+  outline-offset: 2px;
+}
+.reading-layout .composer .composer-footer .stop-button svg {
+  fill: currentColor;
+}
+@media (pointer: coarse) {
+  .reading-layout .composer, .reading-layout .topbar {
+    backdrop-filter: none;
+  }
+}
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .reading-layout .composer .composer-main {
+    --rim: #b9d0c9;
+    --halo: #1646380d;
+    border-color: transparent;
+    background:
+      linear-gradient(172deg, #fffffffc 20%, #f7fbfafb 71%, #e7f3effc) padding-box,
+      linear-gradient(118deg, var(--rim), #e1eeea 34%, var(--rim) 68%, #b0ccc2) border-box;
+    box-shadow:
+      inset 0 2px 1px #fff, inset 0 -2px 3px #558d7917,
+      0 2px 4px #123e3310, 0 9px 25px var(--halo);
+  }
+  .reading-layout .composer .composer-main:focus-within {
+    --rim: #589983;
+    --halo: #195c441e;
+    outline: 2px solid #419d7d20;
+  }
+  /* The optical asset is shared across send, search and queued messages.
+     A dark base keeps the icon visible while the image loads. */
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button),
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button):hover {
+    position: relative;
+    background: #145441 url("./jade-glass.png") center / cover no-repeat;
+    border: 0;
+    box-shadow: 0 2px 4px #14463229, 0 5px 12px #19644825;
+  }
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(ellipse 45% 25% at 42% 12%, #fff7, transparent);
+    opacity: 0;
+    transition: var(--glint-transition, none);
+    transform: translateY(var(--glint-offset, 0));
+  }
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button):is(:hover,:focus-visible,:active)::after {
+    opacity: 1;
+  }
+  .reading-layout .composer .composer-footer .send-button:disabled,
+  .reading-layout .composer .composer-footer .stop-button,
+  .document-reader .document-reader-actions {
+    border-radius: 24px;
+    background: linear-gradient(155deg, #fff, #e5eeeb);
+    box-shadow: inset 0 1px 2px white, 0 0 0 1px #234c401d, 0 2px 6px #153e3210;
+  }
+  .reading-layout .composer .composer-footer .send-button:disabled {
+    color: #77877f;
+    border-color: transparent;
+    opacity: 1;
+  }
+  .document-reader .document-reader-actions > button,
+  .document-reader .document-reader-actions .more-trigger {
+    border-radius: 24px;
+  }
+  .document-reader .document-reader-actions .more-panel {
+    background: #fafffd;
+    border-color: #c9ded6;
+    box-shadow: inset 0 1px white, 0 3px 8px #1635290d, 0 14px 38px #143e3024;
+  }
+  /* Only the small floating menu overlaps scrollable content. Avoid a
+     full-width blur on touch screens or behind video and article text. */
+  @supports (backdrop-filter: blur(1px)) {
+    @media (hover: hover) and (pointer: fine) {
+      .document-reader .document-reader-actions .more-panel {
+        background: #fafffdf2;
+        backdrop-filter: blur(14px) saturate(125%);
+      }
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .reading-layout .composer .composer-footer .send-button {
+      --glint-transition: opacity .16s ease, transform .18s ease;
+    }
+    .reading-layout .composer .composer-footer .send-button:active {
+      --glint-offset: 3px;
+    }
+  }
+}
+/* An unknown transparency preference must leave the default styles usable. */
+@media (prefers-reduced-transparency: reduce) {
+  .reading-layout .composer .composer-main,
+  .reading-layout .composer .composer-main:focus-within {
+    background: #fff;
+  }
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button),
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button):hover {
+    background: #205e49;
+  }
+  .reading-layout .composer .composer-footer .send-button:not(:disabled):not(.stop-button)::after {
+    content: none;
+  }
+  .document-reader .document-reader-actions .more-panel {
+    background: #fff;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .reading-layout .composer, .reading-layout .topbar {
+    backdrop-filter: none;
+    background: Canvas;
+  }
+  .reading-layout .composer .composer-main {
+    box-shadow: none;
+    border-color: CanvasText;
+  }
+  .reading-layout .composer .composer-main:focus-within {
+    outline: 2px solid Highlight;
+  }
+}

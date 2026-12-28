@@ -1,3 +1,10 @@
+.draft-suffix { color: #596570; }
+@media (forced-colors: active) {
+  /* The mirror contains a transparent duplicate of the typed prefix. */
+  .composer-main > div:has(> .draft-suffix) { forced-color-adjust: none; }
+  .draft-suffix { color: CanvasText; text-decoration: underline dotted; }
+}
+
 .draft-actions {
   grid-column: 1 / -1;
   grid-row: 4;

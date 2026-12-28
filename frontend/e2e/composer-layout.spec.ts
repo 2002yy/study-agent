@@ -76,3 +76,81 @@ test("dropping an unsupported file keeps the draft and reports the error inside 
   expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
+
+test("glass controls keep predictions readable and respect reduced motion", async ({page}, info) => {
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  await input.focus();
+  const ghost = page.locator(".draft-touch-preview");
+  const send = page.locator(".composer-footer .send-button");
+  const accept = page.getByRole("button", {name:/^接受补全/});
+  await expect(accept).toBeVisible();
+  if (page.viewportSize()!.width <= 320) {
+    // Long predictions move below the field when they would clip the caret.
+    await expect(accept).toContainText("能用一组数字演示每一步的区间变化吗？");
+  } else {
+    await expect(ghost).toBeVisible();
+  }
+  await expect(send).toBeDisabled();
+  await page.screenshot({path: info.outputPath("prediction.png"), animations:"disabled"});
+  await expect(ghost).toHaveCSS("color", "rgb(89, 101, 112)");
+  await input.fill("为什么找到目标后还要继续向左查找？");
+  await expect(send).toBeEnabled();
+  await expect(send).toHaveCSS("background-image", /jade.glass/i);
+  await expect(send).toHaveCSS("width", "44px");
+  await expect(send).toHaveCSS("height", "44px");
+  await page.screenshot({path: info.outputPath("compose.png"), animations:"disabled"});
+  await send.focus();
+  await expect.poll(() => send.evaluate(el => getComputedStyle(el, "::after").opacity)).toBe("1");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.waitForFunction(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  await expect(send).toHaveCSS("transition-duration", "0s");
+  await expect.poll(() => send.evaluate(el => getComputedStyle(el, "::after").transitionDuration)).toBe("0s");
+  await expect(input).toHaveValue("为什么找到目标后还要继续向左查找？");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("glass controls use solid surfaces in high contrast and forced colors", async ({page}) => {
+  // Start with the system preference already set, as on a high-contrast desktop.
+  await page.emulateMedia({contrast:"more"});
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  await input.fill("为什么找到目标后还要继续向左查找？");
+  const send = page.locator(".composer-footer .send-button");
+  await expect(send).toBeEnabled();
+  await expect(send).toHaveCSS("background-image", "none");
+  await expect(page.locator(".composer-main")).toHaveCSS("backdrop-filter", "none");
+  await expect(input).toHaveValue("为什么找到目标后还要继续向左查找？");
+  await page.emulateMedia({contrast:"no-preference", forcedColors:"active"});
+  await expect(send).toHaveCSS("background-image", "none");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("late startup recovery preserves a draft entered in the visible composer", async ({page}) => {
+  const session = makeLearningSession();
+  await installApiFixture(page, {session});
+  await seedWorkspaceRecovery(page, session.row.session_id);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/sessions/" + session.row.session_id, async route => {
+    await pending;
+    await route.fallback();
+  });
+  await page.goto("/");
+  const input = page.getByLabel("输入学习问题");
+  try {
+    await input.fill("正在输入的草稿");
+    await expect(input).toHaveValue("正在输入的草稿");
+  } finally {
+    release();
+  }
+  await expect(page.getByText("我们已经确认每轮会缩小搜索区间。", {exact:true})).toBeVisible();
+  await expect(input).toHaveValue("正在输入的草稿");
+  await expect(page.locator(".composer-footer .send-button")).toBeEnabled();
+});
