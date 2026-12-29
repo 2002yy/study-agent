@@ -124,7 +124,7 @@
     & .workspace-usage > div:first-child { border-color: var(--border-strong); }
     & .panel-resize-handle::after { background: var(--sky-ring); }
     & .panel-resize-handle:is(:hover,:focus-visible,[data-dragging])::after { background: var(--sky-focus); }
-    & .session-sidebar .workspace-menu-trigger .workspace-service { color: var(--sky-muted); }
+    & .workspace-account .workspace-menu-trigger .workspace-service { color: var(--sky-muted); }
     & .workspace-navigation-actions .workspace-menu-trigger span:first-of-type { color: var(--sky-ink); }
 
     & .reading-layout {

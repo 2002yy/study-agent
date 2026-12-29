@@ -72,61 +72,72 @@ export function WorkspaceActions({usage,budget,serviceOnline,onRefresh,onUploadC
   };
   return (
     <div className="workspace-navigation-actions" aria-label="工作台工具">
-          {closureLabel && canClose ? (
-            <button
-              aria-label={closureLabel}
-              className="end-session-button"
-              disabled={isEndingSession || isSending || !canClose}
-              onClick={onEndSession}
-              type="button"
-              title="整理本次学习成果（确认后才写入）"
-            >
-              {isEndingSession ? <Loader2 className="spin" size={16} /> : <NotebookPen size={16} />}
-              <span>{closureLabel}</span>
-            </button>
-          ) : null}
+      <div className="workspace-shortcuts">
+        {closureLabel && canClose ? (
           <button
-            aria-label="上传学习资料"
-            className="sidebar-upload-button"
-            onClick={onUploadClick}
+            aria-label={closureLabel}
+            className="end-session-button"
+            disabled={isEndingSession || isSending || !canClose}
+            onClick={onEndSession}
             type="button"
-            title={`上传学习资料。${RAG_UPLOAD_HELP_TEXT}`}
+            title="整理本次学习成果（确认后才写入）"
           >
-            <Upload size={16} />
-            <span>上传资料</span>
+            {isEndingSession ? <Loader2 className="spin" size={16} /> : <NotebookPen size={16} />}
+            <span>{closureLabel}</span>
           </button>
-          <details ref={menuRef} className="workspace-menu" onKeyDown={event=>{
-            if (event.key !== "Escape" || !event.currentTarget.open) return;
-            event.stopPropagation();
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector("summary")?.focus();
-          }} onToggle={event=>{if(event.target === event.currentTarget && event.currentTarget.open) void onRefresh?.();}}>
-            <summary aria-label="个人工作区，打开更多学习工具" className="workspace-menu-trigger" title="个人工作区 · 设置与工具">
-              <UserRound size={16} aria-hidden="true" />
-              <span>个人工作区<small className="workspace-service" data-online={serviceOnline}>{serviceOnline ? "服务在线" : "连接待确认"}</small></span><span aria-hidden="true" className="workspace-chevron"/>
-            </summary>
-            <div className="workspace-menu-popover" role="menu">
-              <section className="workspace-usage" aria-label="用量与预算">
-                <div><b>个人工作区</b><small className={serviceOnline ? "service-online" : undefined}>{serviceOnline ? "服务在线" : "连接待确认"}</small></div>
-                <ModelUsage value={usage}/>
-                <BudgetSummary value={budget}/>
-              </section>
-              <button onClick={(event) => openFromMenu("sources", event.currentTarget)} role="menuitem" type="button">
-                <Library size={16} />
-                <span><strong>资料与来源</strong><small>查看回答引用和已上传资料</small></span>
-              </button>
-              <button onClick={(event) => openFromMenu("memory", event.currentTarget)} role="menuitem" type="button">
-                <CheckCircle2 size={16} />
-                <span><strong>学习成果</strong><small>整理并确认本次学习沉淀</small></span>
-              </button>
-              <button onClick={(event) => openFromMenu("settings", event.currentTarget)} role="menuitem" type="button">
-                <Settings size={16} />
-                <span><strong>设置</strong><small>调整学习体验、资料使用与隐私</small></span>
-              </button>
+        ) : null}
+        <button
+          aria-label="上传学习资料"
+          className="sidebar-upload-button"
+          onClick={onUploadClick}
+          type="button"
+          title={`上传学习资料。${RAG_UPLOAD_HELP_TEXT}`}
+        >
+          <Upload size={16} />
+          <span>上传资料</span>
+        </button>
+      </div>
+      <div className="workspace-account">
+        <details ref={menuRef} className="workspace-menu" onKeyDown={event=>{
+          if (event.key !== "Escape" || !event.currentTarget.open) return;
+          event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }} onToggle={event=>{if(event.target === event.currentTarget && event.currentTarget.open) void onRefresh?.();}}>
+          <summary aria-label="个人工作区，打开更多学习工具" className="workspace-menu-trigger" title="个人工作区 · 设置与工具">
+            <UserRound size={16} aria-hidden="true" />
+            <span>个人工作区<small className="workspace-service" data-online={serviceOnline}>{serviceOnline ? "服务在线" : "连接待确认"}</small></span><span aria-hidden="true" className="workspace-chevron"/>
+          </summary>
+          <div className="workspace-menu-popover" role="menu">
+            <section className="workspace-usage" aria-label="用量与预算">
+              <div><b>用量与预算</b><small className={serviceOnline ? "service-online" : undefined}>{serviceOnline ? "服务在线" : "连接待确认"}</small></div>
+              <ModelUsage value={usage}/>
+              <BudgetSummary value={budget}/>
+            </section>
+            <button onClick={(event) => openFromMenu("sources", event.currentTarget)} role="menuitem" type="button">
+              <Library size={16} />
+              <span><strong>资料与来源</strong><small>查看回答引用和已上传资料</small></span>
+            </button>
+            <button onClick={(event) => openFromMenu("memory", event.currentTarget)} role="menuitem" type="button">
+              <CheckCircle2 size={16} />
+              <span><strong>学习成果</strong><small>整理并确认本次学习沉淀</small></span>
+            </button>
+            <button onClick={(event) => openFromMenu("settings", event.currentTarget)} role="menuitem" type="button">
+              <Settings size={16} />
+              <span><strong>设置</strong><small>调整学习体验、资料使用与隐私</small></span>
+            </button>
 
-              <ExtensionLauncher onOpen={openFromMenu} />
-            </div>
-          </details>
+            <ExtensionLauncher onOpen={openFromMenu} />
           </div>
+        </details>
+        <button type="button" className="workspace-settings" title="设置" aria-label="打开设置"
+          onClick={() => {
+            if (menuRef.current) menuRef.current.open = false;
+            onOpenDrawer("settings");
+          }}>
+          <Settings size={18} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
   );
 }
