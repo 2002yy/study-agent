@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from src.api.app import app
-from src.api.routes import bilibili_routes as routes
+from src.api.routes import bilibili_routes as routes, side_browser
 
 
 PATH = "/runtime/bilibili-searches"
@@ -17,8 +17,8 @@ def body(**kwargs):
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(routes, "load_frontend_settings", lambda: {"web_policy": "auto"})
-    monkeypatch.setattr(routes, "browser_search_configuration", lambda: "research")
+    monkeypatch.setattr(side_browser, "load_frontend_settings", lambda: {"web_policy": "auto"})
+    monkeypatch.setattr(side_browser, "browser_search_configuration", lambda: "research")
     monkeypatch.setattr(routes, "search_browse_at", lambda *_a, **_kw: pytest.fail("unexpected browser call"))
     return TestClient(app)
 
@@ -53,12 +53,12 @@ def test_gates_before_navigation(client, monkeypatch):
                 body(topic="x"*101), body(page=0), body(url="https://example.org"), body(confirmed="false")):
         assert client.post(PATH, json=bad).status_code == 422
     for policy in ("off", "ask", "unknown"):
-        monkeypatch.setattr(routes, "load_frontend_settings", lambda: {"web_policy": policy})
+        monkeypatch.setattr(side_browser, "load_frontend_settings", lambda: {"web_policy": policy})
         assert client.post(PATH, json=body()).status_code == 403
-    monkeypatch.setattr(routes, "load_frontend_settings", lambda: {"web_policy": "off"})
+    monkeypatch.setattr(side_browser, "load_frontend_settings", lambda: {"web_policy": "off"})
     assert client.post(PATH, json=body(confirmed=True)).status_code == 403
-    monkeypatch.setattr(routes, "load_frontend_settings", lambda: {"web_policy": "ask"})
-    monkeypatch.setattr(routes, "browser_search_configuration", lambda: "provider_disabled")
+    monkeypatch.setattr(side_browser, "load_frontend_settings", lambda: {"web_policy": "ask"})
+    monkeypatch.setattr(side_browser, "browser_search_configuration", lambda: "provider_disabled")
     assert client.post(PATH, json=body(confirmed=True)).status_code == 503
 
 
@@ -67,7 +67,7 @@ def test_gates_before_navigation(client, monkeypatch):
     ("browse:timeout",504), ("browse:unexpected_page",502), ("browse:no_results",200),
 ])
 def test_browser_outcomes(client, monkeypatch, error, code):
-    monkeypatch.setattr(routes, "load_frontend_settings", lambda: {"web_policy": "ask"})
+    monkeypatch.setattr(side_browser, "load_frontend_settings", lambda: {"web_policy": "ask"})
     monkeypatch.setattr(routes, "search_browse_at", lambda *_a, **_kw: ([], error, {}))
     res = client.post(PATH, json=body(confirmed=True))
     assert res.status_code == code

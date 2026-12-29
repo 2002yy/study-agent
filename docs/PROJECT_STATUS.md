@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 知乎边读边聊与网站登录
+
+- UI 与配对浏览器。分支 `feat/zhihu-side-reader` 基于 #924 的 `dce7a1321a3775423cc8ccec5ef876d75dd11bcd`，功能提交 `b826fbee90cca01f50c4b43cfa3668e16f882fc0`。跟踪文件干净，保留已有未跟踪 `_evidence/t1/attribution/run_export.json`。交接 HEAD、草稿 PR 和 CI 见本机 `D:/study-agent-validation/zhihu-dce7a132/RESULT.md`，未合并部署。
+- 输入「大肥鱼，打开知乎刷一下程序员转行」可翻看回答摘要，按需读取与回答永久链接匹配的可见正文、作者与赞同数。选段或摘要引用加入草稿，不自动发送。普通网页预览的沙箱不变。受站点权限、结果卡结构和首批数量限制。未做跨回答自动分析。
+- 「设置 → 外发数据与联网 → 网站登录 · 配对浏览器」支持知乎、B 站、掘金和 GitHub，前两者也有阅读区入口。仅主动点击后交给配对浏览器在官网操作，五分钟交接，返回后手动重试。无凭据采集和登录成功断言。接口见 API_REST_OPTIMIZATION.md。掘金和 GitHub 尚未接入刷内容指令。
+- 专项实测：前端固定其他业务，真实 API TestClient、插件和知乎检索返回 13 条，首条摘要 111 字、可见正文 752 字，选段草稿、换下一条通过。四站均通过插件打开官网检查，跳过交互并关闭测试标签，未做真实账号登录、付费动态比较、实体手机或全部署栈验收。Ruff、差异检查、Linux 目标 mypy 82/125、后端 83、构建、前端 962 通过。Chromium 四宽度先跑 88 项，补切换竞态与取消选择后重跑知乎、B 站和阅读 48 项通过。见 final.log、zchecks、zfinal。
+- 下一项为本人手动验证官网登录后重试，确认配对登录态沿用。未修的邻近发现 [AF-043](ADJACENT_FINDINGS.md)（P3，browse_search.py）通用脚本多次替换可能破坏含标记字面量的查询，建议单次替换。既有 AF-040 构建大块提示仍在。
+
 ### 2026-12-29 B 站播放声音与平台可行性
 
 - UI。草稿 #924 `feat/bilibili-side-feed` 仍基于 #923。增量 `b1bdf5e459147a9083c6869198d384850d7f23cb...7a28d2fb7b2bb20a430cfbdfa0d6ef91b9345663`。跟踪文件干净，保留原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接 HEAD、CI、截图与日志见本机 `D:/study-agent-validation/sound-b1bdf5e4/` 的 RESULT.md 等文件。未合并部署。

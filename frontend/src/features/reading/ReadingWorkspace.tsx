@@ -33,7 +33,7 @@ export function ReadingWorkspaceProvider({
   hasDraft?: boolean;
 }) {
   const [request, setRequest] = useState<Request | null>(null);
-  const biliControl = useRef<((delta: 1 | -1) => void) | null>(null);
+  const feedControl = useRef<((delta: 1 | -1) => void) | null>(null);
   const [sideRequest, setSideRequest] = useState<{ source: SideSource; sessionKey: string; navigationKey: number } | null>(null);
   const [result, setResult] = useState<{request: Request; data?: DocumentReading; error?: string} | null>(null);
   const [mode, setMode] = useState<"read" | "chat">("read");
@@ -97,7 +97,7 @@ export function ReadingWorkspaceProvider({
   const close = () => {setSideRequest(null);setRequest(null);setResult(null);setFocused(false)};
   return <ReadingContext.Provider value={{
     documents, refreshDocuments, sessionId,
-    side, webPolicy, biliControl,
+    side, webPolicy, feedControl,
     openSide: (source = {}) => {
       if (source.url && !safeLinkUrl(source.url)) return;
       setRequest(null);
@@ -184,7 +184,7 @@ export function ReadingLayout({children}: {children: ReactNode}) {
       </nav>
     </> : null}
     {children}
-    {active ? <Fragment key={reader?.side ? reader.side.bili?.id ?? reader.side.url ?? "local" : "document"}>
+    {active ? <Fragment key={reader?.side ? reader.side.feed?.id ?? reader.side.url ?? "local" : "document"}>
       {reader?.side ? <SideReader reader={reader} /> : <DocumentReader/>}
       {!reader?.focused ? <PanelResizeHandle panel="reading" /> : null}
     </Fragment> : null}

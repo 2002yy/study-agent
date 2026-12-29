@@ -1,0 +1,41 @@
+.zhihu-reader {
+  display:flex; flex-direction:column; min-height:0; flex:1; padding:0 16px 12px;
+  color:var(--text); overflow-wrap:anywhere; font-size:14px; line-height:1.7;
+}
+.zhihu-reader :is(.zhihu-top,.zhihu-byline,.zhihu-steps,.zhihu-actions) {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+.zhihu-top { padding:12px 0; border-bottom:1px solid var(--border); }
+.zhihu-top strong { font-size:16px; }
+.zhihu-reader a,.zhihu-reader button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  color:var(--accent-strong); text-decoration:none; white-space:nowrap; font:500 14px/1.5 var(--font-interface);
+}
+.zhihu-reader button {
+  background:var(--surface); border:1px solid var(--border); border-radius:12px;
+  padding:8px 12px; min-height:42px;
+}
+.zhihu-reader button:disabled { opacity:.52; cursor:default; }
+.zhihu-reader button:enabled:hover { background:var(--surface-strong); }
+.zhihu-reader .zhihu-primary { background:#185abc; border-color:transparent; color:white; }
+.zhihu-reader .zhihu-primary:enabled:hover { background:#124da5; }
+.zhihu-reader .zhihu-byline { justify-content:flex-start; flex-wrap:wrap; }
+.zhihu-reader :is(small,.zhihu-byline,.zhihu-steps span) { color:var(--muted); font-size:13px; }
+.zhihu-byline strong { color:var(--accent-strong); }
+.zhihu-scroll { flex:1; overflow:auto; overscroll-behavior:contain; padding:0 3px 14px 0; }
+.zhihu-scroll h3 { font-size:19px; line-height:1.55; margin:16px 0 8px; }
+.zhihu-scroll article p { white-space:pre-wrap; font-size:16px; line-height:1.85; user-select:text; margin:12px 0; }
+.zhihu-scroll [role=alert] { color:var(--danger); }
+.zhihu-list { margin-top:20px; padding-top:16px; border-top:1px solid var(--border); }
+.zhihu-list button {
+  width:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:4px; margin-top:6px; color:var(--text);
+  white-space:normal; text-align:left; border-color:transparent; padding:10px;
+}
+.zhihu-list button[aria-current=true] { color:var(--accent-strong); background:var(--sky-current,var(--surface-strong)); }
+.zhihu-list button :is(span,small) { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.zhihu-steps { border-top:1px solid var(--border); padding:10px 0; }
+.zhihu-actions { flex-wrap:wrap; padding-top:4px; }
+@media(max-width:400px) {
+  .zhihu-reader { padding-inline:12px; }
+  .zhihu-reader button { padding-inline:8px; }
+}

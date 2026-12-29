@@ -7,6 +7,7 @@
 
 | ID | 优先级 | 位置 | 发现 | 建议 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| AF-043 | P3 | src/web/browse_search.py 的 _execute_admitted | 先插入 URL 再按顺序替换脚本标记，通用搜索词中若恰好含 RESULT_SELECTOR 等字面量会被再次替换，可能导致查询失败。知乎在 URL 参数中转义下划线已隔离 | 对通用浏览器模板一次性替换原始标记，补充占位词和普通查询对照 | open，见知乎阅读的一跳复查 |
 | AF-032 | P2 | src/wechat_generator.py 的本地资料判断 | 资料正文引用英文空结果提示时，微信生成分支可能整块丢掉有效资料。主聊天已改为完整匹配 | 复用空结果判定，加混合正文与真正空结果对照 | open，静态检查，未跑微信 |
 | AF-038 | P2 | Windows 本机 Playwright Firefox 及 frontend/e2e/golden-journeys.spec.ts | 导航、元素操作或关闭上下文时有超时，缺少 Firefox 成功截图。基线生产构建也能复现卡顿。偶见 WorkspacePersistence.flush 在关闭时抛出 NS_ERROR_ABORT，不能据此认定根因 | 对比 CI 与本机独立 Firefox 进程的加载、实机存储与退出时间线，保留原断言 | open，见 glass-0dbc08a8 的 official、base-tests 和 final-check 记录 |
 | AF-039 | P2 | frontend/e2e/draft-completion.spec.ts、composer-layout.spec.ts 和 frontend/src/features/single-chat | 扩展浏览器矩阵中 Firefox 合成输入期间曾见补全按钮，WebKit 关来源面板后焦点未返回。旧版也能复现。另有 Firefox 运行中模拟高对比切换后旧样式短暂或持续保留的现象 | 用实机输入法、键盘及系统偏好变更分别验证事件顺序和焦点回归，区分模拟器限制和真实使用影响 | open，首两项有基线对照，预设高对比已单测 |
