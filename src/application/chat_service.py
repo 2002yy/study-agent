@@ -1616,30 +1616,50 @@ class ChatService:
             prepared.messages,
             prepared.turn.user_message,
         )
+
+        def guidance(limit: int) -> str:
+            if budget["kind"] == "text":
+                return "本轮以文字或已有轻量组件回答，不生成自由HTML应用。用户要求制作或修改界面时再提供。"
+            return f"本轮输出上限{limit} tokens。先完成可运行的核心交互，精简源码；完整闭合JSON和围栏，更多功能可在后续扩展。"
+
         if _configured_llm_provider() == "deepseek" and prepared.route.get("model_profile") == "flash":
             from src.llm_spend_guard import remaining_budget_cny
-            from src.performance_budget import flash_output_tokens
+            from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS, flash_output_tokens
 
+            admission = self._chat_settlement_admission(prepared)
+            ceiling = FLASH_MAX_OUTPUT_TOKENS
+            if admission is not None:
+                ceiling = min(ceiling, max(1, admission.logical.remaining_output_tokens()))
             remaining = remaining_budget_cny()
             prompt_chars = 0
             if remaining is not None:
-                from src.llm_client import _request_prompt_upper
+                from src.llm_client import _request_prompt_upper, get_model_name
 
-                prompt_chars = _request_prompt_upper(
-                    {"messages": self._messages_with_citation_scope(prepared)},
-                    provider_profile="deepseek",
-                )
-            budget["max_tokens"] = flash_output_tokens(remaining, prompt_chars)
+                # Price all fields at the widest possible token count, including
+                # the guidance that will be appended after sizing.
+                messages = self._messages_with_citation_scope(prepared)
+                if budget["capability_enabled"]:
+                    messages = [*messages, {"role": "system", "content": guidance(ceiling)}]
+                if admission is None:
+                    prompt_chars = _request_prompt_upper(
+                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling},
+                        provider_profile="deepseek",
+                    )
+                else:
+                    from src.application.admitted_chat import _estimate_cost
+                    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+                    size, _, _ = _estimate_cost(admission, messages, ceiling, admission.model)
+                    prompt_chars = size - TRANSPORT_REQUEST_OVERHEAD_CHARS
+            budget["max_tokens"] = min(ceiling, flash_output_tokens(
+                remaining, prompt_chars, attempts=admission.attempts if admission else 1,
+            ))
         prepared.route["output_budget"] = budget
         prepared.route["generation"] = {"status": "unknown", "finish_reason": "unknown"}
         # Match generation instructions to the reserved ceiling. The capability
         # remains available on later turns; it is not a request to create a UI.
-        if budget["kind"] == "text":
-            guidance = "本轮以文字或已有轻量组件回答，不生成自由HTML应用。用户要求制作或修改界面时再提供。"
-        else:
-            guidance = f"本轮输出上限{budget['max_tokens']} tokens。先完成可运行的核心交互，精简源码；完整闭合JSON和围栏，更多功能可在后续扩展。"
         if budget["capability_enabled"]:
-            prepared.messages.append({"role": "system", "content": guidance})
+            prepared.messages.append({"role": "system", "content": guidance(int(budget["max_tokens"]))})
         return int(budget["max_tokens"])
 
     def stream(
