@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 合并 main 的集成候选
+
+- 用户已授权完成后合并。main `2beba05f7036795b86d9fb4b5b3361fd0f4c8375` → #916 至 #925 的连续提交链，末端 `85ca25d72b282dc3f2e43a99d3c7d2fb2a1b7bae` → 独立分支 `integration/paired-reading-main` 修复到 `1bdb20cbb7023b35aa048e76ad862d0d21c83ba5`。保留各原分支、已有未跟踪 `_evidence/t1/attribution/run_export.json`，跟踪文件干净。交接 HEAD、PR 与运行 ID 见本机 `D:/study-agent-validation/main-85ca25d7/RESULT.md`。未合并、未部署。
+- 十个 PR 旧 HEAD 的 CI 均失败。#925 运行 52491576285 的三个后端失败和四个桌面角色宽度失败已在本地复现并修复。GitHub 发布页不再被通用 15 秒 HTTP 窗口截短，慢浏览器失败后按剩余总预算启动 HTTP。只提示实际启用的配额，授权历史按 #918 保持单份并校验原问题。去掉欢迎页独有的宽度限制，首次回复前后保持输入区宽度。
+- 对照 #916–919 的七个历史评审点。除了上述超时修复，Flash 估算传入原生图片模型，结算链按剩余逻辑额度、完整请求与尝试次数定上限。#920 已让草稿证据扣除基础输入、工具与终答预留，本轮补余额回归。保留逐批独立验证，最终证据 ID 取并集，区分 Markdown 强调与运算符。未放松鉴权、支出或发布保护。
+- Ruff、差异检查、Linux 目标 mypy 82/125、后端影响集 187、191、86（有重叠），构建、前端 962、四宽度 Chromium 128 项通过。无新增付费实验、实机或登录验收。CI 路径分类 full，后端按全量执行，合并前核对当前评审和全套检查，合并后另查实际 main SHA。
+- 未修的邻近发现无新增，先前 AF-040 至 AF-043 仍见 [台账](ADJACENT_FINDINGS.md)。下一项是核对集成候选的评审与 CI。若通过，保留原始提交合并，避免重复合并堆叠 PR。
+
 ### 2026-12-29 知乎边读边聊与网站登录
 
 - UI 与配对浏览器。分支 `feat/zhihu-side-reader` 基于 #924 的 `dce7a1321a3775423cc8ccec5ef876d75dd11bcd`，功能提交 `b826fbee90cca01f50c4b43cfa3668e16f882fc0`。跟踪文件干净，保留已有未跟踪 `_evidence/t1/attribution/run_export.json`。交接 HEAD、草稿 PR 和 CI 见本机 `D:/study-agent-validation/zhihu-dce7a132/RESULT.md`，未合并部署。
