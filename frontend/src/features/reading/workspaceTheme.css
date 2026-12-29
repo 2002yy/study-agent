@@ -271,7 +271,7 @@
       }
     }
     & .chat-welcome p { font-size: 15px; color: var(--sky-muted); }
-    & .composer { margin: 0 auto; max-width: 784px; }
+    & .composer { margin: 0 auto; }
     &::after { content: ""; flex: .88 1 0; min-height: 0; }
   }
 }
