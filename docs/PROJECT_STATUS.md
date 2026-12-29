@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 B 站播放声音与平台可行性
+
+- UI。草稿 #924 `feat/bilibili-side-feed` 仍基于 #923。增量 `b1bdf5e459147a9083c6869198d384850d7f23cb...7a28d2fb7b2bb20a430cfbdfa0d6ef91b9345663`。跟踪文件干净，保留原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接 HEAD、CI、截图与日志见本机 `D:/study-agent-validation/sound-b1bdf5e4/` 的 RESULT.md 等文件。未合并部署。
+- 列表不再逐片强制静音，提交前提示可能有声。官方扬声器可原地开关。实测播放器宽 410 时隐藏、420 时显示，宽度小于 420 提供开声或静音重播，选择沿用至本列表换片。浏览器可能要求手动点播放，未改系统音量、账号、普通视频链接或原有嵌入权限。
+- 两个指定公开 BV 的真实播放器配固定搜索列表。Chromium 桌面静音前后 1.07 → 1.67 秒，换片仍静音，开声 0.78 → 1.38 秒，返回仍有声。320 宽触屏模拟重播切换和前后换片均通过。只验证媒体时间、静音与音量状态，未验实体扬声器或手机。Ruff、差异检查、构建、前端 952 项、四宽度浏览器 72 项通过。无付费调用、动态对比或后端改动。
+- 独立匿名嵌入探测，未接入新平台。知乎搜索跳转后的页面及 GitHub Issues 样本拒绝嵌入，掘金搜索与一篇正文在允许脚本的隔离测试中可显示。通用网页预览仍禁脚本。候选下一项为知乎配对搜索和可读摘录列表，尊重登录和原站访问限制。
+- 未修的邻近发现无新增。既有 [AF-041、AF-042](ADJACENT_FINDINGS.md) 分别建议为可靠站点校正通用搜索短标题漏选（P2，browse_search.py），隔离 Windows 原生类型检查中的 Unix 符号误报（P3，media_interrupt.py）。
+
 ### 2026-12-29 B 站边看边聊
 
 - `feat/bilibili-side-feed` 基于 #923 的 `02152d71aaa8f59ea53199828fb4c20064534678`，功能提交 `e4fac2ed299a0239518dc7c8912bc5c96aaa347a`。跟踪文件干净，保留原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接提交、草稿 PR、CI 见本机 `D:/study-agent-validation/bili-02152d71/RESULT.md`，未合并部署。
