@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, FileText, FolderOpen, Maximize2, Minimize2, Video
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
 import { SourcePreview } from "../single-chat/SourcePreview";
 import type { ReadingContextValue } from "./ReadingContext";
+import { BiliPlayer } from "./BiliPlayer";
 import { ReadingVideo } from "./ReadingVideo";
 import { proseLanguage } from "../../utils/proseLanguage";
 import "./sideReader.css";
@@ -17,7 +18,7 @@ export function SideReader({ reader }: { reader: ReadingContextValue }) {
   const source = reader.side;
   const picker = useRef<HTMLInputElement>(null);
   function reset() {
-    if (source?.url) reader.openSide?.();
+    if (source?.url || source?.bili) reader.openSide?.();
     setFile(undefined);
     setReading(false);
     setQuote("");
@@ -26,11 +27,11 @@ export function SideReader({ reader }: { reader: ReadingContextValue }) {
   return <section className="document-reader side-reader" aria-label="边看边聊工作区">
     <header className="document-reader-toolbar">
       <div className="document-reader-title">
-        <span className="reader-symbol">{file ? <Video size={18}/> : <BookOpen size={18}/>}</span>
-        <strong>{file?.name || (reading ? "文章阅读" : "边看边聊")}</strong>
+        <span className="reader-symbol">{file || source?.bili ? <Video size={18}/> : <BookOpen size={18}/>}</span>
+        <strong>{source?.bili ? "B 站" : file?.name || (reading ? "文章阅读" : "边看边聊")}</strong>
       </div>
       <div className="document-reader-actions">
-        {(source?.url || file || reading) && <button type="button" onClick={reset}>{reading ? "编辑" : "切换"}</button>}
+        {(source?.url || source?.bili || file || reading) && <button type="button" onClick={reset}>{reading ? "编辑" : "切换"}</button>}
         <button type="button" className="reading-focus-button" onClick={reader.toggleFocus}
           aria-label={reader.focused ? "恢复并排" : "专注查看"} title={reader.focused ? "恢复并排" : "专注查看"}>
           {reader.focused ? <Minimize2 size={17}/> : <Maximize2 size={17}/>}
@@ -38,7 +39,8 @@ export function SideReader({ reader }: { reader: ReadingContextValue }) {
         <button type="button" onClick={reader.close} aria-label="关闭边看边聊"><X size={18}/></button>
       </div>
     </header>
-    {source?.url ? <SourcePreview url={source.url} excerpt={source.excerpt} close={reader.close}
+    {source?.bili ? <BiliPlayer topic={source.bili.topic} policy={reader.webPolicy}/> :
+      source?.url ? <SourcePreview url={source.url} excerpt={source.excerpt} close={reader.close}
       onDraft={reader.draftSide} inReader /> :
       file ? <ReadingVideo file={file} onDraft={reader.draftSide}/> :
       reading ? <>

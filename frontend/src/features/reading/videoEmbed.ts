@@ -1,5 +1,5 @@
 /** Only official player origins may run scripts. Discard unrelated query data. */
-export function videoEmbed(site: URL) {
+export function videoEmbed(site: URL, playMuted = false) {
   if (site.protocol !== "https:" || site.port || site.username || site.password) return null;
   const { hostname, pathname, searchParams } = site;
   const seconds = /^(\d{1,7})s?$/.exec(searchParams.get("t") || searchParams.get("start") || "")?.[1];
@@ -7,6 +7,10 @@ export function videoEmbed(site: URL) {
     const id = /^\/video\/(BV[a-zA-Z0-9]{10})\/?$/.exec(pathname)?.[1];
     if (!id) return null;
     const query = new URLSearchParams({bvid:id, autoplay:"0", danmaku:"0"});
+    if (playMuted) {
+      query.set("autoplay", "1");
+      query.set("muted", "1");
+    }
     const page = searchParams.get("p");
     if (page && /^[1-9]\d{0,6}$/.test(page)) query.set("p", page);
     if (seconds) query.set("t", seconds);

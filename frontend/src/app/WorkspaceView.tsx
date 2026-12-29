@@ -252,6 +252,7 @@ export function WorkspaceView({
 
   return (
     <ReadingWorkspaceProvider
+      webPolicy={String(snapshot.runtimeSettings?.settings?.web_policy ?? "off")}
       sessionId={learningView.sessionId}
       navigationKey={readingNavigationKey}
       hasDraft={Boolean(ui.input.trim())}

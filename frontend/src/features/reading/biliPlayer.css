@@ -1,0 +1,26 @@
+.bili-command { padding:4px 10px; font-size:13px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere; }
+.bili-feed {
+  min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px;
+  flex:1; padding:16px; color:var(--text); background:var(--surface);
+}
+.bili-feed > * { flex-shrink:0; }
+.bili-feed :is(.bili-heading,.bili-step) { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.bili-feed .bili-heading strong { overflow-wrap:anywhere; font-size:17px; }
+.bili-feed .bili-heading a { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; font-size:13px; color:var(--accent); }
+.bili-feed iframe { width:100%; aspect-ratio:16/9; max-height:55dvh; border:none; border-radius:14px; background:#10141a; }
+.bili-feed button {
+  display:flex; align-items:center; gap:6px; border:1px solid var(--border); background:var(--surface);
+  color:var(--text); min-height:44px; border-radius:14px; font:500 14px/1.55 var(--font-interface);
+  padding:8px 12px; text-align:left; overflow-wrap:anywhere;
+}
+.bili-feed button:disabled { opacity:.52; cursor:default; }
+.bili-feed .bili-step button:last-child, .bili-consent button { color:white; background:#185abc; border:none; }
+.bili-feed :is(small,.bili-step span) { color:var(--muted); font-size:13px; line-height:1.6; }
+.bili-feed :is([role=status],[role=alert],.bili-consent) { font-size:14px; line-height:1.75; overflow-wrap:anywhere; }
+.bili-feed [role=alert] { color:var(--danger); }
+.bili-feed .bili-results { flex:1 0 140px; min-height:140px; overflow:auto; overscroll-behavior:contain; }
+.bili-results button { width:100%; border-color:transparent; }
+.bili-results button:enabled:hover { background:var(--surface-strong); }
+.bili-results button > span { display:grid; place-items:center; min-width:24px; font-variant-numeric:tabular-nums; }
+.bili-results button[aria-current=true] { color:var(--accent-strong); background:var(--sky-current,#e1f2eb); }
+@media(max-width:400px){.bili-feed { padding:12px; }.bili-feed button { padding-inline:8px; }}

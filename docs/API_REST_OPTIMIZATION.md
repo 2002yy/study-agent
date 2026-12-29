@@ -17,6 +17,8 @@
 
 ### 已符合 REST（模板）
 
+- `POST /runtime/bilibili-searches` 显式发起一次配对浏览器搜索，只接受关键词、页码、确认标记和 UUID `request_id`，不接受任意 URL。沿用 API 鉴权及联网策略。进程内两分钟内重复 ID 返回 409，不二次导航。200 返回 `BilibiliResults`（仅标题和 BV 号，无结果为空列表），不创建持久记录。未授权 401，策略拒绝或站点验证 403，参数错误 422，上游失败 502，浏览器不可用 503，超时 504。无旧路径变更。
+
 - `GET/PATCH /runtime/settings`
 - `GET/DELETE /runtime/reasoning-storage`
 - `GET/POST /skills`、`GET/PATCH/DELETE /skills/{id}`
