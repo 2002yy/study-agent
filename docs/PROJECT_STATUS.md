@@ -6,6 +6,13 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 工作区左下角
+
+- 草稿 #923 `feat/workspace-theme-preview`（基于 #922 `d1a8647e14cdd9f61d078df64217c7bafc8ff7d1`），本轮 `97f1b4550f3510899ea0af1b58bafac6533efa30` → `71d728baa540d612312bbe4c2db05719ee6c1d2e`。跟踪文件干净，未动原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接提交和 CI 见本机 `D:/study-agent-validation/footer-97f1b455/RESULT.md`，未合并部署。
+- UI 将整理与上传并排，新增设置直达按钮，折叠态保留原菜单。费用与预算弹层加宽，计费逻辑不变。1440×900 固定会话底部由 170 降至 127 像素。上轮主题对比页保留原样，本轮截图在上述目录。
+- Ruff、差异检查、构建、935 项 Vitest 通过。Chromium 四种宽度初跑 90 通过、3 个非桌面跳过折叠用例、3 个会话导航误入桌面断言。临时配置未使用该用例识别的 mobile-chromium 项目名，按原宽度和正确名称重测 3 项全通过，合计 93 项通过。验证了设置焦点归还、草稿保留、文件选择、折叠导航和展开预算。无付费、实机或跨浏览器验收。
+- 未修的邻近发现无新增，保留 [AF-038 至 AF-040](ADJACENT_FINDINGS.md) 既有浏览器和包体限制。下一项为核对 #923 最新 CI 和评审，待 #922 完成后复核集成基线。
+
 ### 2026-12-29 默认蓝白与浏览器主题偏好
 
 - 在草稿 PR #923（`feat/workspace-theme-preview`，基于 #922 `d1a8647e14cdd9f61d078df64217c7bafc8ff7d1`）上继续，增量基线 `016091c7042c87ea23cd3b74bf798ca834e7760d`，功能提交 `6d7252c506a30c1bf431a3c50219d6ee3e229d26`。已核对跟踪文件干净，原有未跟踪 `_evidence/t1/attribution/run_export.json` 未动。交接提交推送后，准确 HEAD 和 CI 记录在本机证据目录 RESULT.md，尚未合并部署。
