@@ -702,6 +702,24 @@ def test_binding_prompt_supplies_a_complete_sentence_including_the_final_conditi
     assert sentence in _render_context(_inline_batch_rows((inline,), ("What is queue_size_limit?",)))
 
 
+def test_binding_prompt_reserves_complete_sentences_for_distant_anchors():
+    from dataclasses import replace
+    from src.application.answer_claim_binder import _complete_excerpt, _inline_batch_rows, _render_context
+
+    first = "The first_limit applies only to readers."
+    last = "The second_limit applies only during recovery."
+    body = first + " Unrelated." * 250 + " " + last
+    row = replace(_grounded_row(), grounding_text=body, claim_id="inline_tool_read", relation="read")
+    rows = _inline_batch_rows((row,), ("Check first_limit.", "Check second_limit."))
+    prompt = _render_context(rows)
+    assert first in prompt and last in prompt
+    tight = _complete_excerpt(rows[0], len(first) + len(last) + 3)
+    assert tight == first + " … " + last
+    oversized = replace(row, anchored_spans=("Unrelated.", "second_limit"),
+                        grounding_text="Unrelated." + " " + last)
+    assert _complete_excerpt(oversized, 5) == ""
+
+
 def test_a_rejected_quote_is_repaired_once_with_named_feedback() -> None:
     answer = "WAL 模式下读写可以并发。"
     request = AnswerClaimBindingRequest(
