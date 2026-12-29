@@ -8,6 +8,25 @@ from src.web.tool_gateway import GeneralWebGateway
 from tests.browse_mcp_fixture import execute_request, execute_response
 
 
+def test_browser_template_expands_only_original_tokens(monkeypatch):
+    monkeypatch.setattr(browse_search.shutil, "which", lambda name: "browse")
+    url = "https://github.com/example/TIMEOUT_MS-RESULT_SELECTOR"
+    selector = "a[href*='WAIT_FOR_SELECTOR']"
+
+    def run(command, **kwargs):
+        code = execute_request(kwargs["input"])["code"]
+        assert f"goto({json.dumps(url)},1800,3000)" in code
+        assert f"select({json.dumps(selector)})" in code
+        return execute_response({"body": "ok"})
+
+    monkeypatch.setattr(browse_search, "_run_mcp", run)
+    response, error = browse_search._execute_admitted(
+        "goto(SEARCH_URL,NAV_TIMEOUT_MS,TIMEOUT_MS); select(RESULT_SELECTOR)",
+        url, 3, selector=selector, wait_for="article",
+    )
+    assert not error and response["value"]["body"] == "ok"
+
+
 def test_browser_query_is_data_and_only_public_results_survive(monkeypatch):
     monkeypatch.setattr(browse_search.shutil, "which", lambda name: "browse")
     def run(command, **kwargs):
