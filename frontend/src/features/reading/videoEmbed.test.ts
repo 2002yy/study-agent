@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { isDirectVideo, videoEmbed } from "./videoEmbed";
 
 describe("right-pane media destinations", () => {
+  it("only takes autoplay and sound from the playlist, never from a pasted URL", () => {
+    const url = new URL("https://www.bilibili.com/video/BV1Va4y167wd?p=2&t=10s&muted=1&autoplay=1");
+    const player = "https://player.bilibili.com/player.html?bvid=BV1Va4y167wd";
+    expect(videoEmbed(url)).toBe(player + "&autoplay=0&danmaku=0&p=2&t=10");
+    expect(videoEmbed(url, {muted:false})).toBe(player + "&autoplay=1&danmaku=0&muted=0&p=2&t=10");
+    expect(videoEmbed(url, {muted:true})).toBe(player + "&autoplay=1&danmaku=0&muted=1&p=2&t=10");
+  });
   it("retains only supported video identity and timing fields", () => {
     expect(videoEmbed(new URL("https://youtu.be/123456789ab?t=24s&secret=ignore")))
       .toBe("https://www.youtube-nocookie.com/embed/123456789ab?start=24");

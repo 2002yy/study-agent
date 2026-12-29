@@ -18,7 +18,7 @@ import { PanelResizeHandle } from "./PanelResizeHandle";
 type Request = {target: ReadingTarget; line: number; sessionKey: string; navigationKey: number};
 
 export function ReadingWorkspaceProvider({
-  children, sessionId, documents, refreshDocuments, isSending, onAsk, onOpen, onBrowse, navigationKey=0, hasDraft=false,
+  children, sessionId, documents, refreshDocuments, isSending, onAsk, onOpen, onBrowse, webPolicy, navigationKey=0, hasDraft=false,
 }: {
   children: ReactNode;
   sessionId?: string;
@@ -28,10 +28,12 @@ export function ReadingWorkspaceProvider({
   onAsk: (prompt: string) => void;
   onOpen: () => void;
   onBrowse: () => void;
+  webPolicy?: string;
   navigationKey?: number;
   hasDraft?: boolean;
 }) {
   const [request, setRequest] = useState<Request | null>(null);
+  const biliControl = useRef<((delta: 1 | -1) => void) | null>(null);
   const [sideRequest, setSideRequest] = useState<{ source: SideSource; sessionKey: string; navigationKey: number } | null>(null);
   const [result, setResult] = useState<{request: Request; data?: DocumentReading; error?: string} | null>(null);
   const [mode, setMode] = useState<"read" | "chat">("read");
@@ -95,7 +97,7 @@ export function ReadingWorkspaceProvider({
   const close = () => {setSideRequest(null);setRequest(null);setResult(null);setFocused(false)};
   return <ReadingContext.Provider value={{
     documents, refreshDocuments, sessionId,
-    side,
+    side, webPolicy, biliControl,
     openSide: (source = {}) => {
       if (source.url && !safeLinkUrl(source.url)) return;
       setRequest(null);
@@ -182,7 +184,7 @@ export function ReadingLayout({children}: {children: ReactNode}) {
       </nav>
     </> : null}
     {children}
-    {active ? <Fragment key={reader?.side ? reader.side.url ?? "local" : "document"}>
+    {active ? <Fragment key={reader?.side ? reader.side.bili?.id ?? reader.side.url ?? "local" : "document"}>
       {reader?.side ? <SideReader reader={reader} /> : <DocumentReader/>}
       {!reader?.focused ? <PanelResizeHandle panel="reading" /> : null}
     </Fragment> : null}

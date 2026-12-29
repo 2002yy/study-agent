@@ -6,6 +6,21 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 B 站播放声音与平台可行性
+
+- UI。草稿 #924 `feat/bilibili-side-feed` 仍基于 #923。增量 `b1bdf5e459147a9083c6869198d384850d7f23cb...7a28d2fb7b2bb20a430cfbdfa0d6ef91b9345663`。跟踪文件干净，保留原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接 HEAD、CI、截图与日志见本机 `D:/study-agent-validation/sound-b1bdf5e4/` 的 RESULT.md 等文件。未合并部署。
+- 列表不再逐片强制静音，提交前提示可能有声。官方扬声器可原地开关。实测播放器宽 410 时隐藏、420 时显示，宽度小于 420 提供开声或静音重播，选择沿用至本列表换片。浏览器可能要求手动点播放，未改系统音量、账号、普通视频链接或原有嵌入权限。
+- 两个指定公开 BV 的真实播放器配固定搜索列表。Chromium 桌面静音前后 1.07 → 1.67 秒，换片仍静音，开声 0.78 → 1.38 秒，返回仍有声。320 宽触屏模拟重播切换和前后换片均通过。只验证媒体时间、静音与音量状态，未验实体扬声器或手机。Ruff、差异检查、构建、前端 952 项、四宽度浏览器 72 项通过。无付费调用、动态对比或后端改动。
+- 独立匿名嵌入探测，未接入新平台。知乎搜索跳转后的页面及 GitHub Issues 样本拒绝嵌入，掘金搜索与一篇正文在允许脚本的隔离测试中可显示。通用网页预览仍禁脚本。候选下一项为知乎配对搜索和可读摘录列表，尊重登录和原站访问限制。
+- 未修的邻近发现无新增。既有 [AF-041、AF-042](ADJACENT_FINDINGS.md) 分别建议为可靠站点校正通用搜索短标题漏选（P2，browse_search.py），隔离 Windows 原生类型检查中的 Unix 符号误报（P3，media_interrupt.py）。
+
+### 2026-12-29 B 站边看边聊
+
+- `feat/bilibili-side-feed` 基于 #923 的 `02152d71aaa8f59ea53199828fb4c20064534678`，功能提交 `e4fac2ed299a0239518dc7c8912bc5c96aaa347a`。跟踪文件干净，保留原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接提交、草稿 PR、CI 见本机 `D:/study-agent-validation/bili-02152d71/RESULT.md`，未合并部署。
+- UI 与检索。普通聊天输入「大肥鱼，你打开b站刷二分查找」，提交后通过鉴权 POST /runtime/bilibili-searches 只搜索主题，右栏用官方播放器尝试静音播放。列表、上一条、下一条、换批、独立换片指令。联网关闭保留草稿，询问模式确认后启动。无模型调用、无自动播放结束切换、无视频内容读取。需配对浏览器，受站点验证和浏览器自动播放限制。
+- 真实链路专项。普通 HTTP 取搜索页 412，复用配对浏览器。Chromium 前端使用其他业务固定数据，B 站请求经 FastAPI TestClient 走真实搜索与外链播放器。初测角色详情未设桩，补充后选中大肥鱼复测通过，15 条结果，输入下一条，两个 BV 号不同，播放时间分别从 0.67 到 1.78、1.20 到 2.32 秒。实拍见 final-0.png 和 final-1.png。非完整部署栈或账号、实机验收。
+- 修正直接构造 HTTP 异常后 Ruff、差异检查、后端影响集 87、Linux 目标 mypy 82/125、前端 951、构建与四种宽度 Chromium 固定数据 104 项通过。未运行付费动态测试。未修的邻近发现 [AF-041、AF-042](ADJACENT_FINDINGS.md) 涵盖短标题过滤与既有 Windows 平台类型告警。下一项检查新增 PR 的精确 HEAD 评审和 CI，待 #923 集成后复验。
+
 ### 2026-12-29 工作区左下角
 
 - 草稿 #923 `feat/workspace-theme-preview`（基于 #922 `d1a8647e14cdd9f61d078df64217c7bafc8ff7d1`），本轮 `97f1b4550f3510899ea0af1b58bafac6533efa30` → `71d728baa540d612312bbe4c2db05719ee6c1d2e`。跟踪文件干净，未动原有未跟踪 `_evidence/t1/attribution/run_export.json`。交接提交和 CI 见本机 `D:/study-agent-validation/footer-97f1b455/RESULT.md`，未合并部署。

@@ -73,6 +73,8 @@ import type { TaskIntent } from "../task/taskContract";
 import { ChatResearchRecovery, ResearchReadPreview } from "../web-lookup/ChatResearchRecovery";
 import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup/researchReplies";
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
+import { biliStep, biliTopic } from "../reading/bilibili";
+import { requestUuid } from "../chat/requestUuid";
 import { ThemePicker } from "../settings/ThemePicker";
 import { seedMessages } from "./chatHistory";
 import { RestoreCard } from "./RestoreCard";
@@ -480,7 +482,7 @@ export function ChatPanel(props: ChatPanelProps) {
     displayMessages.every(m => m.turnStatus === "completed" && !m.transient) &&
     suggestPremise(props.usedOpener.index, displayMessages.map(m => m.content), input);
   const [dismissedOpener, setDismissedOpener] = useState(false);
-  const showFish = !parent && !streamRecovery && !sessionNavigation?.has_completed_turns &&
+  const showFish = !reading?.side?.bili && !parent && !streamRecovery && !sessionNavigation?.has_completed_turns &&
     !displayMessages.length && props.selectedRole === "dafeiyu" && !isSending;
   const canReplyToOpener = showFish && props.allowOpenerContext && !reading?.target && !passage && !following &&
     !props.attachmentSelection?.length && !useResearchInChat && !isResearchBusy && composerMode === "chat";
@@ -618,10 +620,18 @@ export function ChatPanel(props: ChatPanelProps) {
     resetCopyFeedbackLater("interrupted");
   };
 
+  const allowVideoCommand = reading?.openSide && !isSending && !useResearchInChat && !isResearchBusy &&
+    !passage && !following && !reply && !restoreTarget && !props.attachmentSelection?.length &&
+    !streamRecovery && composerMode === "chat";
+  const videoTopic = allowVideoCommand ? biliTopic(input) : null;
+  const videoStep = allowVideoCommand && reading?.side?.bili ? biliStep(input) : null;
+  const videoBlocked = !!videoTopic && !["auto","ask"].includes(reading?.webPolicy ?? "");
+  const sendLabel = videoStep ? (videoStep > 0 ? "下一条" : "上一条") : videoTopic ? "打开 B 站" :
+    composerMode === "search" ? "发送搜索请求" : "发送";
   const prediction = useDraftCompletion(input, messages, sessionId,
     !isSending && composerMode === "chat" && !passage && !following && !reply && !restoreTarget &&
     !props.attachmentSelection?.length && !roleSettingsOpen && !props.streamRecovery &&
-    !isResearchBusy && !canReplyToOpener);
+    !isResearchBusy && !canReplyToOpener && !videoTopic && !videoStep);
   const acceptPrediction = () => {
     const field = composerRef.current;
     if (!field || composingRef.current || !prediction.suffix || field.value !== input ||
@@ -658,6 +668,22 @@ export function ChatPanel(props: ChatPanelProps) {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit || !input.trim()) return;
+    if (videoStep && reading) {
+      if (reading.biliControl?.current) {
+        reading.biliControl.current(videoStep);
+        setInput("");
+      }
+      reading.showReader();
+      return;
+    }
+    if (videoBlocked) return;
+    if (videoTopic && reading?.openSide) {
+      if ((reading.target || (reading.side && !reading.side.bili)) &&
+          !window.confirm("替换右侧内容并打开 B 站？当前未保存的文章或视频将关闭。")) return;
+      reading.openSide({bili:{topic:videoTopic, id:requestUuid()}});
+      setInput("");
+      return;
+    }
     if (!isSending) {
       followLatestRef.current = true;
       setIsAtBottom(true);
@@ -854,8 +880,8 @@ export function ChatPanel(props: ChatPanelProps) {
             }} />
           ) : !displayMessages.length && !parent ? <section className="chat-welcome" aria-label="开始新任务">
             <img src="/study-agent.svg" width="52" height="52" alt="" />
-            <h2>{reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
-            <p>{reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
+            <h2>{reading?.side?.bili ? "边看边聊" : reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
+            <p>{reading?.side?.bili ? "输入「下一条」换视频，或描述画面来提问。" : reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
           </section> : null}
           {displayMessages.map((message, index) => {
             const active = index === activeAssistant;
@@ -1137,6 +1163,12 @@ export function ChatPanel(props: ChatPanelProps) {
           dropFiles.current?.(event.dataTransfer.files);
         }}
       >
+        {videoStep && <div className="bili-command" role="status">B 站 · {sendLabel}</div>}
+        {videoTopic && <div className="bili-command" role="status">
+          {!videoBlocked
+            ? <>配对浏览器搜 B 站「{videoTopic}」，可能使用登录态 · 右侧播放可能有声</>
+            : "联网已关闭，请在设置里允许联网后再打开 B 站。"}
+        </div>}
         {example && !isSending && composerMode === "chat" && <button type="button" className="example-shortcut"
           aria-haspopup="dialog" onClick={() => setExamplesOpen(example)}>打开本地范例 · {example}</button>}
         {draggingFiles && <div className="composer-drop-hint" role="status">松开以添加到本会话</div>}
@@ -1272,9 +1304,9 @@ export function ChatPanel(props: ChatPanelProps) {
                 <span className="visually-hidden">停止</span>
               </button>
             ) : (
-              <button className="send-button" disabled={!input.trim()} title={composerMode === "search" ? "发送搜索请求" : "发送"} type="submit">
+              <button className="send-button" disabled={!input.trim() || videoBlocked} title={sendLabel} type="submit">
                 <ArrowUp size={20}/>
-                <span className="visually-hidden">{composerMode === "search" ? "发送搜索请求" : "发送"}</span>
+                <span className="visually-hidden">{sendLabel}</span>
               </button>
             )}
           </div>
