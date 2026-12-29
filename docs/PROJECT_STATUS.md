@@ -6,6 +6,14 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 右栏跨站浏览与登录
+
+- UI 和配对浏览器适配。分支 `feat/site-readers` 基于 #926 的 `7e66cbe294a42aff61fd3fc1faa48008846e8eac`，功能提交 `48fc371f062c1f4e1757467ca8af8a7892cc9d71`。跟踪文件干净，保留未跟踪的 `_evidence/t1/attribution/run_export.json`。交接 HEAD、PR 与首次 CI 见本机 `D:/study-agent-validation/platforms-7e66cbe2/RESULT.md`。未合并、未部署。
+- 原有 B 站、知乎外，新增掘金文章、公开 GitHub README、小红书笔记和 YouTube 播放。输入「换成 GitHub」可沿用当前右栏关键词。搜索、读取分开授权，按需选段入草稿。登录从应用进入配对浏览器官网，用户手动操作，登录结果由站点管理。只接受最近搜索中的规范 ID，不转发签名参数。站点布局、访问限制或登录要求可能影响读取，长文最多显示 24000 字。
+- 本机真实配对浏览器经隔离聊天夹具和真实路由联通。掘金 Vue 19 条，首篇 16844 字。GitHub vuejs 10 条，最初只识别 Public，修复后 Public archive 与 Public 仓库分别读到 3298 和 2777 字。YouTube 等待动态卡片后可在右侧起播、切换，引用仅限页面信息。小红书实际出现 403、登录和重试，未验证登录后笔记或真实账号。未调用付费模型、未做实机和 ChatGPT 对比。
+- 静态验证通过。后端影响集 97，归档标签修复后相关 47 复测。前端构建、Vitest 963、四宽度 Chromium 152，补充同主题切站后相关 72 复测。计数有重叠。Ruff、差异检查和 Linux 目标 mypy 82/125 通过。未修的邻近发现无新增，已有 AF-040 至 AF-043 见 [台账](ADJACENT_FINDINGS.md)。
+- 合并顺序先 #926。旧提交 `5ece563528a67001dc12ee4fd4fe642521988bee` 的 pull_request 52506229026 通过，评审指出严格核验预算和证据截句问题。在 `7e66cbe2` 已预留一次核验调用、保留完整句与锚点，影响集 130 通过。pull_request 52515179832 首查运行中。下一步核对该修订评审和必需 CI，满足后保留提交合并 main，随后将四站 PR 的基线切到 main，分别复核最终提交和实际 main。
+
 ### 2026-12-29 合并 main 的集成候选
 
 - 用户已授权完成后合并。main `2beba05f7036795b86d9fb4b5b3361fd0f4c8375` → #916 至 #925 的连续提交链，末端 `85ca25d72b282dc3f2e43a99d3c7d2fb2a1b7bae` → 独立分支 `integration/paired-reading-main` 修复到 `1bdb20cbb7023b35aa048e76ad862d0d21c83ba5`。保留各原分支、已有未跟踪 `_evidence/t1/attribution/run_export.json`，跟踪文件干净。交接 HEAD、PR 与运行 ID 见本机 `D:/study-agent-validation/main-85ca25d7/RESULT.md`。未合并、未部署。
