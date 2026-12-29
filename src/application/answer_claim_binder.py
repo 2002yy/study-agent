@@ -210,6 +210,7 @@ def bind_answer_claims(
     claims: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
+    admitted_ids: set[str] = set()
     total_calls = 0
     offset = 0
     for batch_index, batch in enumerate(batches, start=1):
@@ -217,6 +218,7 @@ def bind_answer_claims(
         rows = _inline_batch_rows(request.evidence_rows, batch) if inline else fixed_rows
         rows_by_link = {(row.claim_id, row.evidence_id): row for row in rows}
         known_evidence_ids = {row.evidence_id for row in rows}
+        admitted_ids.update(known_evidence_ids)
         known_research_claim_ids = {row.claim_id for row in rows}
         messages = _binding_messages(
             question=request.question,
@@ -313,7 +315,7 @@ def bind_answer_claims(
             answer=answer,
             claims=unique_claims.values(),
             claim_links=unique_links.values(),
-            known_evidence_ids=known_evidence_ids,
+            known_evidence_ids=admitted_ids,
             producer=producer,
             status="validated",
             trust_upstream_claim_ids=False,
@@ -797,6 +799,12 @@ def claim_grounded_in_text(claim_text: str, page_text: str) -> bool:
         return False
 
     def literal_key(text: str) -> str:
+        # Strip paired emphasis only at word boundaries. An infix '*' or
+        # '**' (including 2*3*4 and x**2) must survive literal verification.
+        text = re.sub(
+            r"(?<![\w*])(\*{1,3})(?![\s*])([^*\n]*?)(?<!\s)\1(?![\w*])",
+            r"\2", text,
+        )
         # Keep operators, signs, decimal points and open/closed interval
         # endpoints. Stripping every non-word character can invert a limit.
         return "".join(re.findall(

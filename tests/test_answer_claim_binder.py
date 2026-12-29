@@ -833,6 +833,15 @@ def test_segment_chars_overflow_is_reported() -> None:
     assert stats["segment_overflow"] is True
     assert stats["overflow_reason"] == "segment_chars"
 
+def test_emphasis_is_formatting_but_arithmetic_is_not():
+    from src.application.answer_claim_binder import claim_grounded_in_text
+
+    assert claim_grounded_in_text("The **queue** is bounded.", "The queue is bounded.")
+    assert claim_grounded_in_text("The *queue* is bounded.", "The queue is bounded.")
+    for expression in ("2*3*4", "x**2", "x * y * z"):
+        assert not claim_grounded_in_text(expression, expression.replace("*", ""))
+
+
 def test_inline_verification_reselects_pages_for_each_batch():
     first = "红色通道将在本月关闭。"
     last = "地下停车场需要事先申请。"
@@ -857,6 +866,28 @@ def test_inline_verification_reselects_pages_for_each_batch():
     result = bind_answer_claims(request=_request(first * 16 + last, rows), model_fn=model)
     assert result.snapshot.status == "validated" and len(seen) == 2
     assert "[tool_read_32]" not in seen[0] and "[tool_read_32]" in seen[1]
+
+
+def test_final_snapshot_accepts_disjoint_inline_batch_evidence():
+    statements = [f"Queue index_{i} has threshold_{i}." for i in range(32)]
+    rows = tuple(AnswerClaimBindingRow(
+        evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+        url=f"https://docs.example/q/{i}", grounding_text=text,
+    ) for i, text in enumerate(statements))
+    seen = []
+
+    def model(messages):
+        prompt = messages[1]["content"]
+        seen.append(prompt)
+        return _payload([
+            _segment(ref, "factual", status="asserted", support=(f"tool_read_{i}",))
+            for ref, i in re.findall(r"\[(s\d+)\] Queue index_(\d+)", prompt)
+        ])
+
+    result = bind_answer_claims(request=_request(" ".join(statements), rows), model_fn=model)
+    assert len(seen) == 2
+    assert "[tool_read_15]" not in seen[1]
+    assert result.snapshot.status == "validated"
 
 
 def test_strict_quote_cannot_drop_a_condition_or_add_a_short_sentence():
