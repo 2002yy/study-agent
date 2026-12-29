@@ -32,6 +32,19 @@ def test_live_planner_receives_entity_focus_source_and_budget_constraints(monkey
     assert "Snippets are never evidence" in system
 
 
+def test_unconfigured_limits_do_not_add_artificial_planner_targets(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    for suffix in ("MODEL_CALLS", "SEARCHES", "TOOL_CALLS", "READS", "ROUNDS"):
+        monkeypatch.delenv("WEB_AUTONOMOUS_MAX_" + suffix, raising=False)
+    monkeypatch.delenv("RESEARCH_TURN_MAX_MODEL_CALLS", raising=False)
+    loop = FakeRunLoop()
+    autonomous_agent(loop).resolve("Compare release notes", research_intent=True)
+    system = loop.messages[0][0]["content"]
+    assert "Emergency ceilings" not in system
+    assert "Research deadline:" in system
+    assert loop.kwargs[0]["max_model_calls"] is None
+
+
 def test_disallowed_history_is_filtered_before_the_research_resolver(tmp_path):
     service, _ = _service(tmp_path)
     captured = {}

@@ -72,7 +72,10 @@ def test_reference_only_request_receives_authorized_context(monkeypatch):
         history_allowed=True,
     )
     system, user = loop.messages[0]
-    assert context in system["content"] and context in user["content"]
+    # The authorized context has one budgeted copy. Repeating an unbudgeted
+    # tail in the user message would undo context fitting on long threads.
+    assert system["content"].count(context) == 1
+    assert context not in user["content"]
     assert question in user["content"]
     assert "Resolve references using the user's" in system["content"]
     assert "authorized context" in system["content"]

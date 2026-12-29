@@ -365,6 +365,32 @@ def test_a_short_but_real_page_does_not_launch_the_browser(monkeypatch):
     assert result["method"] == "local_html"
 
 
+def test_browser_first_does_not_spend_the_http_fallback_window(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [100.0]
+    monkeypatch.setattr(tool_gateway, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
+    monkeypatch.setenv("WEB_DEEPSEEK_FETCH_ENABLED", "0")
+    deadlines = []
+
+    def slow_browser(*args, **kwargs):
+        now[0] += 16
+        return {"ok": False}
+
+    def http(url, **kwargs):
+        deadlines.append(kwargs["deadline"])
+        return _failing_read(url, **kwargs)
+
+    monkeypatch.setattr(tool_gateway, "_browse_read", slow_browser)
+    monkeypatch.setattr(tool_gateway, "fetch_article_read_result", http)
+    gateway = GeneralWebGateway(search_strategy="browser_first")
+    for limit in (35, 20):
+        now[0] = 100.0
+        gateway.read("https://example.com/story", timeout=limit)
+    assert deadlines == [131.0, 120.0]
+
+
 def test_failed_browser_first_attempt_is_not_repeated_after_http_failure(monkeypatch):
     monkeypatch.setattr(tool_gateway, "_browse_read_available", lambda: True)
     monkeypatch.setattr(tool_gateway, "fetch_article_read_result", _failing_read)

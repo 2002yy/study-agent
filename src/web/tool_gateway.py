@@ -1561,11 +1561,16 @@ class GeneralWebGateway:
             )
 
         browse_allowed = mode in {"auto", "browse"} and _browse_read_available()
-        http_deadline = deadline
-        if browse_allowed:
-            http_deadline = min(deadline, time.monotonic() + read_budget_seconds(value, remaining=remaining()))
+        http_deadline = None
 
         def http_remaining() -> float:
+            nonlocal http_deadline
+            # A browser-first attempt only spends the overall deadline. Start
+            # the HTTP allowance at its first use, shared by all HTTP stages.
+            if http_deadline is None:
+                http_deadline = deadline
+                if browse_allowed:
+                    http_deadline = min(deadline, time.monotonic() + read_budget_seconds(value, remaining=remaining()))
             return http_deadline - time.monotonic()
 
         # Platforms with a stable public API are read through it instead of
@@ -1612,12 +1617,14 @@ class GeneralWebGateway:
         # resolver first would spend part of the budget on a stage that cannot
         # serve them.
         github_supported = self.github_reader.supports(value)
+        if github_supported:
+            if remaining() <= 0.05:
+                return exhausted()
+            return self.github_reader.read(
+                value, max_chars=max_chars, timeout=remaining()
+            )
         if http_remaining() <= 0.05:
             return exhausted()
-        if github_supported:
-            return self.github_reader.read(
-                value, max_chars=max_chars, timeout=http_remaining()
-            )
         official = read_official_metadata(
             value, timeout=http_remaining(), max_chars=max_chars
         )

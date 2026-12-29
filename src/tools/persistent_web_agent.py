@@ -593,11 +593,20 @@ def _research_messages(
     within them instead of discovering them through refusals.
     """
 
+    limits = [
+        f"{value} {label}" for value, label in (
+            (budget.max_model_calls, "model calls"), (budget.max_tool_calls, "tool calls"),
+            (budget.max_searches, "searches"), (budget.max_reads, "reads"),
+            (budget.max_rounds, "rounds"),
+        ) if value is not None
+    ]
+    ceilings = "Emergency ceilings (not targets): " + ", ".join(limits) + ".\n" if limits else ""
     system_prompt = (
         f"{_TOOL_SYSTEM_PROMPT.replace('When research is sufficient, reply exactly TOOL_RESEARCH_COMPLETE.', '')}\n"
         f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
         f"{platform_map_instruction(compact=True)}\n"
         f"Research mode: {'deep' if deep else 'standard'}.\n"
+        f"{ceilings}"
         f"Research deadline: {int(budget.max_seconds)} seconds. Decide when the evidence "
         "is sufficient. Do not fill a quota. If a read fails, choose a different "
         "route or report the gap. Respect login and human checks.\n"
