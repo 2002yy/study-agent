@@ -28,7 +28,7 @@ def client(monkeypatch):
 @pytest.mark.parametrize(("site","key","host","param"), [
     ("github","example/project.js","github.com","q"),
     ("juejin","7338651990476161063","juejin.cn","query"),
-    ("xiaohongshu","0123456789abcdef01234567","www.xiaohongshu.com","keyword"),
+    ("xiaohongshu","0a1f" * 6,"www.xiaohongshu.com","keyword"),
     ("youtube","123456789ab","www.youtube.com","search_query"),
 ])
 def test_issued_identifiers_only(client, monkeypatch, site, key, host, param):

@@ -5,7 +5,7 @@ import { noHorizontalOverflow } from "./journey-metrics";
 const options = [
   ["掘金","juejin","7338651990476161063","读取这篇文章","https://juejin.cn/post/"],
   ["GitHub","github","study/project","读取 README","https://github.com/"],
-  ["小红书","xiaohongshu","0123456789abcdef01234567","读取这条笔记","https://www.xiaohongshu.com/explore/"],
+  ["小红书","xiaohongshu","0a1f".repeat(6),"读取这条笔记","https://www.xiaohongshu.com/explore/"],
   ["YouTube","youtube","abcdefghijk","","https://www.youtube.com/watch?v="],
 ];
 
