@@ -1,0 +1,11 @@
+.site-login { display:grid; gap:8px; min-width:0; }
+.site-login > div { display:flex; gap:6px; flex-wrap:wrap; }
+.site-login > div > button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  border:1px solid var(--border); border-radius:12px; background:var(--surface);
+  color:var(--accent-strong); font:500 13px/1.4 var(--font-interface); min-height:40px; padding:6px 10px;
+}
+.site-login > div > button:enabled:hover { background:var(--surface-strong); }
+.site-login button:disabled { opacity:.55; }
+.site-login small,.site-login-setting { font-size:13px; line-height:1.65; color:var(--muted); }
+.site-login-setting summary { cursor:pointer; color:var(--accent-strong); font-weight:600; padding-block:6px; }

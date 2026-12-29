@@ -3,13 +3,13 @@ import type { KnowledgeDocument, RagResult, TurnEvidence } from "../../types";
 import type { DocumentReading, ReadingTarget } from "./readingApi";
 
 export type Passage = { text: string; title: string; source: string; start: number; end: number };
-export type SideSource = { bili?: import("./bilibili").BiliFeed; url?: string; excerpt?: string };
+export type SideSource = { feed?: import("./feedCommand").Feed; url?: string; excerpt?: string };
 
 export type ReadingContextValue = {
   documents: KnowledgeDocument[];
   side?: SideSource;
   webPolicy?: string;
-  biliControl?: RefObject<((delta: 1 | -1) => void) | null>;
+  feedControl?: RefObject<((delta: 1 | -1) => void) | null>;
   openSide?: (source?: SideSource) => void;
   draftSide?: (text: string) => void;
   refreshDocuments?: () => Promise<boolean>;

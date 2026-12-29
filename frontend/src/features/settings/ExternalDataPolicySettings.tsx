@@ -3,6 +3,7 @@ import { CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { saveRuntimeSettings } from "../../api";
+import { SiteLogin } from "../reading/SiteLogin";
 
 const WEB_OPTIONS = [
   ["off", "关闭联网"],
@@ -235,6 +236,12 @@ export function ExternalDataPolicySettings({
         {writeChanged ? "保存记忆与外发策略" : "保存外发策略"}
       </button>
       {message ? <small className="field-hint">{message}</small> : null}
+      <details className="site-login-setting">
+        <summary>网站登录 · 配对浏览器</summary>
+        {webPolicy === "off" || !["ask","auto"].includes(String(settings.web_policy))
+          ? <small>请先开启并保存联网策略。</small>
+          : <SiteLogin disabled={disabled || isSaving}/>}
+      </details>
     </section>
   );
 }

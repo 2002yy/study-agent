@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, ExternalLink, Play, Volume2, VolumeX } from 
 import { searchBili, type BiliVideo } from "./bilibili";
 import { useReadingWorkspace } from "./ReadingContext";
 import { videoEmbed } from "./videoEmbed";
+import { SiteLogin } from "./SiteLogin";
 import "./biliPlayer.css";
 
 export function BiliPlayer({topic, policy}: {topic: string; policy?: string}) {
@@ -25,7 +26,7 @@ function Playlist({topic, ask}: {topic: string; ask: boolean}) {
   const active = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController | null>(null);
   const current = videos[index];
-  const control = useReadingWorkspace()?.biliControl;
+  const control = useReadingWorkspace()?.feedControl;
   function select(i: number) {
     setIndex(i);
     setError("");
@@ -122,6 +123,7 @@ function Playlist({topic, ask}: {topic: string; ask: boolean}) {
         <small><span>点播放器内的扬声器开关声音。</span>未播放时请点视频。AI 看不到画面。</small>
       </div>
     </>}
+    {!loading && <SiteLogin site="bilibili"/>}
     {loading && <div role="status">正在用配对浏览器搜索 B 站…</div>}
     {error && <div role="alert">{error}</div>}
     {!current && !loading && <div className="bili-consent">
