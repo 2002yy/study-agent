@@ -690,6 +690,18 @@ def _grounded_row() -> AnswerClaimBindingRow:
     )
 
 
+def test_binding_prompt_supplies_a_complete_sentence_including_the_final_condition():
+    from dataclasses import replace
+    from src.application.answer_claim_binder import _render_context, _inline_batch_rows
+
+    sentence = "The queue_size_limit " + "depends on the reader " * 28 + "only after checkpoint."
+    row = replace(_grounded_row(), grounding_text=sentence, anchored_spans=(sentence[:300],))
+    assert sentence in _render_context((row,))
+    inline = replace(row, claim_id="inline_tool_read", relation="read",
+                     grounding_text="Unrelated. " * 48 + sentence, anchored_spans=())
+    assert sentence in _render_context(_inline_batch_rows((inline,), ("What is queue_size_limit?",)))
+
+
 def test_a_rejected_quote_is_repaired_once_with_named_feedback() -> None:
     answer = "WAL 模式下读写可以并发。"
     request = AnswerClaimBindingRequest(

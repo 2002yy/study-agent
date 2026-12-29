@@ -39,6 +39,22 @@ def test_native_image_cost_does_not_count_the_base64_as_text(sizing, monkeypatch
     assert 60000 < service._answer_max_tokens(prepared) < 62500
 
 
+def test_strict_answer_keeps_quota_for_the_binder(sizing, monkeypatch, tmp_path):
+    service, prepared = sizing
+    logical = SqliteDecisionAdmission(
+        tmp_path / "quota.db", max_calls=6, max_prompt_chars=120000, max_output_tokens=12000,
+    )
+    admission = SimpleNamespace(logical=logical, attempts=1, model="deepseek-v4-flash")
+    monkeypatch.setattr(service, "_chat_settlement_admission", lambda _: admission)
+    monkeypatch.setattr(llm_spend_guard, "remaining_budget_cny", lambda: 1.0)
+    monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "strict")
+    prepared.answer_validation = {"evidence_rows": [{"evidence_id": "read1"}]}
+    tokens = service._answer_max_tokens(prepared)
+    assert tokens == 8400
+    assert logical.reserve("answer", 100, tokens) == "reserved"
+    assert logical.reserve("binding", 100, 3600) == "reserved"
+
+
 @pytest.mark.parametrize("attempts,balance", [(1, 1.0), (1, 0.05), (3, 0.05)])
 def test_answer_fits_active_admission_and_existing_usage(sizing, monkeypatch, tmp_path, attempts, balance):
     service, prepared = sizing

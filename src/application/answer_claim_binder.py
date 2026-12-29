@@ -1109,7 +1109,7 @@ def _inline_batch_rows(
         spans = []
         starts: list[int] = []
         for _, pos in hits:
-            start = max(0, pos - 90)
+            start = pos
             if all(abs(start - other) >= _MAX_ANCHOR_CHARS for other in starts):
                 starts.append(start)
                 spans.append(body[start:start + _MAX_ANCHOR_CHARS])
@@ -1118,6 +1118,30 @@ def _inline_batch_rows(
 
     ranked.sort(key=lambda item: item[0], reverse=True)
     return tuple(_bounded_rows((item[1] for item in ranked), inline=True))
+
+
+def _complete_excerpt(row: AnswerClaimBindingRow, capacity: int) -> str:
+    """Expose whole quotable sentences, preferring the selected passage."""
+    body = row.grounding_text
+    target = next((body.find(anchor) for anchor in row.anchored_spans if anchor and anchor in body), 0)
+    start = 0
+    for boundary in _SENTENCE_SPLIT.finditer(body):
+        if boundary.end() > target:
+            break
+        start = boundary.end()
+    chosen: list[str] = []
+    while start < len(body) and capacity > 0:
+        following = _SENTENCE_SPLIT.search(body, start + 1)
+        end = following.end() if following else len(body)
+        text = body[start:end].strip()
+        start = end
+        if not text:
+            continue
+        if len(text) > capacity:
+            break
+        chosen.append(text)
+        capacity -= len(text) + 1
+    return " ".join(chosen)
 
 
 def _render_context(rows: tuple[AnswerClaimBindingRow, ...]) -> str:
@@ -1131,11 +1155,8 @@ def _render_context(rows: tuple[AnswerClaimBindingRow, ...]) -> str:
             left = len(rows) - index
             share = (budget - left + 1) // left
             if len(line) > share:
-                excerpt = next(iter(row.anchored_spans), row.grounding_text)
-                line = (
-                    f"[{row.evidence_id}] | claim={row.claim_id} | {_clip(row.url, 200)} "
-                    f"| excerpt: {_clip(excerpt, _MAX_ANCHOR_CHARS)}"
-                )[:share]
+                prefix = f"[{row.evidence_id}] | claim={row.claim_id} | {_clip(row.url, 200)} | excerpt: "
+                line = prefix + _complete_excerpt(row, share - len(prefix))
             if index:
                 budget -= 1
         if budget - len(line) < 0:
@@ -1165,14 +1186,15 @@ def _render_row(row: AnswerClaimBindingRow) -> str:
         _clip(row.strength, 100),
         _clip(row.locator, 300),
     ]
-    if spans:
-        parts.append(f"anchors: {spans}")
     if row.grounding_text:
-        # Quotable page text, so a paraphrase can name the sentence it relies
-        # on. Verification still checks the quotation against the full body.
-        parts.append(f"excerpt: {_clip(row.grounding_text, 400)}")
+        occupied = len(" | ".join(part for part in parts if part)) + len(" | excerpt: ")
+        excerpt = _complete_excerpt(row, _MAX_ROW_CHARS - occupied)
+        if excerpt:
+            parts.append(f"excerpt: {excerpt}")
     if caveats:
         parts.append(f"caveats: {caveats}")
+    if spans and not row.grounding_text:
+        parts.append(f"anchors: {spans}")
     return " | ".join(part for part in parts if part)[:_MAX_ROW_CHARS]
 
 

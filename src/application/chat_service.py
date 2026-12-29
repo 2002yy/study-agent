@@ -124,6 +124,7 @@ RESEARCH_ANSWER_BLOCKED_COPY = (
 #: long answer into several model requests must not be cut off by the time the
 #: retrieval phase already spent.
 _ANSWER_VERIFICATION_SECONDS = 60.0
+_CLAIM_BINDING_TOKENS = 3600
 
 
 class TurnCancelled(Exception):
@@ -1629,7 +1630,13 @@ class ChatService:
             admission = self._chat_settlement_admission(prepared)
             ceiling = FLASH_MAX_OUTPUT_TOKENS
             if admission is not None:
-                ceiling = min(ceiling, max(1, admission.logical.remaining_output_tokens()))
+                available = admission.logical.remaining_output_tokens()
+                # The ledger charges the requested maximum. Keep one mandatory
+                # binding call available even if the generated reply is short.
+                if (_strict_research_publication_enabled() and _evidence_rows_present(prepared)
+                        and answer_validation_active(prepared)):
+                    available -= min(base, _CLAIM_BINDING_TOKENS)
+                ceiling = min(ceiling, max(1, available))
             remaining = remaining_budget_cny()
             prompt_chars = 0
             if remaining is not None:
@@ -2243,7 +2250,7 @@ class ChatService:
                         # a truncated batch is malformed JSON, which rejects the
                         # whole answer. Measured batch output was 6295 chars and
                         # still incomplete, so leave real margin.
-                        3600,  # Claim binding is structured metadata, not the user answer.
+                        _CLAIM_BINDING_TOKENS,
                     ),
                     task_name="answer_claim_binding",
                     response_format="json_object",
