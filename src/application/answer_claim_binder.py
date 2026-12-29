@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -1121,27 +1122,42 @@ def _inline_batch_rows(
 
 
 def _complete_excerpt(row: AnswerClaimBindingRow, capacity: int) -> str:
-    """Expose whole quotable sentences, preferring the selected passage."""
+    """Reserve whole sentences for distinct hits before adding nearby context."""
     body = row.grounding_text
-    target = next((body.find(anchor) for anchor in row.anchored_spans if anchor and anchor in body), 0)
-    start = 0
-    for boundary in _SENTENCE_SPLIT.finditer(body):
-        if boundary.end() > target:
+    if not body or capacity <= 0:
+        return ""
+    boundaries = [0, *(m.end() for m in _SENTENCE_SPLIT.finditer(body))]
+    if boundaries[-1] != len(body):
+        boundaries.append(len(body))
+    targets = list(dict.fromkeys(
+        bisect_right(boundaries, pos) - 1
+        for anchor in row.anchored_spans if anchor and (pos := body.find(anchor)) >= 0
+    )) or [0]
+    chosen: dict[int, str] = {}
+
+    def include(index: int) -> bool:
+        nonlocal capacity
+        text = body[boundaries[index]:boundaries[index + 1]].strip()
+        if not text or index in chosen:
+            return True
+        # A new passage needs a gap marker unless adjacent to another hit.
+        neighbours = int(index - 1 in chosen) + int(index + 1 in chosen)
+        cost = len(text) + (3 - 2 * neighbours if chosen else 0)
+        if cost > capacity:
+            return False
+        chosen[index] = text
+        capacity -= cost
+        return True
+
+    for index in targets:
+        include(index)
+    for index in range(targets[0] + 1, len(boundaries) - 1):
+        if not include(index):
             break
-        start = boundary.end()
-    chosen: list[str] = []
-    while start < len(body) and capacity > 0:
-        following = _SENTENCE_SPLIT.search(body, start + 1)
-        end = following.end() if following else len(body)
-        text = body[start:end].strip()
-        start = end
-        if not text:
-            continue
-        if len(text) > capacity:
-            break
-        chosen.append(text)
-        capacity -= len(text) + 1
-    return " ".join(chosen)
+    return "".join(
+        ("" if n == 0 else " " if index - 1 in chosen else " … ") + chosen[index]
+        for n, index in enumerate(sorted(chosen))
+    )
 
 
 def _render_context(rows: tuple[AnswerClaimBindingRow, ...]) -> str:
