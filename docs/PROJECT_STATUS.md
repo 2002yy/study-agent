@@ -6,6 +6,13 @@
 
 ## 0. Current Handoff（2026-11-30，冷启动）
 
+### 2026-12-29 合并与工作区清理
+
+- 用户授权合并 main，并选择性清理历史验证区。main 基线 `2beba05f7036795b86d9fb4b5b3361fd0f4c8375`。#926 的 `7e66cbe2` CI 52515179832 五项通过，但复审复现同页远处支持句遗漏。已在 `integration/paired-reading-main` 的 `c14af07495e82c6c541e05656e661d4b063f6f81` 优先选取各锚点完整句，影响集 153 项通过，pull_request 52523130671 首查运行中，已请求复审。
+- #927 的 `2baf7eea` 评审发现仓库名包含 TIMEOUT_MS 时错跳。已在 `feat/site-readers` 的 `ab76c54dcba23ae8616ff3d52ffed368a1bbd3bb` 修复 AF-043。仅替换原脚本标记，插入值不再被重写，回归修前失败修后通过，影响集 103 项通过。已合入 #926 修订至 `915cd54a1f3b7cf658453e33b49a09aed536d704`。两组 Ruff、diff、Linux mypy 82/125 通过。无新增模型或实机测试。未修的邻近发现无新增，AF-040 至 AF-042 见 [台账](ADJACENT_FINDINGS.md)。
+- 工作区干净。已将原未跟踪 run_export.json 归档至项目本机 `logs/merge-926-927-20261229/`，核对 SHA256 一致。清除 7 条失效登记，仅移除 4 个已进 main、无独有内容的历史工作树。未删除保留的历史证据、备份或其余 18 个工作树。另删十个 mypy 缓存被自动审批拒绝，原文件仍在。新验证记录使用项目本机目录，精确交接 HEAD、PR、CI 及清理清单见该目录 RESULT.md 和日志。
+- 下一步核对两条 PR 的最新复审与必需 CI。先保留提交合并 #926，核对实际 main，再将 #927 改为基于 main，复核并合并。合并后同步本地 main，按提交包含关系收起本批分支。未完成前不删除依赖分支或宣称部署。
+
 ### 2026-12-29 右栏跨站浏览与登录
 
 - UI 和配对浏览器适配。分支 `feat/site-readers` 基于 #926 的 `7e66cbe294a42aff61fd3fc1faa48008846e8eac`，功能提交 `48fc371f062c1f4e1757467ca8af8a7892cc9d71`。跟踪文件干净，保留未跟踪的 `_evidence/t1/attribution/run_export.json`。交接 HEAD、PR 与首次 CI 见本机 `D:/study-agent-validation/platforms-7e66cbe2/RESULT.md`。未合并、未部署。
