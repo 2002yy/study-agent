@@ -31,14 +31,17 @@ async function setup(page: Page, webPolicy: "off"|"ask"|"auto") {
   return {field, queries, players, fixture};
 }
 
-test("explicit topic opens a muted official player and a local list without chat", async ({page},info) => {
+test("explicit topic opens the official player with native sound controls and a local list without chat", async ({page},info) => {
   const {field,queries,players,fixture} = await setup(page,"auto");
   await page.locator(".chat-role-settings-toggle").click();
   await page.getByRole("button", {name:"大肥鱼",exact:true}).click();
   await field.press("Enter");
   const player = page.getByTitle("B 站视频播放器");
-  await expect(player).toHaveAttribute("src",/^https:\/\/player\.bilibili\.com\/player\.html\?bvid=BV1234567890&autoplay=1&danmaku=0&muted=1$/);
+  await expect(player).toHaveAttribute("src",/^https:\/\/player\.bilibili\.com\/player\.html\?bvid=BV1234567890&autoplay=1&danmaku=0&muted=0$/);
   await expect(player).toBeInViewport();
+  const narrow = (await player.boundingBox())!.width < 420;
+  await expect(page.getByRole("button",{name:"静音重播"})).toBeVisible({visible:narrow});
+  await expect(page.getByText("点播放器内的扬声器开关声音。")).toBeVisible({visible:!narrow});
   await expect(page.getByText("不合法的视频")).toHaveCount(0);
   await expect(page.getByRole("group",{name:"B 站播放列表"}).getByRole("button")).toHaveCount(2);
   expect(queries).toEqual([{topic:"二分查找",page:1,confirmed:false,request_id:expect.any(String)}]);
@@ -62,6 +65,22 @@ test("explicit topic opens a muted official player and a local list without chat
   await expect(field).toHaveValue("");
   expect(fixture.sessions).toHaveLength(0);
   expect(fixture.unexpectedApiPaths).toEqual([]);
+});
+
+test("compact speaker restarts only the player and retains the choice across videos", async ({page}) => {
+  await page.setViewportSize({width:360,height:780});
+  const {field,queries,fixture} = await setup(page,"auto");
+  await field.press("Enter");
+  const player = page.getByTitle("B 站视频播放器");
+  await page.getByRole("button",{name:"静音重播"}).click();
+  await expect(player).toHaveAttribute("src", /BV1234567890&.*muted=1$/);
+  await page.getByRole("button",{name:"下一条",exact:true}).click();
+  await expect(player).toHaveAttribute("src", /BV1234567891&.*muted=1$/);
+  await page.getByRole("button",{name:"开声重播"}).click();
+  await expect(player).toHaveAttribute("src", /BV1234567891&.*muted=0$/);
+  expect(queries).toHaveLength(1);
+  expect(fixture.sessions).toHaveLength(0);
+  expect(await noHorizontalOverflow(page)).toBe(true);
 });
 
 test("ask pauses before both external connections and reports a browser challenge", async ({page}) => {

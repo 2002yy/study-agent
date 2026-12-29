@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, ExternalLink, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Play, Volume2, VolumeX } from "lucide-react";
 import { searchBili, type BiliVideo } from "./bilibili";
 import { useReadingWorkspace } from "./ReadingContext";
 import { videoEmbed } from "./videoEmbed";
@@ -16,6 +16,7 @@ export function BiliPlayer({topic, policy}: {topic: string; policy?: string}) {
 
 function Playlist({topic, ask}: {topic: string; ask: boolean}) {
   const [videos, setVideos] = useState<BiliVideo[]>([]);
+  const [muted, setMuted] = useState(false);
   const [index, setIndex] = useState(0);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(!ask);
@@ -98,7 +99,7 @@ function Playlist({topic, ask}: {topic: string; ask: boolean}) {
       <a href={site} target="_blank" rel="noopener noreferrer">{current ? "原视频" : "站内搜索"} <ExternalLink size={14}/></a>
     </div>
     {current && <>
-      <iframe key={current.bvid} title="B 站视频播放器" src={videoEmbed(new URL(site), true) ?? undefined}
+      <iframe key={current.bvid} title="B 站视频播放器" src={videoEmbed(new URL(site), {muted}) ?? undefined}
         allow="autoplay; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation"
         referrerPolicy="strict-origin"/>
       <div className="bili-step">
@@ -112,12 +113,19 @@ function Playlist({topic, ask}: {topic: string; ask: boolean}) {
             {end ? "已到底" : ask ? "联网换一批" : "换一批"}<ChevronRight size={16}/>
           </button>}
       </div>
-      <small>默认静音。若未自动播放，请点播放器。AI 看不到视频画面。</small>
+      {/* Narrow embeds omit the native speaker. Changing the URL restarts playback. */}
+      <div className="bili-sound">
+        <button type="button" className="bili-replay" data-muted={muted} onClick={() => setMuted(!muted)}>
+          {muted ? <Volume2 size={17}/> : <VolumeX size={17}/>}
+          {muted ? "开声重播" : "静音重播"}
+        </button>
+        <small><span>点播放器内的扬声器开关声音。</span>未播放时请点视频。AI 看不到画面。</small>
+      </div>
     </>}
     {loading && <div role="status">正在用配对浏览器搜索 B 站…</div>}
     {error && <div role="alert">{error}</div>}
     {!current && !loading && <div className="bili-consent">
-      <p>仅用「{topic}」搜索并加载 B 站播放器。配对浏览器和播放器可能使用 B 站登录态。</p>
+      <p>仅用「{topic}」搜索，播放时可能有声。配对浏览器和播放器可能使用 B 站登录态。</p>
       <button type="button" onClick={() => void load(1, [])}>{error ? "重试" : "允许本次搜索并播放"}</button>
     </div>}
     {current && <div className="bili-results" role="group" aria-label="B 站播放列表">

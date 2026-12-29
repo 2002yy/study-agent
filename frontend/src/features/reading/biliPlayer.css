@@ -1,5 +1,6 @@
 .bili-command { padding:4px 10px; font-size:13px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere; }
 .bili-feed {
+  container-type:inline-size;
   min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px;
   flex:1; padding:16px; color:var(--text); background:var(--surface);
 }
@@ -17,6 +18,14 @@
 .bili-feed .bili-step button:last-child, .bili-consent button { color:white; background:#185abc; border:none; }
 .bili-feed :is(small,.bili-step span) { color:var(--muted); font-size:13px; line-height:1.6; }
 .bili-feed :is([role=status],[role=alert],.bili-consent) { font-size:14px; line-height:1.75; overflow-wrap:anywhere; }
+.bili-sound { display:flex; align-items:center; gap:10px; }
+.bili-feed .bili-replay { flex-shrink:0; white-space:nowrap; }
+@container (width >= 420px) {
+  .bili-feed .bili-replay[data-muted=false] { display:none; }
+}
+@container (width < 420px) {
+  .bili-sound small span { display:none; }
+}
 .bili-feed [role=alert] { color:var(--danger); }
 .bili-feed .bili-results { flex:1 0 140px; min-height:140px; overflow:auto; overscroll-behavior:contain; }
 .bili-results button { width:100%; border-color:transparent; }

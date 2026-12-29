@@ -1166,7 +1166,7 @@ export function ChatPanel(props: ChatPanelProps) {
         {videoStep && <div className="bili-command" role="status">B 站 · {sendLabel}</div>}
         {videoTopic && <div className="bili-command" role="status">
           {!videoBlocked
-            ? <>右侧打开 B 站 · 用配对浏览器搜「{videoTopic}」并播放，可能使用登录态</>
+            ? <>配对浏览器搜 B 站「{videoTopic}」，可能使用登录态 · 右侧播放可能有声</>
             : "联网已关闭，请在设置里允许联网后再打开 B 站。"}
         </div>}
         {example && !isSending && composerMode === "chat" && <button type="button" className="example-shortcut"
