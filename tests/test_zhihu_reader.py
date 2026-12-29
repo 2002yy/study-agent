@@ -85,7 +85,7 @@ def test_no_blind_retries(client, monkeypatch, value, error, code):
     assert client.post(SEARCH, json=request(topic="x")).status_code == code
 
 
-@pytest.mark.parametrize("site", ["zhihu", "bilibili", "juejin", "github"])
+@pytest.mark.parametrize("site", ["zhihu", "bilibili", "juejin", "github", "xiaohongshu", "youtube"])
 def test_handoff_only(client, monkeypatch, site):
     calls = []
     def call(tool, timeout, **args):

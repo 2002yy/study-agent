@@ -65,7 +65,7 @@ router = APIRouter(tags=["reading"])
 
 
 class LoginRequest(BrowserRequest):
-    site: Literal["zhihu", "bilibili", "juejin", "github"]
+    site: Literal["zhihu", "bilibili", "juejin", "github", "xiaohongshu", "youtube"]
 
 
 class LoginResult(BaseModel):

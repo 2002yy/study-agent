@@ -33,7 +33,3 @@ export async function loadAnswers(topic: string, item: Answer | undefined, confi
   if (!items.length) throw new Error("没找到可读的知乎回答，请换个关键词或在知乎查看。");
   return items;
 }
-
-export function quoteAnswer(row: Answer, text: string) {
-  return [row.title, row.author, answerUrl(row), text].filter(Boolean).join("\n").replace(/^/gm, "> ");
-}

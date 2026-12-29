@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
 import { feedCommand, feedStep } from "./feedCommand";
 
+it("carries only an active search topic to an explicitly named site", () => {
+  const feed = {platform:"掘金",topic:"Vue",id:"active"} as const;
+  expect(feedCommand("换成 GitHub")).toBeNull();
+  expect(feedCommand("大肥鱼，切到油管！",feed)).toEqual({platform:"YouTube",topic:"Vue"});
+  expect(feedCommand("换成 B站搜猫猫",feed)).toEqual({platform:"B 站",topic:"猫猫"});
+  for (const text of ["打开知乎","换成GitHub吗","换成B站刷","切到掘金然后总结"])
+    expect(feedCommand(text,feed)).toBeNull();
+});
+
 it.each([
   ["大肥鱼，你打开b站刷二分查找", "二分查找"],
   ["请打开 B 站看看 Go 入门！", "Go 入门"],

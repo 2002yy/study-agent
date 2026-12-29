@@ -44,10 +44,10 @@ test("search, read, step, quote to a draft without sending",async ({page},info)=
   if(await tabs.isVisible()) await tabs.getByText("对话").click();
   await field.fill("大肥鱼，下一条回答");
   await field.press("Enter");
-  await expect(page.locator(".zhihu-reader h3")).toHaveText(next.title);
+  await expect(page.locator(".site-feed-reader h3")).toHaveText(next.title);
   await page.getByRole("button",{name:"上一条",exact:true}).click();
   await expect(page.getByText("小林")).toBeVisible();
-  await page.locator(".zhihu-reader article p").evaluate(el=>{
+  await page.locator(".site-feed-reader article p").evaluate(el=>{
     const range=document.createRange();
     range.setStart(el.firstChild!,0);
     range.setEnd(el.firstChild!,9);
@@ -85,7 +85,7 @@ test("blocked results permit explicit login and manual retry, verify every read"
   await page.route("**/runtime/zhihu-answer-reads",r=>r.fulfill({json:next}),{times:1});
   await read.click();
   await expect(page.getByText("回答不匹配，请查看原文。")).toBeVisible();
-  await expect(page.locator(".zhihu-reader article p")).toHaveText(first.text);
+  await expect(page.locator(".site-feed-reader article p")).toHaveText(first.text);
   await read.click();
   await expect(page.getByText("可见正文")).toBeVisible();
   expect(calls.map(c=>c.confirmed)).toEqual([true,true]);
@@ -114,7 +114,7 @@ test("late answer cannot replace another card or enter its draft",async ({page})
   await expect(page.getByText("正在读取知乎回答…")).toBeVisible();
   await page.getByRole("button",{name:"下一条",exact:true}).click();
   finish();
-  await expect(page.locator(".zhihu-reader article p")).toHaveText(next.text);
+  await expect(page.locator(".site-feed-reader article p")).toHaveText(next.text);
   await page.getByRole("button",{name:"引用摘要"}).click();
   await expect(field).toHaveValue(/先试试负责一个完整的小需求/);
   expect(await field.inputValue()).not.toContain(first.answer_id);
@@ -128,7 +128,7 @@ test("settings login is opt-in and offers all paired sites",async ({page},info)=
   await page.getByRole("menuitem",{name:/设置/}).click();
   await page.getByText("网站登录 · 配对浏览器").click();
   const card=page.locator(".site-login-setting");
-  await expect(card.getByRole("button")).toHaveCount(4);
+  await expect(card.getByRole("button")).toHaveCount(6);
   expect(logins).toHaveLength(0);
   await card.getByRole("button",{name:"登录B 站"}).click();
   await expect(card.getByText(/已返回/)).toBeVisible();

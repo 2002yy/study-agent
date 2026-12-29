@@ -15,6 +15,8 @@ _SITES = {
     "bilibili": ("B 站", "https://passport.bilibili.com/login", {"passport.bilibili.com", "www.bilibili.com"}),
     "juejin": ("掘金", "https://juejin.cn/", {"juejin.cn"}),
     "github": ("GitHub", "https://github.com/login", {"github.com"}),
+    "xiaohongshu": ("小红书", "https://www.xiaohongshu.com/", {"www.xiaohongshu.com"}),
+    "youtube": ("YouTube", "https://www.youtube.com/", {"www.youtube.com", "accounts.google.com"}),
 }
 _LOGIN = Lock()
 

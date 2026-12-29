@@ -94,6 +94,7 @@ from .routes.web_lookup_routes import router as _web_lookup_router
 from .routes.bilibili_routes import router as _bilibili_router
 from .routes.zhihu_routes import router as _zhihu_router
 from .routes.side_browser import router as _side_browser_router
+from .routes.site_reader_routes import router as _site_reader_router
 from .routes.reading_routes import router as _reading_router
 from .routes.github_routes import router as _github_router
 from .routes.github_review_routes import router as _github_review_router
@@ -116,6 +117,7 @@ app.include_router(_reading_router)
 app.include_router(_bilibili_router)
 app.include_router(_zhihu_router)
 app.include_router(_side_browser_router)
+app.include_router(_site_reader_router)
 app.include_router(_github_router)
 app.include_router(_github_review_router)
 app.include_router(_interactive_state_router)

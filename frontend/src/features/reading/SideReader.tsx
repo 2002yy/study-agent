@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, FileText, FolderOpen, Maximize2, Minimize2, Video
 import { safeLinkUrl } from "../answer-ui/answerUiProtocol";
 import { SourcePreview } from "../single-chat/SourcePreview";
 import type { ReadingContextValue } from "./ReadingContext";
-import { ZhihuReader } from "./ZhihuReader";
+import { SiteReader } from "./SiteReader";
 import { BiliPlayer } from "./BiliPlayer";
 import { ReadingVideo } from "./ReadingVideo";
 import { proseLanguage } from "../../utils/proseLanguage";
@@ -28,7 +28,7 @@ export function SideReader({ reader }: { reader: ReadingContextValue }) {
   return <section className="document-reader side-reader" aria-label="边看边聊工作区">
     <header className="document-reader-toolbar">
       <div className="document-reader-title">
-        <span className="reader-symbol">{file || source?.feed?.platform === "B 站" ? <Video size={18}/> : <BookOpen size={18}/>}</span>
+        <span className="reader-symbol">{file || source?.feed?.platform === "B 站" || source?.feed?.platform === "YouTube" ? <Video size={18}/> : <BookOpen size={18}/>}</span>
         <strong>{source?.feed?.platform || file?.name || (reading ? "文章阅读" : "边看边聊")}</strong>
       </div>
       <div className="document-reader-actions">
@@ -40,7 +40,7 @@ export function SideReader({ reader }: { reader: ReadingContextValue }) {
         <button type="button" onClick={reader.close} aria-label="关闭边看边聊"><X size={18}/></button>
       </div>
     </header>
-    {source?.feed?.platform === "知乎" ? <ZhihuReader topic={source.feed.topic} reader={reader}/> :
+    {source?.feed && source.feed.platform !== "B 站" ? <SiteReader platform={source.feed.platform} topic={source.feed.topic} reader={reader}/> :
       source?.feed ? <BiliPlayer topic={source.feed.topic} policy={reader.webPolicy}/> :
       source?.url ? <SourcePreview url={source.url} excerpt={source.excerpt} close={reader.close}
       onDraft={reader.draftSide} inReader /> :
