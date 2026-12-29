@@ -62,3 +62,16 @@ def test_plain_chat_keeps_each_performance_mode(default):
     assert (
         interactive_reply_budget(default, [CAPABILITY], "你好")["max_tokens"] == default
     )
+
+
+def test_flash_size_follows_price_input_and_remaining_balance(monkeypatch):
+    from src.performance_budget import flash_output_tokens
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    assert flash_output_tokens(None, 0) == 393216
+    assert flash_output_tokens(10, 50000) == 393216
+    assert flash_output_tokens(0.20, 20000 - TRANSPORT_REQUEST_OVERHEAD_CHARS) == 20000
+    assert flash_output_tokens(0.20, 60000 - TRANSPORT_REQUEST_OVERHEAD_CHARS) == 10000
+    assert flash_output_tokens(0.0, 60000) == 1

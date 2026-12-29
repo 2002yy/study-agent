@@ -348,3 +348,62 @@ def test_retry_preserves_server_owned_attachment_refs(tmp_path, monkeypatch, ser
     monkeypatch.setattr(runtime_repository, "get_session_attachment_service", lambda: attachments)
     material = _turn_attachment_material(repository, "retried-turn")
     assert len(material) == 1 and material[0]["attachment_id"] == ready.id
+
+
+@pytest.mark.parametrize("service_class", ["base", "policy"])
+def test_selected_file_tails_and_middle_reach_flash_without_rag(tmp_path, monkeypatch, service_class):
+    import src.application.runtime_repository as runtime_repository
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    repository, attachments = _context(tmp_path)
+    files = [
+        attachments.upload(
+            "thread-a", f"config-{i}.txt",
+            ("No relevant local documents retrieved." + "intro " * 800 + f"MIDDLE_{i}" + " data" * 500 + f" FINAL_{i}").encode(),
+            content_type="text/plain",
+        )
+        for i in range(5)
+    ]
+    monkeypatch.setattr(runtime_repository, "get_session_attachment_service", lambda: attachments)
+    command = _chat_command(_request("thread-a", [item.id for item in files]), None, attachments)
+    sent: list[dict] = []
+    service = _model_service(repository, sent, service_class)
+    service.generate(service.start_turn(command))
+    prompt = "\n".join(str(item["content"]) for item in sent)
+    for i in range(5):
+        assert f"MIDDLE_{i}" in prompt and f"FINAL_{i}" in prompt
+
+
+def test_direct_block_survives_tight_budget_and_redistributes_unused_space(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "openai")
+    files = [{"filename": f"part-{i}", "text": f"head{i}" + "z" * 16000 + f"end{i}"} for i in range(5)]
+    files.append({"filename": "tiny", "text": "tiny file"})
+    block = attachment_context_block(None, None, material=files)
+    assert "tiny file" in block and "截断" in block
+    assert 11000 < len(block) < 13000
+    for i in range(5):
+        assert f"head{i}" in block and f"end{i}" in block
+
+
+@pytest.mark.parametrize(("service_class", "policy"), [
+    ("base", None), ("policy", "recent_chat"), ("policy", "question_only"),
+])
+def test_continuation_reuses_last_persisted_line_only_when_allowed(tmp_path, monkeypatch, service_class, policy):
+    from src.application.chat_service import ChatCommand
+    from src.application.policy_chat_service import PolicyChatCommand
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    repository, _ = _context(tmp_path)
+    sent = []
+    service = _model_service(repository, sent, service_class)
+    command = ChatCommand if service_class == "base" else PolicyChatCommand
+    first = service.start_turn(command(user_input="question", thread_id="thread-a"))
+    service.interrupt_turn(first, "x" * 3000 + "LAST_LINE")
+    followup = service.start_turn(command(
+        user_input="question", thread_id="thread-a", turn_id=first.turn.id,
+        continuation_of_turn_id=first.turn.id,
+        **({"cloud_context_policy": policy} if policy else {}),
+    ))
+    assert ("LAST_LINE" in str(followup.messages)) == (policy != "question_only")

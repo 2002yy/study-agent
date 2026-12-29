@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from src.env_config import research_turn_model_call_ceiling
+from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
 from src.tools.research_structured import StructuredArchive
@@ -29,11 +29,11 @@ from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
 class AutonomousBudget:
-    max_rounds: int
-    max_searches: int
-    max_reads: int
-    max_model_calls: int
-    max_tool_calls: int
+    max_rounds: int | None
+    max_searches: int | None
+    max_reads: int | None
+    max_model_calls: int | None
+    max_tool_calls: int | None
     max_seconds: float
 
     def to_dict(self) -> dict[str, Any]:
@@ -52,39 +52,21 @@ def autonomous_deep_enabled() -> bool:
     return _env_flag("WEB_AUTONOMOUS_DEEP_ENABLED", True)
 
 def autonomous_budget(deep: bool) -> AutonomousBudget:
-    """Loose time and call bounds for the autonomous path.
-
-    The old four/five research calls existed to fit a six-call turn ceiling,
-    which made a 600-second Deep run unable to follow more than a handful of
-    leads. The spend ledger is the hard money boundary; these numbers are the
-    second-layer runaway guards. A simple question can still finish in three
-    rounds.
-    """
-
+    """Let the model decide when to finish within time and spending limits."""
     prefix = "WEB_AUTONOMOUS_DEEP" if deep else "WEB_AUTONOMOUS"
-    max_model_calls = _env_int(
-        f"{prefix}_MAX_MODEL_CALLS", 96 if deep else 48, minimum=1, maximum=160
-    )
-    # Keep calls available for answer generation under an explicit small
-    # turn-wide ceiling. The spend ledger is unchanged.
-    max_model_calls = min(max_model_calls, research_turn_model_call_ceiling() - 4)
+    turn = research_turn_model_call_ceiling()
+    calls = optional_limit(f"{prefix}_MAX_MODEL_CALLS")
+    if turn is not None:
+        calls = min(calls, turn - 4) if calls is not None else turn - 4
+    rounds = optional_limit(f"{prefix}_MAX_ROUNDS")
+    if calls is not None:
+        rounds = min(rounds, calls) if rounds is not None else calls
     return AutonomousBudget(
-        max_rounds=min(max_model_calls, _env_int(
-            f"{prefix}_MAX_ROUNDS",
-            max_model_calls,
-            minimum=1,
-            maximum=160,
-        )),
-        max_searches=_env_int(
-            f"{prefix}_MAX_SEARCHES", 96 if deep else 48, minimum=1, maximum=192
-        ),
-        max_reads=_env_int(
-            f"{prefix}_MAX_READS", 192 if deep else 96, minimum=1, maximum=320
-        ),
-        max_model_calls=max_model_calls,
-        max_tool_calls=_env_int(
-            f"{prefix}_MAX_TOOL_CALLS", 320 if deep else 160, minimum=1, maximum=512
-        ),
+        max_rounds=rounds,
+        max_searches=optional_limit(f"{prefix}_MAX_SEARCHES"),
+        max_reads=optional_limit(f"{prefix}_MAX_READS"),
+        max_model_calls=calls,
+        max_tool_calls=optional_limit(f"{prefix}_MAX_TOOL_CALLS"),
         max_seconds=float(
             _env_int(
                 f"{prefix}_MAX_SECONDS",
@@ -100,7 +82,7 @@ def _answer_spend_reserve_cny(deep: bool) -> float:
     """Money the research loop must leave for the final answer.
 
     The default is computed from the actual model price, a conservative answer
-    context and the configured output ceiling. An explicit env value still wins
+    context and an initial answer allowance. An explicit env value still wins
     for experiments; without pricing it falls back to a small fixed reserve.
     """
 
@@ -150,6 +132,7 @@ class AutonomousToolBudget:
         | None = None,
     ) -> None:
         self._execute_tool = execute_tool
+        self.recall_room: Callable[[], int | None] | None = None
         self._budget = budget
         self._deadline = deadline
         self._clock = clock
@@ -163,6 +146,8 @@ class AutonomousToolBudget:
         self._resumed_searches: dict[str, dict[str, Any]] = {}
         self._searches_in_flight: set[str] = set()
         self._reads_in_flight: set[tuple[tuple[Any, ...], int]] = set()
+        # Attempt-local. Do not carry transient access failures across runs.
+        self._read_failures: dict[tuple[Any, ...], tuple[int, float]] = {}
         self._read_cache: dict[tuple[Any, ...], tuple[dict[str, Any], int]] = {}
         self._sources: dict[str, dict[str, Any]] = {}
         self._source_by_url: dict[str, str] = {}
@@ -322,13 +307,17 @@ class AutonomousToolBudget:
                 "source_id": source_id,
                 "url": url,
                 "anchor": anchor,
+                "title": str(result.get("title") or entry["title"]),
+                "cross_task": bool(result.get("cross_task")),
                 "mode": str(arguments.get("mode") or "auto").strip().lower(),
                 "start_seconds": arguments.get("start_seconds"),
                 "video_seconds": arguments.get("video_seconds"),
                 "include_ocr": bool(arguments.get("include_ocr", False)),
                 "comment_page": arguments.get("comment_page"),
                 "chars": len(content),
-                "content": content[:30000],
+                # Keep the already acquired string. Paging belongs at delivery,
+                # otherwise even an explicit recall cannot recover the tail.
+                "content": content,
             }
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
@@ -372,8 +361,10 @@ class AutonomousToolBudget:
 
         restored = 0
         seen: set[tuple[Any, ...]] = set()
-        for call in calls:
-            if not isinstance(call, dict) or call.get("name") != "web_read":
+        # A prior question can reuse a read ID. Current evidence owns that ID.
+        ordered = sorted((c for c in calls if isinstance(c, dict)), key=lambda c: bool(c.get("cross_task")))
+        for call in ordered:
+            if call.get("name") != "web_read":
                 continue
             arguments = call.get("arguments")
             arguments = dict(arguments) if isinstance(arguments, dict) else {}
@@ -404,10 +395,12 @@ class AutonomousToolBudget:
                 )
             if dedupe in seen:
                 continue
-            seen.add(dedupe)
             if classify_read_outcome(result) != READ_USABLE:
                 continue
+            seen.add(dedupe)
             seeded = dict(result)
+            if call.get("cross_task"):
+                seeded["cross_task"] = True
             if call.get("recovered_unreviewed"):
                 # This saved read has never reached the planner. Its first
                 # cache replay is a new delivery, not a duplicate of a trace row.
@@ -421,9 +414,8 @@ class AutonomousToolBudget:
             with self._lock:
                 previous = self._read_cache.get(identity)
                 # Keep the deepest cached body for this request identity.
-                if previous is None or requested >= previous[1]:
+                if not seeded.get("cross_task") and (previous is None or requested >= previous[1]):
                     self._read_cache[identity] = (seeded, requested)
-            with self._lock:
                 self._catalog.record("web_read", arguments, seeded)
             restored += 1
         with self._lock:
@@ -588,20 +580,62 @@ class AutonomousToolBudget:
                 + ("\n" + visual if visual else "")
             )
 
-    def source_state_line(self, limit: int = 12) -> str:
+    def _resume_index(self, question: str, gap: str, *, brief: bool = False) -> dict[str, list[str]]:
+        """Rank metadata only. Keep the latest read and one best lead per source first."""
+        from src.web.link_discovery import question_terms
+
+        active = {
+            ref for item in self._coverage.snapshot()
+            if item["status"] in {"open", "conflicting", "blocked"}
+            for ref in item["evidence_refs"]
+        }
+        terms, needed = question_terms(question), question_terms(gap)
+        ranked = []
+        for read_id, read in reversed(self._reads_by_id.items()):
+            words = question_terms(f"{read['title']} {read['url']}")
+            referenced = read_id in active or read["url"] in active or read["source_id"] in active
+            score = (referenced, len(needed & words), len(terms & words))
+            ranked.append((read_id, score))
+        # Stable ties prefer recent reads. Keep the latest current read even without a match.
+        latest = next((rid for rid, _ in ranked if not self._reads_by_id[rid]["cross_task"]), None)
+        ranked.sort(key=lambda pair: (
+            not self._reads_by_id[pair[0]]["cross_task"], pair[0] == latest, pair[1]
+        ), reverse=True)
+        index: dict[str, list[str]] = {}
+        for read_id, score in ranked:
+            if brief and len(index) >= 3 and not any(score):
+                continue
+            source = self._reads_by_id[read_id]["source_id"]
+            index.setdefault(source, []).append(read_id)
+        return index
+
+    def source_state_line(self, *, question: str = "", gap: str = "") -> str:
         with self._lock:
             rows = []
-            for source_id, entry in list(self._sources.items())[:limit]:
-                read_ids = [
-                    read_id
-                    for read_id in entry.get("reads") or []
-                    if read_id in self._reads_by_id
+            index = self._resume_index(question, gap, brief=True)
+            if not index:
+                return ""
+            # Only the initial navigation hint is short. The catalog holds every read.
+            remaining = 600
+            for source_id, ids in index.items():
+                read = self._reads_by_id[ids[0]]
+                title = " ".join(read["title"].split())[:60]
+                labels = [
+                    rid + (" prior lead" if self._reads_by_id[rid]["cross_task"] else "")
+                    for rid in ids[:2]
                 ]
-                title = str(entry.get("title") or entry.get("url") or "")[:60]
-                rows.append(
-                    f"{source_id} {title} ({','.join(read_ids) or 'no reads'})"
+                row = f"{source_id} {title} ({','.join(labels)})"
+                if len(row) > remaining:
+                    break
+                rows.append(row)
+                remaining -= len(row) + 2
+            hint = ""
+            if len(rows) < len(self._reads_by_id):
+                hint = (
+                    f"\nPreview of {len(self._sources)} sources, {len(self._reads_by_id)} reads. "
+                    "Use research_catalog(view='reads') to filter/page all IDs, research_find for text."
                 )
-        return "stored_sources: " + "; ".join(rows) if rows else ""
+            return "stored_sources: " + "; ".join(rows) + hint
 
     def preview_read(self, result: dict[str, Any], read_id: str) -> None:
         """Bound what the model sees; the stored read keeps the full body."""
@@ -640,7 +674,7 @@ class AutonomousToolBudget:
             result = call.get("result")
             result = result if isinstance(result, dict) else {}
             record = records.get(str(result.get("read_id") or ""))
-            if record is None:
+            if record is None or bool(call.get("cross_task")) != record["cross_task"]:
                 hydrated.append(call)
                 continue
             copy = dict(call)
@@ -653,12 +687,14 @@ class AutonomousToolBudget:
             hydrated.append(copy)
         return hydrated
 
-    def continuity_state(self) -> dict[str, Any]:
+    def continuity_state(self, *, question: str = "", gap: str = "") -> dict[str, Any]:
         """A small, body-free snapshot persisted with each round checkpoint."""
 
         with self._lock:
             sources = []
-            for source_id, entry in list(self._sources.items())[:20]:
+            index = self._resume_index(question, gap)
+            for source_id in list(index)[:20]:
+                entry = self._sources[source_id]
                 sources.append(
                     {
                         "source_id": source_id,
@@ -671,8 +707,7 @@ class AutonomousToolBudget:
                                 "mode": self._reads_by_id[read_id].get("mode") or "auto",
                                 "chars": self._reads_by_id[read_id].get("chars") or 0,
                             }
-                            for read_id in entry.get("reads") or []
-                            if read_id in self._reads_by_id
+                            for read_id in index[source_id]
                         ],
                     }
                 )
@@ -680,6 +715,8 @@ class AutonomousToolBudget:
                 "tasks": [dict(task) for task in self._tasks],
                 "coverage": self._coverage.snapshot(),
                 "sources": sources,
+                "source_count": len(index),
+                "read_count": len(self._reads_by_id),
                 "read_ids": list(self._reads_by_id)[-60:],
                 "unusable_reads": len(self._skipped_reads),
             }
@@ -696,16 +733,28 @@ class AutonomousToolBudget:
         except (TypeError, ValueError):
             return {"ok": False, "error": "invalid body offset"}
         try:
-            max_chars = max(500, min(int(arguments.get("max_chars") or 8000), 30000))
-        except (TypeError, ValueError):
+            max_chars = max(500, int(arguments.get("max_chars") or 8000))
+        except (TypeError, ValueError, OverflowError):
             max_chars = 8000
+        from src.context_material import input_room
+
+        room = self.recall_room() if self.recall_room is not None else input_room()
+        if room is None:
+            max_chars = min(max_chars, 30000)
+        else:
+            max_chars = min(max_chars, room)
         with self._lock:
             entry = self._sources.get(source_id) if source_id else None
             if entry is None and url_key:
                 entry = self._sources.get(self._source_by_url.get(url_key, ""))
             chosen = self._reads_by_id.get(read_id) if read_id else None
+            if read_id and (chosen is None or (source_id and chosen["source_id"] != source_id)):
+                return {
+                    "ok": False, "error": "read_not_found", "read_id": read_id,
+                    "hint": "Check the read and source IDs with research_catalog(view='reads').",
+                }
             if chosen is not None:
-                entry = self._sources.get(str(chosen.get("source_id") or "")) or entry
+                entry = self._sources[chosen["source_id"]]
             reads = self._recall_reads(entry)
             if entry is None and query:
                 needle = query.casefold()
@@ -733,21 +782,21 @@ class AutonomousToolBudget:
                         chosen = candidate
                         break
             if chosen is None and reads:
-                chosen = reads[-1]
+                chosen = next((row for row in reversed(reads) if not row["cross_task"]), reads[-1])
             if chosen is None or entry is None:
                 return {
                     "ok": False,
                     "error": "source_not_found",
                     "skipped": list(self._skipped_reads[-5:]),
+                    "hint": "Use research_catalog(view='reads') for all stored IDs.",
                     "available": [
-                        {
-                            "source_id": item["source_id"],
-                            "url": item["url"],
-                            "reads": [read["read_id"] for read in self._recall_reads(item)],
-                        }
-                        for item in self._sources.values()
-                    ][:20],
+                        {"source_id": key, "reads": ids[:1]}
+                        for key, ids in list(self._resume_index(query, anchor).items())[:3]
+                    ],
                 }
+            preview = [chosen] if read_id else reads[-12:]
+            if chosen not in preview:
+                preview[0] = chosen
             body = str(chosen.get("content") or "")
             needle = anchor or query
             start = offset if offset is not None else 0
@@ -760,14 +809,34 @@ class AutonomousToolBudget:
                     start = max(0, match.start() - 200)
             start = min(start, len(body))
             end = min(len(body), start + max_chars)
+            if room is not None:
+                # A recall is a contiguous range. Never use head/tail excerpts
+                # here: next_offset must point to the first unseen character.
+                from src.llm_spend_guard import serialized_request_chars
+
+                if serialized_request_chars(body[start:end]) > room:
+                    low, high = start, end
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if serialized_request_chars(body[start:mid]) <= room:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    end = low
+                if end == start and start < len(body):
+                    return {"ok": False, "status": "budget_exhausted", "reason": "recall_context"}
             return {
                 "ok": True,
                 "kind": "recall",
                 "method": "research_recall",
                 "source_id": entry["source_id"],
                 "read_id": chosen["read_id"],
-                "url": entry["url"],
-                "title": entry["title"],
+                "url": chosen["url"],
+                "title": chosen["title"],
+                **({"cross_task": True, "answer_eligible": False} if chosen["cross_task"] else {}),
+                "read_count": len(reads),
+                **({"catalog_hint": f"research_catalog(view='reads', query='{entry['source_id']}')"}
+                   if len(preview) < len(reads) else {}),
                 "content": body[start:end],
                 "offset": start,
                 "end_offset": end,
@@ -776,11 +845,12 @@ class AutonomousToolBudget:
                 "reads": [
                     {
                         "read_id": read["read_id"],
+                        **({"cross_task": True} if read["cross_task"] else {}),
                         "anchor": read.get("anchor") or "",
                         "mode": read.get("mode") or "auto",
                         "chars": read.get("chars") or 0,
                     }
-                    for read in reads
+                    for read in preview
                 ],
                 "cached": True,
             }
@@ -802,14 +872,17 @@ class AutonomousToolBudget:
     def _refusal(self, name: str, *, cached: bool = False) -> str:
         if self._clock() >= self._deadline:
             return "wall_time"
-        if self._tool_calls >= self._budget.max_tool_calls:
+        if self._budget.max_tool_calls is not None and self._tool_calls >= self._budget.max_tool_calls:
             return "tool_quota"
-        if name == "web_search" and not cached and self._searches >= self._budget.max_searches:
+        if (
+            name == "web_search" and not cached
+            and self._budget.max_searches is not None and self._searches >= self._budget.max_searches
+        ):
             return "search_quota"
         if (
             name == "web_read"
             and not cached
-            and self._reads >= self._budget.max_reads
+            and self._budget.max_reads is not None and self._reads >= self._budget.max_reads
         ):
             return "read_quota"
         return ""
@@ -829,9 +902,9 @@ class AutonomousToolBudget:
     def _local_vision_has_room(self) -> bool:
         # Leave one planner call to interpret the worker result. The local
         # worker and planner share the same model-call ceiling.
-        return (
-            self.planner_calls() + self._local_vision_calls + 1 < self._budget.max_model_calls
-            and self._clock() < self._deadline
+        limit = self._budget.max_model_calls
+        return self._clock() < self._deadline and (
+            limit is None or self.planner_calls() + self._local_vision_calls + 1 < limit
         )
 
     def _admit_local_vision(self) -> bool:
@@ -900,8 +973,11 @@ class AutonomousToolBudget:
             if name == "research_coverage":
                 return self._update_coverage(dict(arguments or {}))
             if name == "research_catalog":
+                from src.context_material import input_room
+
+                room = self.recall_room() if self.recall_room is not None else input_room()
                 with self._lock:
-                    return self._catalog.inspect(arguments)
+                    return self._catalog.inspect(arguments, room=room)
             if name == "research_find":
                 with self._lock:
                     reads = list(self._reads_by_id.values())
@@ -949,6 +1025,11 @@ class AutonomousToolBudget:
                 cached["duplicate"] = not first_recovery
                 if first_recovery:
                     cached["recovered_replay"] = True
+                # Cache delivery follows the same preview contract. Never
+                # accidentally dump the entire archive on a repeated read.
+                read_id = str(cached.get("read_id") or "")
+                if read_id in self._reads_by_id:
+                    self.preview_read(cached, read_id)
                 return cached
             if not reason and query_key and query_key in self._search_queries:
                 reason = "duplicate_query"
@@ -956,6 +1037,19 @@ class AutonomousToolBudget:
                 reason = "search_in_flight"
             if not reason and read_key is not None and read_key in self._reads_in_flight:
                 reason = "read_in_flight"
+            if not reason and identity:
+                failures, last_failure = self._read_failures.get(identity, (0, 0.0))
+                if failures >= 2 and self._clock() - last_failure < 30:
+                    return {
+                        "ok": False,
+                        "status": "duplicate",
+                        "reason": "repeated_read_failure",
+                        "error": (
+                            "This route failed twice recently. Do not wait or change only max_chars. "
+                            "Try an independent source or a different permitted reader, recall an "
+                            "existing passage, or report the gap if nothing more can be verified."
+                        ),
+                    }
             if not reason:
                 self._tool_calls += 1
                 if name == "web_search":
@@ -1012,6 +1106,13 @@ class AutonomousToolBudget:
                     )
 
                     outcome = classify_read_outcome(result)
+                    with self._lock:
+                        if outcome == READ_USABLE:
+                            self._read_failures.pop(identity, None)
+                        elif result.get("status") not in {"pending", "duplicate", "budget_exhausted"}:
+                            now = self._clock()
+                            count, last = self._read_failures.get(identity, (0, 0.0))
+                            self._read_failures[identity] = (count + 1 if now - last < 30 else 1, now)
                     if outcome != READ_FAILED:
                         self._record_read(
                             result,
@@ -1044,12 +1145,16 @@ class AutonomousToolBudget:
 
     def usage_line(self) -> str:
         snap = self.snapshot()
+
+        def count(key: str) -> str:
+            limit = snap[f"max_{key}"]
+            return str(snap[key]) if limit is None else f"{snap[key]}/{limit}"
+
         return (
-            f"budget: tools {snap['tool_calls']}/{snap['max_tool_calls']}, "
-            f"searches {snap['searches']}/{snap['max_searches']}, "
-            f"reads {snap['reads']}/{snap['max_reads']}, "
-            f"remaining {snap['remaining_seconds']}s"
+            f"budget: tools {count('tool_calls')}, searches {count('searches')}, "
+            f"reads {count('reads')}, remaining {snap['remaining_seconds']}s"
         )
+
 
 #: The retrieval window and the writing window are different budgets. A 16k
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than

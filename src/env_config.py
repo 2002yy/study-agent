@@ -20,6 +20,16 @@ def env_flag(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def research_turn_model_call_ceiling() -> int:
-    """Shared emergency guard; research must leave room for answer generation."""
-    return env_int("RESEARCH_TURN_MAX_MODEL_CALLS", 192, minimum=8, maximum=256)
+def optional_limit(name: str, *, minimum: int = 1) -> int | None:
+    """Only an explicitly configured quota limits the number of operations."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return max(minimum, int(raw))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def research_turn_model_call_ceiling() -> int | None:
+    return optional_limit("RESEARCH_TURN_MAX_MODEL_CALLS", minimum=8)

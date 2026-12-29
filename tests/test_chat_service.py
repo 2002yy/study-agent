@@ -73,6 +73,45 @@ def test_interactive_output_budget_reaches_every_answer_transport(
     assert captured == [budget if capability else 1000]
 
 
+@pytest.mark.parametrize("transport", ["generate", "stream", "stream_async"])
+def test_flash_answer_can_use_the_model_window_without_losing_citations(tmp_path, monkeypatch, transport):
+    import asyncio
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    service, _ = _service(tmp_path)
+    captured = []
+    reference = "https://docs.python.org/3/library/bisect.html"
+
+    def chat(*args, **kwargs):
+        captured.append(kwargs["max_tokens"])
+        kwargs["on_completion"]("stop")
+        return ("step " * 9000 + reference) if kwargs["max_tokens"] > 8192 else "cut short"
+
+    def stream(*args, **kwargs):
+        yield chat(*args, **kwargs)
+
+    async def stream_async(*args, **kwargs):
+        yield chat(*args, **kwargs)
+
+    service.dependencies = replace(service.dependencies, chat=chat, stream_chat=stream, async_stream_chat=stream_async)
+    prepared = service.start_turn(ChatCommand(
+        user_input="请查证并给出依据", selected_role="nahida", thread_id="flash-window", rag_enabled=False,
+    ))
+    prepared.route["model_profile"] = "flash"
+    if transport == "generate":
+        reply = service.generate(prepared)
+    elif transport == "stream":
+        reply = "".join(service.stream(prepared))
+    else:
+        async def collect():
+            return "".join([part async for part in service.stream_async(prepared)])
+        reply = asyncio.run(collect())
+    assert captured == [393216]
+    assert prepared.route["output_budget"]["max_tokens"] == captured[0]
+    assert reply.endswith(reference)
+
+
 class FakeRagResult:
     context = "local context"
 

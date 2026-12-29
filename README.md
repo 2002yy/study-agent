@@ -49,18 +49,26 @@ Windows 下可直接双击 [`tools/start-study-agent.bat`](tools/start-study-age
 启动器会：
 
 1. 读取 `.env`，在首次运行时创建 `.venv` 并按需安装前后端依赖；
-2. 启动 Docker Desktop（若需要），并通过仓库固定 digest 的 Compose 基线复用/恢复仅绑定 `127.0.0.1:8080` 的 `study-agent-searxng`；
+2. 默认使用日常模式，无需安装 Docker，不启动或访问托管的本机 SearXNG，也不修改已有的浏览器检索、外部搜索实例或付费工具配置；
 3. 启动 FastAPI `127.0.0.1:8000` 与 React/Vite `127.0.0.1:5173`；
-4. 验证服务身份，显示后端、前端、SearXNG 和真实检索探针状态；
+4. 验证服务身份，日常模式只读本机配置，不在启动时发起外站检索；
 5. 输出桌面、窄屏、屏幕阅读器、对比度和实体手机人工检查清单，然后打开浏览器。
 
-如果 Docker/SearXNG 暂时不可用，学习工作台仍会启动并明确显示联网研究降级；如果 `8080` 被非 SearXNG 服务占用，启动器会 fail-closed。普通启动不会更新或拉取镜像；首次迁移或未来 digest 升级必须显式运行 `tools\upgrade-searxng.bat`，由 `18080` candidate 通过健康与真实搜索后再切换。实体手机验收需要另行部署手机可达地址，并按 [`docs/MOBILE_ACCEPTANCE_D4D.md`](docs/MOBILE_ACCEPTANCE_D4D.md) 留下人工记录；本机一键启动不会冒充这项证据。
+**浏览器检索**可复用已配对的 Chrome 系浏览器中的网站登录态。用 `browse status` 确认连接，在目标网站自行登录。设置里的「检测联网搜索」可查看工具是否安装，不会读取账号。遇到验证码时请在浏览器中处理。没有插件时仍可使用已启用的公共搜索源。默认顺序、付费前提和超时见[搜索配置](docs/WEB_SEARCH_SETUP.md)。
+
+**网站登录与边看边聊**。在「设置 → 外发数据与联网 → 网站登录 · 配对浏览器」选择知乎、B 站、掘金或 GitHub。开启并保存联网策略后，点击登录会在已配对浏览器中打开官网，掘金需在首页点登录。只在官网输入凭据，完成后点插件的 Continue 返回并重试。等待最多五分钟，期间请勿关闭登录页。应用不校验账号登录结果，播放器与配对浏览器可能使用不同的登录状态。
+
+普通聊天输入「大肥鱼，打开知乎刷一下程序员转行」或「大肥鱼，打开 B 站刷二分查找」。在对话框输入「下一条」或点右侧按钮切换。知乎默认显示搜索摘要，按需读取该回答可见的正文。选段引用仅填入草稿，发送前可编辑。掘金和 GitHub 目前提供登录入口，尚无对应的刷内容指令。
+
+**增强搜索**通过 `-StartSearXNG` 启用固定版本的 Docker 实例并执行探针，缺少 Docker、镜像或端口冲突会中止这次明确要求增强搜索的启动。普通启动不会更新或拉取镜像。切换模式前先停止学习工作台，复用中的后端会沿用原配置。日常模式不会关闭已有容器或退出 Docker Desktop。
 
 可选参数：
 
 ```powershell
 .\tools\start-study-agent.bat -Install   # 强制刷新依赖
 .\tools\start-study-agent.bat -NoBrowser # 启动但不自动打开浏览器
+.\tools\start-study-agent.bat -StartSearXNG # 可选，本次启用本机 SearXNG
+.\tools\start-study-agent.bat -SkipSearXNG # 兼容旧命令，与默认日常模式相同
 .\tools\manage-searxng.bat -Action Status -ProbeSearch # 查看固定版本与真实搜索状态
 .\tools\upgrade-searxng.bat # 显式 candidate 升级；不会自动删除旧容器
 ```

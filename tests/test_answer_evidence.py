@@ -199,3 +199,60 @@ def test_manual_and_live_research_only_share_an_identical_evidence_block():
     assert merge(block, trace) == block
     for other in (block.replace(url, "https://b.example/guide"), block + " updated"):
         assert merge(other, trace) == other + "\n\n" + block
+
+
+def test_flash_model_projection_expands_while_saved_preview_and_explicit_limit_remain_bounded(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    url = "https://source.example/doc"
+    row = _read(url, _page("research", paragraphs=1800))
+    trace = WebToolTrace(evidence_calls=(row,), query="report")
+    assert len(trace.context_block()) <= 30000
+    expanded = trace.context_block(for_model=True)
+    assert len(expanded) > 30000 and "第1799段" in expanded
+    monkeypatch.setenv("WEB_TOOL_CONTEXT_MAX_CHARS", "6000")
+    assert len(trace.context_block(for_model=True)) <= 6000
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: 0.0)
+    assert trace.context_block(for_model=True) == ""
+    assert trace.context_block()
+
+def test_flash_draft_shares_the_balance_with_prompt_tools_and_final_answer(monkeypatch):
+    from src.llm_spend_guard import reservation_cny, serialized_request_chars
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .40)
+    row = _read("https://docs.example/report", _page("research", paragraphs=1800))
+    trace = WebToolTrace(evidence_calls=(row,), query="report")
+    base = ([{"role": "user", "content": "x" * 8000}], [{"schema": "y" * 6000}])
+    draft = trace.context_block(for_model=True, occupied=base, reserve_cny=.232)
+    assert draft and len(draft) < len(trace.context_block(for_model=True))
+    prompt = serialized_request_chars([base, draft]) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert reservation_cny(prompt_chars=prompt, max_tokens=4096, attempts=1) + .232 <= .40
+
+
+def test_draft_passages_are_rebuilt_after_budget_shrink_and_never_mark_unseen_text(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    url = "https://docs.example/article"
+    body = "开始。" + "资料正文。" * 3000 + "结束。"
+    call = _read(url, body)
+    call["result"]["read_id"] = "R01"
+    trace = WebToolTrace(evidence_calls=(call,), query="资料")
+    passages = {}
+    assert body in trace.context_block(for_model=True, projected=passages)
+    assert passages == {(url, "R01"): body}
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 8000)
+    block = trace.context_block(for_model=True, projected=passages)
+    assert passages and body not in block
+    assert passages[url, "R01"] in block
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 0)
+    assert not trace.context_block(for_model=True, projected=passages)
+    assert passages == {}

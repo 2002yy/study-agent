@@ -23,14 +23,8 @@ THINKING_DISABLED_EXTRA_BODY: dict[str, dict[str, str]] = {
 }
 
 
-def _turn_model_call_ceiling() -> int:
-    """Runaway guard for one turn, not a research budget.
-
-    The old hard-coded six-call ceiling capped research *and* answer generation
-    together, so a Deep run could spend 600 seconds but only make five research
-    decisions. The per-path budgets and the durable spend ledger are the real
-    limits; this ceiling only stops a broken loop from calling forever.
-    """
+def _turn_model_call_ceiling() -> int | None:
+    """Optional operator limit shared by research and final writing."""
 
     from src.env_config import research_turn_model_call_ceiling
 
@@ -47,9 +41,10 @@ def _answer_attempt_budget(prepared: Any) -> int:
     except (TypeError, ValueError):
         allowed = 1
     semantic = ((getattr(prepared, "rag", {}) or {}).get("web_tools") or {}).get("semantics")
-    if isinstance(semantic, dict):
+    ceiling = _turn_model_call_ceiling()
+    if isinstance(semantic, dict) and ceiling is not None:
         remaining = (
-            _turn_model_call_ceiling()
+            ceiling
             - int(semantic.get("model_calls", 0))
             - _route_generation_calls(prepared.route)
         )
@@ -66,19 +61,14 @@ def _evidence_rows_present(prepared: Any) -> bool:
 
 
 def _answer_generation_extra_body(prepared: Any) -> dict[str, dict[str, str]] | None:
-    """Return the per-turn generation policy.
+    """Apply the research writer override only to turns with a validation plan.
 
-    ``BLOCK`` (no evidence rows / no attempt budget) disables hidden reasoning;
-    any other gate outcome keeps the production default. This is derived from the
-    same two inputs the release gate uses, so the policy cannot drift away from
-    the gate decision.
-
-    ``RESEARCH_ANSWER_BOUNDED_POLICY=on`` is a diagnostic override (§40c): the
-    gate-pass path also runs the bounded thinking-off policy, because the
-    captured gate-pass answer calls returned empty content with thinking on
-    (reasoning consumed the output budget). Default off: production unchanged.
+    A normal chat has no plan. Its absence must never be taken for a blocked
+    publication decision. Explicit blocked plans keep their bounded draft.
     """
 
+    if prepared.answer_validation is None:
+        return None
     if _answer_attempt_budget(prepared) < 1 or not _evidence_rows_present(prepared):
         return THINKING_DISABLED_EXTRA_BODY
     if _answer_bounded_policy_enabled():
@@ -165,7 +155,6 @@ def _tool_read_validation_plan(
 
     from src.web.tool_evidence import evidence_tool_calls
 
-    row_limit = 8
     require_discovery = bool(getattr(trace, "require_discovery", True))
     calls = evidence_tool_calls(
         [call for call in getattr(trace, "calls", ()) or ()
@@ -179,14 +168,12 @@ def _tool_read_validation_plan(
         call for call in getattr(trace, "resume_calls", ()) or ()
         if isinstance(call, dict) and call.get("resumed") and not call.get("cross_task")
     ]
-    if history and admitted and len(calls) < row_limit:
+    if history and admitted:
         for call in evidence_tool_calls(history, require_discovery=require_discovery):
             if call in admitted and call not in calls:
                 calls.append(call)
-                if len(calls) == row_limit:
-                    break
     rows: list[dict[str, Any]] = []
-    for index, call in enumerate(calls[:row_limit], start=1):
+    for index, call in enumerate(calls, start=1):
         result = call.get("result") if isinstance(call, dict) else None
         if not isinstance(result, dict):
             continue
@@ -213,7 +200,8 @@ def _tool_read_validation_plan(
                 "locator": "",
                 "anchored_spans": _question_excerpts(body, question),
                 "caveats": ("read_by_inline_tool_loop",),
-                "grounding_text": body[:12_000],
+                # Server-only reference. Only selected excerpts go to the binder.
+                "grounding_text": body,
             }
         )
     if not rows:

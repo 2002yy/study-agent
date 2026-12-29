@@ -141,7 +141,7 @@ def build_research_state(
     evidence: list[dict[str, Any]],
     *,
     next_round: int,
-    max_rounds: int,
+    max_rounds: int | None,
     remaining_seconds: float | None = None,
     max_chars: int = _STATE_CHARS,
 ) -> str:
@@ -180,7 +180,8 @@ def build_research_state(
     if not trace.searches and not trace.reads and not trace.candidates:
         return ""
 
-    lines = [f"[research_state] next round {next_round}/{max_rounds}"]
+    suffix = f"/{max_rounds}" if max_rounds is not None else ""
+    lines = [f"[research_state] next round {next_round}{suffix}"]
     lines.append(_STATE_UNTRUSTED_NOTE)
     if read_ok:
         lines.append(
@@ -836,7 +837,23 @@ class WebToolTrace:
     def used(self) -> bool:
         return bool(self.admitted_calls())
 
-    def context_block(self) -> str:
+    def _stored_review(self) -> dict[str, Any]:
+        """A compact audit copy must not truncate the live writer's input."""
+        from src.context_material import excerpt
+
+        review = dict(self.synthesis_review)
+        draft = review.get("draft")
+        if isinstance(draft, str) and len(draft) > 48000:
+            review["draft"] = excerpt(draft, 48000)
+            review["draft_truncated"] = True
+        return review
+
+    def context_block(
+        self, *, for_model: bool = False, occupied: object = "", following: tuple[object, ...] = (),
+        projected: dict[tuple[str, str], str] | None = None, reserve_cny: float = 0.0,
+    ) -> str:
+        if projected is not None:
+            projected.clear()
         evidence_calls = self.admitted_calls()
         if not evidence_calls:
             return ""
@@ -847,17 +864,35 @@ class WebToolTrace:
             for ref in item.get("evidence_refs", [])
             if isinstance(ref, str)
         ]
-        return assemble_answer_evidence(
-            evidence_calls,
-            query=self.query,
-            priority_refs=priorities,
-            limit=_env_int(
-                "WEB_TOOL_CONTEXT_MAX_CHARS",
-                30000,
-                minimum=5000,
-                maximum=100000,
-            ),
+        limit = _env_int("WEB_TOOL_CONTEXT_MAX_CHARS", 30000, minimum=5000, maximum=100000)
+        room = None
+        if for_model:
+            from src.context_material import input_room
+            from src.env_config import optional_limit
+
+            room = input_room(occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny)
+            if room is not None:
+                configured = optional_limit("WEB_TOOL_CONTEXT_MAX_CHARS", minimum=5000)
+                limit = min(configured or room, room)
+        block = assemble_answer_evidence(
+            evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
         )
+        if room is not None:
+            from src.llm_spend_guard import serialized_request_chars
+
+            size = serialized_request_chars(block)
+            while size > room and limit > 1000:
+                # Reallocate per source rather than cutting a citation in half.
+                limit = max(1000, min(limit * 9 // 10, len(block) * room // size))
+                block = assemble_answer_evidence(
+                    evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
+                )
+                size = serialized_request_chars(block)
+            if size > room:
+                if projected is not None:
+                    projected.clear()
+                return ""
+        return block
 
     def to_dict(self) -> dict[str, Any]:
         display_calls = trusted_tool_calls(
@@ -987,7 +1022,7 @@ class WebToolTrace:
             ],
             "continuity_gap": self.continuity_gap,
             "research_coverage": [dict(item) for item in self.research_coverage],
-            "synthesis_review": dict(self.synthesis_review),
+            "synthesis_review": self._stored_review(),
             "usage": dict(self.usage),
             "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),
@@ -1157,6 +1192,10 @@ class WebToolAgent:
             remaining = max(1.0, float(timeout))
             if kwargs["mode"] in {"video", "audio"}:
                 effective = min(remaining, MEDIA_SECONDS)
+            elif isinstance(self.gateway, GeneralWebGateway):
+                effective = self.gateway.read_time_limit(
+                    url, mode=kwargs["mode"], remaining=remaining,
+                )
             else:
                 effective = read_budget_seconds(url, remaining=remaining)
             kwargs["timeout"] = max(1.0, min(effective, remaining))

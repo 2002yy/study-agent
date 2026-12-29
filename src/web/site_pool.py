@@ -370,8 +370,8 @@ def platform_read_allowed(payload: Mapping[str, Any], requested_url: str, keys: 
     return platform_url_allowed(str(payload.get("url") or requested_url), keys)
 
 
-def platform_map_instruction() -> str:
-    """Compact capability map for existing model calls, independent of topic."""
+def platform_directions() -> list[tuple[str, str, str, str]]:
+    """Share the same key, label, topic and access method across both views."""
     profiles = enabled_platforms()
     by_domain = {host_of(site.home): key for key, site in profiles.items()}
     by_domain.update({"news.ycombinator.com": "hn"} if "hn" in profiles else {})
@@ -386,15 +386,33 @@ def platform_map_instruction() -> str:
             method = f"I/{site.search_via}" if site.search_via else "N/login" if site.needs_login else "N"
         else:
             method = "I"
-        lines.append(f"{key}|{label}|{topic}|{method}")
-    mapped = {line.split("|", 1)[0] for line in lines}
+        lines.append((key, label, topic, method))
+    mapped = {row[0] for row in lines}
     lines.extend(
-        f"{key}|{site.label}|{site.category}|"
-        + (f"I/{site.search_via}" if site.search_via else "N/login" if site.needs_login else "N")
+        (key, site.label, site.category,
+         f"I/{site.search_via}" if site.search_via else "N/login" if site.needs_login else "N")
         for key, site in profiles.items() if key not in mapped
     )
+    return lines
+
+
+def platform_map_instruction(*, compact: bool = False) -> str:
+    """Only loops with a pageable local catalog can omit the descriptions."""
+    directions = platform_directions()
+    if compact:
+        groups: dict[str, list[str]] = {}
+        for key, _, _, method in directions:
+            groups.setdefault(method, []).append(key)
+        header = (
+            "Platform map by capability. Look up labels, topics and methods via "
+            "research_catalog(view='platforms', query=keyword). "
+        )
+        lines = [f"{method}: {', '.join(dict.fromkeys(keys))}" for method, keys in groups.items()]
+    else:
+        header = "Platform map (site_key|source direction|topic|capability). "
+        lines = ["|".join(row) for row in directions]
     return (
-        "Platform map (site_key|source direction|topic|capability). N opens native search via Browse, "
+        header + "N opens native search via Browse, "
         "N/login may require an existing session, I limits an existing public search provider to the listed "
         "domain, I/engine uses the named engine, L needs an already known URL and is not a search key. "
         "I or N may return no useful content. Read candidate URLs with the normal bounded reader. "

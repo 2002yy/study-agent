@@ -456,6 +456,7 @@ export async function installApiFixture(
   page: Page,
   options: {
     runtimeProfile?: Record<string, unknown>;
+    webPolicy?: "auto" | "ask" | "off";
     session?: { row: SessionRow; detail: SessionDetail };
     learningResume?: Record<string, unknown>;
     failNextChat?: boolean;
@@ -589,9 +590,13 @@ export async function installApiFixture(
       const settings = options.runtimeProfile
         ? { ...RUNTIME_SETTINGS, runtime_profile: options.runtimeProfile }
         : RUNTIME_SETTINGS;
-      await fulfillJson(route, options.cloudContextPolicy ? {
-        ...settings, settings: {...settings.settings, cloud_context_policy: options.cloudContextPolicy},
-      } : settings);
+      await fulfillJson(route, {
+        ...settings, settings: {
+          ...settings.settings,
+          cloud_context_policy: options.cloudContextPolicy ?? settings.settings.cloud_context_policy,
+          web_policy: options.webPolicy ?? settings.settings.web_policy,
+        },
+      });
       return;
     }
     if (path === "/runtime/reasoning-storage") {

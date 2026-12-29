@@ -180,6 +180,43 @@ def test_a_broken_completion_check_preserves_partial_status(monkeypatch) -> None
     assert stop["completion_gap"] == "Research completion validation failed."
 
 
+def test_flash_research_runs_past_old_round_limit_then_finishes_on_model_stop(monkeypatch):
+    import time
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    client = _Client([_tool_call(arguments='{"query":"source %d"}' % i)
+                      for i in range(97)] + [_text_only("Done")])
+    _install(monkeypatch, client)
+    calls = run_tool_loop(
+        [{"role": "user", "content": "research"}],
+        tools=_tools(), execute_tool=lambda *_: {"ok": True},
+        max_rounds=None, max_model_calls=None, max_continuations=None,
+        task_name="autonomous_research", deadline=time.monotonic() + 60,
+    )
+    assert len(calls) == 97 and client.calls == 98
+    assert all(req["max_tokens"] == 393216 for req in client.requests)
+
+
+def test_flash_research_fits_the_ledger_and_preserves_final_answer_reserve(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    client = _Client([_text_only("Ready")])
+    _install(monkeypatch, client)
+    for remaining in (.50, .205):
+        monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: remaining)
+        stop = {}
+        run_tool_loop(
+            [{"role": "user", "content": "research"}],
+            tools=_tools(), execute_tool=lambda *_: {"ok": True},
+            task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0,
+        )
+    assert client.calls == 1
+    assert 16384 < client.requests[0]["max_tokens"] < 37500
+    assert stop["reason"] == "spend_reserve"
+
+
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
     client = _Client([_tool_call(), _text_only()])
     _install(monkeypatch, client)
@@ -219,7 +256,7 @@ def test_turn_ceiling_is_configurable_and_not_six(monkeypatch) -> None:
     from src.application.chat_research_publication import _turn_model_call_ceiling
 
     monkeypatch.delenv("RESEARCH_TURN_MAX_MODEL_CALLS", raising=False)
-    assert _turn_model_call_ceiling() == 192
+    assert _turn_model_call_ceiling() is None
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "16")
     assert _turn_model_call_ceiling() == 16
     monkeypatch.setenv("RESEARCH_TURN_MAX_MODEL_CALLS", "1")
@@ -235,12 +272,12 @@ def test_autonomous_budget_leaves_a_wide_answer_window() -> None:
 
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert normal.max_model_calls == normal.max_rounds == 48
-    assert deep.max_model_calls == deep.max_rounds == 96
+    assert normal.max_model_calls == normal.max_rounds is None
+    assert deep.max_model_calls == deep.max_rounds is None
     assert normal.max_seconds == 1200
     assert deep.max_seconds == 3600
-    assert (normal.max_searches, normal.max_reads, normal.max_tool_calls) == (48, 96, 160)
-    assert (deep.max_searches, deep.max_reads, deep.max_tool_calls) == (96, 192, 320)
+    assert (normal.max_searches, normal.max_reads, normal.max_tool_calls) == (None, None, None)
+    assert (deep.max_searches, deep.max_reads, deep.max_tool_calls) == (None, None, None)
     assert ANSWER_GENERATION_RESERVE_SECONDS >= 180
     assert _answer_spend_reserve_cny(deep=True) > _answer_spend_reserve_cny(deep=False)
 
@@ -449,6 +486,8 @@ def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monke
     assert trace.stop_reason == "repeated_routes"
     assert client.calls == 7
     assert "Repeated effective retrieval routes" in trace.continuity_gap
+    advice = str(client.requests[2]["messages"])
+    assert "status='unread'" in advice and "research_find" in advice
     assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
 
 
@@ -540,6 +579,10 @@ def test_draft_review_can_discover_new_gap_and_return_to_same_research_run(monke
     assert docs in first_draft[0] and report not in first_draft[0]
     assert docs in last_draft[0] and report in last_draft[0]
     assert "Measured latency is 20 ms." in last_draft[0]
+    assert str(client.requests[-1]["messages"]).count("Measured latency is 20 ms.") == 1
+    assert "Measured latency is 20 ms." in trace.context_block()
+    assert "each part of the original request" in last_draft[0]
+    assert "Keep conditional results conditional" in last_draft[0]
     assert {item["id"] for item in trace.research_coverage} == {"api", "performance"}
     assert report in trace.context_block()
     assert docs in trace.context_block()

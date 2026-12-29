@@ -299,3 +299,80 @@ def test_compressed_directory_reads_keep_a_bounded_entry_index(monkeypatch):
         f"file{index}.py" for index in range(5)
     ]
     assert payload["entries"][0]["type"] == "file"
+
+
+def test_flash_compresses_earlier_results_as_serialized_room_shrinks(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 3500)
+    client = FakeCompletions([
+        _message([_tool_call("a", "https://a.example")]),
+        _message([_tool_call("b", "https://b.example")]),
+        _message(),
+    ])
+    _run(
+        monkeypatch, client, lambda *_: {"ok": True, "content": "证据" * 1000},
+        context_budget=60000, context_keep_rounds=1, task_name="autonomous_research",
+    )
+    earlier, current = _tool_messages(client.requests[-1])
+    assert json.loads(earlier["content"])["_compressed"]
+    assert json.loads(current["content"])["content"] == "证据" * 1000
+
+def test_autonomous_request_keeps_latest_state_and_strips_search_audit_only(monkeypatch):
+    calls = [_tool_call("a", "https://a.example"), _tool_call("b", "https://b.example")]
+    for call in calls:
+        call.function.name = "web_search"
+    client = FakeCompletions([_message([calls[0]]), _message([calls[1]]), _message()])
+    result = {
+        "status": "ok", "results": [{"title": "doc", "url": "https://a.example"}],
+        "ranked_urls": ["https://a.example"], "merge_traces": [{"rank": 1}],
+        "provider_errors": ["provider timeout"],
+    }
+    evidence = _run(
+        monkeypatch, client, lambda *_: result, task_name="autonomous_research",
+        state_provider=lambda _, n: f"snapshot {n}", context_budget=500000,
+    )
+    final = client.requests[-1]
+    assert [m["content"] for m in final["messages"] if m["role"] == "user"] == ["research", "snapshot 3"]
+    assert "snapshot 2" in str(client.requests[1])
+    assert [m["tool_call_id"] for m in _tool_messages(final)] == ["a", "b"]
+    sent = json.loads(_tool_messages(final)[0]["content"])
+    assert sent == {"status": "ok", "results": result["results"], "provider_errors": ["provider timeout"]}
+    assert evidence[0]["result"]["merge_traces"] == [{"rank": 1}]
+
+
+def test_cached_read_is_shown_once_without_losing_the_latest_body_or_raw_trace(monkeypatch):
+    url = "https://docs.example"
+    client = FakeCompletions([
+        _message([_tool_call("a", url)]), _message([_tool_call("b", url)]), _message(),
+    ])
+    body = "specific condition " * 500
+    result = {"ok": True, "url": url, "read_id": "R01", "source_id": "S01", "content": body}
+    evidence = _run(monkeypatch, client, lambda *_: result, task_name="autonomous_research")
+    earlier, latest = (json.loads(row["content"]) for row in _tool_messages(client.requests[-1]))
+    assert "content" not in earlier and earlier["read_id"] == "R01"
+    assert latest["content"] == body and "content" in json.loads(_tool_messages(client.requests[1])[0]["content"])
+    assert all(call["result"]["content"] == body for call in evidence)
+
+def test_draft_elides_only_visible_text_and_only_on_that_request(monkeypatch):
+    from src.llm_context import ResearchDraft
+
+    url = "https://docs.example"
+    body = "Check the last condition." * 90
+    client = FakeCompletions([
+        _message([_tool_call("a", url)]), _message([_tool_call("b", url)]), _message(),
+    ])
+    replies = iter([
+        {"ok": True, "url": url, "read_id": "R01", "content": body},
+        {"ok": True, "url": url, "read_id": "R02", "content": body},
+    ])
+
+    def context(rows):
+        if len(rows) == 1:
+            return ResearchDraft(body, {(url, "R01"): body})
+        return ResearchDraft(body[:100], {(url, "R01"): body[:100]})
+
+    _run(monkeypatch, client, lambda *_: next(replies), task_name="autonomous_research",
+         request_context_provider=context, context_budget=100000)
+    draft = json.loads(_tool_messages(client.requests[1])[0]["content"])
+    assert draft["content_reference"] == "draft_evidence" and "content" not in draft
+    assert all(json.loads(r["content"])["content"] == body for r in _tool_messages(client.requests[-1]))

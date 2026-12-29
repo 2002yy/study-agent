@@ -17,6 +17,12 @@
 
 ### 已符合 REST（模板）
 
+- `POST /runtime/site-logins` 由用户明确点击发起一次配对浏览器官网登录交接。只接受白名单站点、confirmed=true、UUID request_id。沿用鉴权与联网策略，同进程 420 秒防重、串行执行。200 返回 no-store 的 LoginResult，仅 continued/closed/cancelled，不断言登录成功。401 未鉴权，403 未确认或策略拒绝，409 重复或忙，422 无效站点或字段，503 浏览器不可用，504 交接超时。无自定义 URL、凭据、登录快照或持久化，无旧路径变更。
+
+- `POST /runtime/zhihu-searches` 以单行主题发起配对浏览器搜索，200 返回 `AnswerList`（允许空）。`POST /runtime/zhihu-answer-reads` 仅以十进制字符串 question_id 和 answer_id 读取指定回答，200 返回 `Answer`。都只返回可见纯文本及标识，不接受自定义 URL，无持久写入，成功响应 no-store。沿用鉴权和联网策略，ask 每次须 confirmed。UUID request_id 与 B 站共用进程内两分钟防重，重复 409。未鉴权 401，策略或站点验证 403，参数 422，读取失败或回答不符 502，浏览器不可用 503，超时 504。无旧路径变更。
+
+- `POST /runtime/bilibili-searches` 显式发起一次配对浏览器搜索，只接受关键词、页码、确认标记和 UUID `request_id`，不接受任意 URL。沿用 API 鉴权及联网策略。进程内两分钟内重复 ID 返回 409，不二次导航。200 返回 `BilibiliResults`（仅标题和 BV 号，无结果为空列表），不创建持久记录。未授权 401，策略拒绝或站点验证 403，参数错误 422，上游失败 502，浏览器不可用 503，超时 504。无旧路径变更。
+
 - `GET/PATCH /runtime/settings`
 - `GET/DELETE /runtime/reasoning-storage`
 - `GET/POST /skills`、`GET/PATCH/DELETE /skills/{id}`

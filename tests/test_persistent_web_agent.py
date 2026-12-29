@@ -640,6 +640,49 @@ def _read_call(read_id, url, content, *, max_chars=8000, source_id="S01"):
     }
 
 
+def test_long_resume_prioritizes_relevant_and_recent_reads_without_losing_the_rest(monkeypatch):
+    monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
+    service = FakeService()
+    question = "Research Aurora rollback behavior"
+    calls = []
+    for i in range(1, 81):
+        source = min(i, 40)
+        call = _read_call(
+            f"R{i:02}", f"https://example.org/page/{source}",
+            "stored document " + str(i) + "." * 160, source_id=f"S{source:02}",
+        )
+        call["result"]["title"] = "Aurora rollback" if i == 23 else f"Documentation chapter {i}"
+        calls.append(call)
+    captured = {}
+
+    def run_loop(messages, *, execute_tool, **_kwargs):
+        captured["prompt"] = messages[1]["content"]
+        captured["system"] = messages[0]["content"]
+        captured["page"] = execute_tool("research_catalog", {"view": "reads", "offset": 72})
+        captured["early"] = execute_tool("research_recall", {"read_id": "R05"})
+        captured["last"] = execute_tool("research_recall", {"read_id": "R80"})
+        return []
+
+    agent = PersistentWebToolAgent(
+        gateway=FakeGateway(), run_loop=run_loop, research_service=service,  # type: ignore[arg-type]
+    )
+    agent.resolve(question, research_intent=True, resume_trace={"query": question, "calls": calls})
+    prompt = captured["prompt"]
+    assert "R23" in prompt and "R80" in prompt
+    assert "R05" not in prompt and "stored document" not in prompt
+    assert "research_catalog" in prompt
+    assert "view='platforms'" in captured["system"]
+    assert captured["page"]["total"] == 80
+    assert captured["page"]["items"][-1]["read_id"] == "R80"
+    assert captured["early"]["content"].startswith("stored document 5.")
+    assert captured["last"]["content"].startswith("stored document 80.")
+    assert len(captured["last"]["reads"]) == 1
+    assert captured["last"]["read_count"] == 41
+    snapshot = service.traces[-1][1]["continuity"]
+    assert {"S23", "S40"} <= {row["source_id"] for row in snapshot["sources"]}
+    assert "stored document" not in str(snapshot["sources"])
+
+
 def test_resume_preserves_read_ids_and_distinct_depths(monkeypatch):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     captured: dict = {}
@@ -804,6 +847,7 @@ def test_a_different_question_keeps_old_reads_as_recall_only(monkeypatch):
     )
 
     assert captured["recalled"]["read_id"] == "R01"
+    assert captured["recalled"]["answer_eligible"] is False
     assert trace.used is False
     assert trace.to_dict()["research_tasks"] == []
 

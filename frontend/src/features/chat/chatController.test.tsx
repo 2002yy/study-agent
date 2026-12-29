@@ -56,6 +56,7 @@ function controllerHarness(
 ) {
   const onResearchRunDiscovered = vi.fn();
   const setUseWebLookup = setter<boolean>();
+  const setInput = setter<string>();
   const { result } = renderHook(
     () => {
       const controller = useChatController({
@@ -75,7 +76,7 @@ function controllerHarness(
         webLookupRunId: recoveredResearch.runId || undefined,
         useWebLookup: recoveredResearch.use,
         setUseWebLookup,
-        setInput: setter<string>(),
+        setInput,
         setOperationError: setter<string>(),
         clearChatArtifacts: vi.fn(),
         refresh: vi.fn().mockResolvedValue(undefined),
@@ -100,7 +101,7 @@ function controllerHarness(
         ),
     },
   );
-  return { result, onResearchRunDiscovered, setUseWebLookup };
+  return { result, onResearchRunDiscovered, setUseWebLookup, setInput };
 }
 
 function deferred<T>() {
@@ -166,6 +167,18 @@ describe("continuous research conversation", () => {
     expect(done?.reasoning).toBe("先核对条件，再作答");
     expect(done?.content).toBe("final answer");
     expect(done?.reasoningMs).toBeGreaterThanOrEqual(1);
+  });
+
+  it("leaves typing intact during hydration but clears it on an explicit session switch", async () => {
+    const detail = { messages: [], turns: [], route: {}, rag: {} };
+    apiMocks.loadSessionDetail
+      .mockResolvedValueOnce({ ...detail, session_id: "starting" })
+      .mockResolvedValueOnce({ ...detail, session_id: "other" });
+    const { result, setInput } = controllerHarness();
+    await act(async () => { await result.current.hydrateSession("starting"); });
+    expect(setInput).not.toHaveBeenCalled();
+    await act(async () => { await result.current.restoreSession("other"); });
+    expect(setInput).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("restores saved reasoning with its duration when reopening a session", async () => {

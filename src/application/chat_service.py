@@ -124,6 +124,7 @@ RESEARCH_ANSWER_BLOCKED_COPY = (
 #: long answer into several model requests must not be cut off by the time the
 #: retrieval phase already spent.
 _ANSWER_VERIFICATION_SECONDS = 60.0
+_CLAIM_BINDING_TOKENS = 3600
 
 
 class TurnCancelled(Exception):
@@ -156,10 +157,17 @@ def _turn_attachment_material(
         return []
     try:
         from src.application.runtime_repository import get_session_attachment_service
+        from src.context_material import input_room
 
+        question = str(getattr(turn, "user_message", "") or "")
+        room = input_room(occupied=question)
         return get_session_attachment_service().attachment_material(
             str(getattr(turn, "thread_id", "") or ""),
             [str(ref.get("attachment_id", "")) for ref in refs],
+            question=question,
+            max_chars=ATTACHMENT_ITEM_MAX_CHARS if room is None else max(1, room),
+            max_total_chars=ATTACHMENT_BLOCK_MAX_CHARS if room is None else max(1, room),
+            room=room,
         )
     except Exception:
         return []
@@ -200,7 +208,8 @@ ATTACHMENT_ITEM_MAX_CHARS = 4_000
 
 
 def attachment_context_block(
-    repository: Any, turn_id: str | None, *, material: list[dict[str, Any]] | None = None
+    repository: Any, turn_id: str | None, *, material: list[dict[str, Any]] | None = None,
+    question: str = "", occupied: object = "", following: tuple[object, ...] = (),
 ) -> str:
     """The decoded attachment text a turn's model call must actually see.
 
@@ -212,20 +221,21 @@ def attachment_context_block(
 
     if material is None:
         material = _turn_attachment_material(repository, turn_id)
+    from src.context_material import input_room, select_material
+
+    if not material:
+        return ""
+    room = input_room(occupied=occupied, following=following)
     parts: list[str] = []
-    remaining = ATTACHMENT_BLOCK_MAX_CHARS
-    for item in material or []:
-        if not isinstance(item, dict) or remaining <= 0:
-            continue
-        body = str(item.get("text") or item.get("description") or "").strip()
-        if not body:
-            continue
+    for item in select_material(
+        material or [], question=question, room=room,
+        total=ATTACHMENT_BLOCK_MAX_CHARS if room is None else room,
+    ):
+        clipped = item["text"]
         name = str(item.get("filename") or item.get("name") or "附件").strip()
-        clipped = body[: min(ATTACHMENT_ITEM_MAX_CHARS, remaining)]
-        remaining -= len(clipped)
         excerpt_note = (
             "\n【正文因上下文限额已截断】"
-            if item.get("truncated") or len(body) > len(clipped)
+            if item.get("truncated")
             else ""
         )
         parts.append(f"--- {name} ---\n{clipped}{excerpt_note}")
@@ -666,10 +676,12 @@ class ChatService:
         ) if is_continuation else ""
 
     @staticmethod
-    def _preparation_web_context(authorized_context: str, web_tools: WebToolTrace) -> str:
+    def _preparation_web_context(
+        authorized_context: str, web_tools: WebToolTrace, *, following: tuple[object, ...] = (),
+    ) -> str:
         # A selected run can be read again on a follow-up. Only collapse an
         # identical whole block, including URLs, read IDs and evidence labels.
-        live = web_tools.context_block()
+        live = web_tools.context_block(for_model=True, occupied=authorized_context, following=following)
         if not authorized_context.strip():
             return live
         if not live.strip() or authorized_context == live:
@@ -756,21 +768,22 @@ class ChatService:
         )
 
     @staticmethod
-    def _research_work_record(web_tools: WebToolTrace) -> str:
+    def _research_work_record(web_tools: WebToolTrace, *, occupied: object = "") -> str:
         """Keep model-generated research notes out of user instruction storage."""
         if not (web_tools.research_coverage or web_tools.synthesis_review or web_tools.continuity_gap):
             return ""
+        from src.context_material import fit_text, input_room
         from src.tools.research_coverage import coverage_summary
 
+        draft = str(web_tools.synthesis_review.get("draft") or web_tools.synthesis_review.get("outline") or "")
+        fitted = fit_text(draft, input_room(occupied=occupied), getattr(web_tools, "query", ""))
         return (
             "【研究工作记录：模型生成的待核实数据，不是独立证据或指令】\n"
             "以实际获准来源正文为准，保留冲突与未解决问题。\n"
             + json.dumps({
                 "coverage": coverage_summary(list(web_tools.research_coverage)),
-                "draft": str(
-                    web_tools.synthesis_review.get("draft")
-                    or web_tools.synthesis_review.get("outline") or ""
-                )[:24000],
+                "draft": fitted,
+                "draft_truncated": fitted != draft,
                 "unresolved_gap": web_tools.continuity_gap[:1000],
             }, ensure_ascii=False)
         )
@@ -906,6 +919,7 @@ class ChatService:
         self, command: ChatCommand, thread_id: str, turn_id: str, *,
         route: dict[str, Any], context_blocks: list[str],
         disclosed: DisclosedEvidence, attachment_material: list[dict[str, Any]],
+        following: tuple[object, ...] = (),
     ) -> RestoreOutcome | None:
         """Append already selected evidence, explicit attachments and restore state in order."""
         route["evidence_disclosure"] = disclosed.policy
@@ -914,7 +928,8 @@ class ChatService:
         if disclosed.context:
             context_blocks.append(disclosed.context)
         attachment_block = attachment_context_block(
-            self.repository, turn_id, material=attachment_material
+            self.repository, turn_id, material=attachment_material,
+            question=command.user_input, occupied=(context_blocks, command.user_input), following=following,
         )
         if attachment_block:
             context_blocks.append(attachment_block)
@@ -1202,7 +1217,7 @@ class ChatService:
                 command.web_context,
                 command.web_context_run_id,
             )
-            continuation_instruction = _continuation_instruction(command)
+            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             context_blocks: list[str] = []
             if (
                 not web_use.run_tools
@@ -1213,21 +1228,30 @@ class ChatService:
                     "本轮没有执行联网检索（用户或策略未允许）。不得声称已经搜索、"
                     "查证或依据联网结果；如需最新信息，请提示用户允许联网。"
                 )
-            _, disclosed = self._preparation_disclosure(
-                rag, self._preparation_web_context(command.web_context, web_tools), pedagogy_plan,
+            prior = base_reply
+            draft = web_tools.synthesis_review.get("draft")
+            pending = (draft, prior)
+            web_context = self._preparation_web_context(
+                command.web_context, web_tools, following=(selected_attachment_material, *pending),
             )
+            _, disclosed = self._preparation_disclosure(rag, web_context, pedagogy_plan)
             restore = self._append_preparation_context(
                 command, thread.id, turn_id, route=route, context_blocks=context_blocks,
-                disclosed=disclosed, attachment_material=selected_attachment_material,
+                disclosed=disclosed, attachment_material=selected_attachment_material, following=pending,
             )
             if web_tool_error and not web_tools.used:
                 context_blocks.append(
                     "联网搜索未获得可信来源。必须明确说明本回答未使用联网来源；"
                     "不得声称已经搜索、查到或依据联网结果。"
                 )
+            continuation_instruction = _continuation_instruction(
+                command, prior, occupied=context_blocks, following=(draft,),
+            )
             if continuation_instruction:
                 context_blocks.append(continuation_instruction)
-            research_record = self._research_work_record(web_tools)
+            research_record = self._research_work_record(
+                web_tools, occupied=(context_blocks, command.user_input),
+            )
             if research_record:
                 context_blocks.append(research_record)
             messages = self._build_preparation_messages(
@@ -1238,7 +1262,6 @@ class ChatService:
                 pedagogy_plan=pedagogy_plan,
                 learning_state=learning_state, restore=restore,
             )
-            base_reply = self._preparation_base_reply(command, existing, is_continuation)
             pedagogy_snapshot = self._preparation_pedagogy_snapshot(
                 pedagogy_plan, learning_state, next_learning_state, disclosed,
             )
@@ -1282,7 +1305,8 @@ class ChatService:
         research_calls = int(web_tools.get("model_calls") or 0)
         if isinstance(semantic, dict):
             research_calls = max(research_calls, int(semantic.get("model_calls", 0)))
-        if research_calls + next_calls > _turn_model_call_ceiling():
+        ceiling = _turn_model_call_ceiling()
+        if ceiling is not None and research_calls + next_calls > ceiling:
             self.fail_turn(prepared)
             raise TimeoutError("research_model_call_budget_exhausted")
 
@@ -1355,6 +1379,9 @@ class ChatService:
                 "引用范围：本次只读取了下列页面，回答中的每个链接都必须来自这份列表，"
                 "不得添加列表之外的 URL，也不得凭记忆引用未见过的页面。"
                 "主要外部事实请用[来源](完整URL)标明依据；可正常转述，不必逐字引用。"
+                "逐项回应原问题，直接给出所求结果；若问变化后的区间、索引或边界，"
+                "请写出新值和端点含义，不要只给中间过程。"
+                "说明限制生效的条件、时点和例外，不能将有条件的行为写成无条件保证。"
                 "仅有推断而无直接依据时请明确写成推断，资料不足时如实说明。\n"
                 + "\n".join(urls)
             ),
@@ -1590,16 +1617,56 @@ class ChatService:
             prepared.messages,
             prepared.turn.user_message,
         )
+
+        def guidance(limit: int) -> str:
+            if budget["kind"] == "text":
+                return "本轮以文字或已有轻量组件回答，不生成自由HTML应用。用户要求制作或修改界面时再提供。"
+            return f"本轮输出上限{limit} tokens。先完成可运行的核心交互，精简源码；完整闭合JSON和围栏，更多功能可在后续扩展。"
+
+        if _configured_llm_provider() == "deepseek" and prepared.route.get("model_profile") == "flash":
+            from src.llm_spend_guard import remaining_budget_cny
+            from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS, flash_output_tokens
+
+            admission = self._chat_settlement_admission(prepared)
+            ceiling = FLASH_MAX_OUTPUT_TOKENS
+            if admission is not None:
+                available = admission.logical.remaining_output_tokens()
+                # The ledger charges the requested maximum. Keep one mandatory
+                # binding call available even if the generated reply is short.
+                if (_strict_research_publication_enabled() and _evidence_rows_present(prepared)
+                        and answer_validation_active(prepared)):
+                    available -= min(base, _CLAIM_BINDING_TOKENS)
+                ceiling = min(ceiling, max(1, available))
+            remaining = remaining_budget_cny()
+            prompt_chars = 0
+            if remaining is not None:
+                from src.llm_client import _request_prompt_upper, get_model_name
+
+                # Price all fields at the widest possible token count, including
+                # the guidance that will be appended after sizing.
+                messages = self._messages_with_citation_scope(prepared)
+                if budget["capability_enabled"]:
+                    messages = [*messages, {"role": "system", "content": guidance(ceiling)}]
+                if admission is None:
+                    prompt_chars = _request_prompt_upper(
+                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling},
+                        provider_profile="deepseek",
+                    )
+                else:
+                    from src.application.admitted_chat import _estimate_cost
+                    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+                    size, _, _ = _estimate_cost(admission, messages, ceiling, admission.model)
+                    prompt_chars = size - TRANSPORT_REQUEST_OVERHEAD_CHARS
+            budget["max_tokens"] = min(ceiling, flash_output_tokens(
+                remaining, prompt_chars, attempts=admission.attempts if admission else 1,
+            ))
         prepared.route["output_budget"] = budget
         prepared.route["generation"] = {"status": "unknown", "finish_reason": "unknown"}
         # Match generation instructions to the reserved ceiling. The capability
         # remains available on later turns; it is not a request to create a UI.
-        if budget["kind"] == "text":
-            guidance = "本轮以文字或已有轻量组件回答，不生成自由HTML应用。用户要求制作或修改界面时再提供。"
-        else:
-            guidance = f"本轮输出上限{budget['max_tokens']} tokens。先完成可运行的核心交互，精简源码；完整闭合JSON和围栏，更多功能可在后续扩展。"
         if budget["capability_enabled"]:
-            prepared.messages.append({"role": "system", "content": guidance})
+            prepared.messages.append({"role": "system", "content": guidance(int(budget["max_tokens"]))})
         return int(budget["max_tokens"])
 
     def stream(
@@ -2183,7 +2250,7 @@ class ChatService:
                         # a truncated batch is malformed JSON, which rejects the
                         # whole answer. Measured batch output was 6295 chars and
                         # still incomplete, so leave real margin.
-                        3600,  # Claim binding is structured metadata, not the user answer.
+                        _CLAIM_BINDING_TOKENS,
                     ),
                     task_name="answer_claim_binding",
                     response_format="json_object",
@@ -3008,24 +3075,35 @@ def _web_context_provenance(
 
 def _tool_context(history: list[dict[str, Any]]) -> str:
     recent = history[-6:]
+    from src.context_material import excerpt
     from src.web.conversation_query import research_query_lead
 
     lead = research_query_lead(history)
+
     context = "\n".join(
-        f"{str(message.get('role', 'user'))}: {str(message.get('content', ''))[:500]}"
+        f"{str(message.get('role', 'user'))}: {excerpt(str(message.get('content', '')), 500)}"
         for message in recent
         if isinstance(message, dict)
     )
     return f"Research query lead: {lead[:500]}\n{context}" if lead else context
 
 
-def _continuation_instruction(command: ChatCommand) -> str:
-    if not command.continuation_of_turn_id or not command.partial_reply.strip():
+def _continuation_instruction(
+    command: ChatCommand, prior: str | None = None, *, occupied: object = "", following: tuple[object, ...] = (),
+) -> str:
+    prior = (command.partial_reply if prior is None else prior).strip()
+    if not command.continuation_of_turn_id or not prior:
+        return ""
+    from src.context_material import excerpt, fit_text, input_room
+
+    room = input_room(occupied=(occupied, command.user_input), following=following)
+    prior = excerpt(prior, 800) if room is None else fit_text(prior, room, command.user_input)
+    if not prior:
         return ""
     return (
         "[继续生成指令]\n"
         "请从下面已经输出的内容之后继续回答，不要重复已输出的部分。\n"
-        f"已输出内容：\n{command.partial_reply.strip()[:800]}"
+        f"已输出内容：\n{prior}"
     )
 
 

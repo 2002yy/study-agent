@@ -11,6 +11,7 @@ import { RAG_UPLOAD_ACCEPT, RAG_UPLOAD_HELP_TEXT } from "../features/rag/uploadC
 import { SettingsPanel } from "../features/settings/SettingsPanel";
 import { SkillPanel } from "../features/skills/SkillPanel";
 import { useAuthRequired } from "./useAuthRequired";
+import { ThemeContext, useWorkspaceTheme } from "../features/settings/ThemePicker";
 import { useTypographyPreference } from "../features/settings/typographyPreference";
 import { ExternalDataFirstUseNotice } from "../features/settings/ExternalDataFirstUseNotice";
 import { WorkspaceActions } from "../features/single-chat/WorkspaceActions";
@@ -78,6 +79,7 @@ export function WorkspaceView({
   } = controllers;
   const { state, dispatch } = useWorkspace();
   const typography = useTypographyPreference();
+  const appearance = useWorkspaceTheme();
   const [readingNavigationKey, setReadingNavigationKey] = useState(0);
   const [sourcesInitialTab, setSourcesInitialTab] = useState<"answer" | "library">("answer");
   // Slice C/D: only the explicitly selected attachments travel with this message.
@@ -250,6 +252,7 @@ export function WorkspaceView({
 
   return (
     <ReadingWorkspaceProvider
+      webPolicy={String(snapshot.runtimeSettings?.settings?.web_policy ?? "off")}
       sessionId={learningView.sessionId}
       navigationKey={readingNavigationKey}
       hasDraft={Boolean(ui.input.trim())}
@@ -260,7 +263,8 @@ export function WorkspaceView({
       onOpen={closeDrawer}
       onBrowse={openReadingLibrary}
     >
-    <AppShell typography={typography}>
+    <ThemeContext.Provider value={appearance}>
+    <AppShell typography={typography} theme={appearance.theme}>
       <input
         accept={RAG_UPLOAD_ACCEPT}
         aria-describedby="rag-upload-policy"
@@ -502,6 +506,7 @@ export function WorkspaceView({
         onConfirm={transitionGuard.confirm}
       />
     </AppShell>
+    </ThemeContext.Provider>
     </ReadingWorkspaceProvider>
   );
 }

@@ -690,6 +690,36 @@ def _grounded_row() -> AnswerClaimBindingRow:
     )
 
 
+def test_binding_prompt_supplies_a_complete_sentence_including_the_final_condition():
+    from dataclasses import replace
+    from src.application.answer_claim_binder import _render_context, _inline_batch_rows
+
+    sentence = "The queue_size_limit " + "depends on the reader " * 28 + "only after checkpoint."
+    row = replace(_grounded_row(), grounding_text=sentence, anchored_spans=(sentence[:300],))
+    assert sentence in _render_context((row,))
+    inline = replace(row, claim_id="inline_tool_read", relation="read",
+                     grounding_text="Unrelated. " * 48 + sentence, anchored_spans=())
+    assert sentence in _render_context(_inline_batch_rows((inline,), ("What is queue_size_limit?",)))
+
+
+def test_binding_prompt_reserves_complete_sentences_for_distant_anchors():
+    from dataclasses import replace
+    from src.application.answer_claim_binder import _complete_excerpt, _inline_batch_rows, _render_context
+
+    first = "The first_limit applies only to readers."
+    last = "The second_limit applies only during recovery."
+    body = first + " Unrelated." * 250 + " " + last
+    row = replace(_grounded_row(), grounding_text=body, claim_id="inline_tool_read", relation="read")
+    rows = _inline_batch_rows((row,), ("Check first_limit.", "Check second_limit."))
+    prompt = _render_context(rows)
+    assert first in prompt and last in prompt
+    tight = _complete_excerpt(rows[0], len(first) + len(last) + 3)
+    assert tight == first + " … " + last
+    oversized = replace(row, anchored_spans=("Unrelated.", "second_limit"),
+                        grounding_text="Unrelated." + " " + last)
+    assert _complete_excerpt(oversized, 5) == ""
+
+
 def test_a_rejected_quote_is_repaired_once_with_named_feedback() -> None:
     answer = "WAL 模式下读写可以并发。"
     request = AnswerClaimBindingRequest(
@@ -832,3 +862,103 @@ def test_segment_chars_overflow_is_reported() -> None:
     assert segments == ()
     assert stats["segment_overflow"] is True
     assert stats["overflow_reason"] == "segment_chars"
+
+def test_emphasis_is_formatting_but_arithmetic_is_not():
+    from src.application.answer_claim_binder import claim_grounded_in_text
+
+    assert claim_grounded_in_text("The **queue** is bounded.", "The queue is bounded.")
+    assert claim_grounded_in_text("The *queue* is bounded.", "The queue is bounded.")
+    for expression in ("2*3*4", "x**2", "x * y * z"):
+        assert not claim_grounded_in_text(expression, expression.replace("*", ""))
+
+
+def test_inline_verification_reselects_pages_for_each_batch():
+    first = "红色通道将在本月关闭。"
+    last = "地下停车场需要事先申请。"
+    rows = tuple(
+        AnswerClaimBindingRow(
+            evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+            url=f"https://docs.example/route/{i}",
+            grounding_text="一般说明。" * 2500 + (first if i == 1 else last if i == 32 else "其他内容。"),
+        ) for i in range(1, 33)
+    )
+    seen = []
+
+    def model(messages):
+        prompt = str(messages[1]["content"])
+        seen.append(prompt)
+        source = "tool_read_1" if len(seen) == 1 else "tool_read_32"
+        return _payload([
+            _segment(ref, "factual", status="asserted", support=(source,))
+            for ref in re.findall(r"\[(s\d+)\] ", prompt)
+        ])
+
+    result = bind_answer_claims(request=_request(first * 16 + last, rows), model_fn=model)
+    assert result.snapshot.status == "validated" and len(seen) == 2
+    assert "[tool_read_32]" not in seen[0] and "[tool_read_32]" in seen[1]
+
+
+def test_final_snapshot_accepts_disjoint_inline_batch_evidence():
+    statements = [f"Queue index_{i} has threshold_{i}." for i in range(32)]
+    rows = tuple(AnswerClaimBindingRow(
+        evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+        url=f"https://docs.example/q/{i}", grounding_text=text,
+    ) for i, text in enumerate(statements))
+    seen = []
+
+    def model(messages):
+        prompt = messages[1]["content"]
+        seen.append(prompt)
+        return _payload([
+            _segment(ref, "factual", status="asserted", support=(f"tool_read_{i}",))
+            for ref, i in re.findall(r"\[(s\d+)\] Queue index_(\d+)", prompt)
+        ])
+
+    result = bind_answer_claims(request=_request(" ".join(statements), rows), model_fn=model)
+    assert len(seen) == 2
+    assert "[tool_read_15]" not in seen[1]
+    assert result.snapshot.status == "validated"
+
+
+def test_strict_quote_cannot_drop_a_condition_or_add_a_short_sentence():
+    body = "The queue is capped at 50 entries only after the cleanup finishes."
+    row = AnswerClaimBindingRow(
+        evidence_id="tool_read_1", claim_id="inline_tool_read", relation="read",
+        url="https://docs.example/queue", grounding_text="Background. " * 1300 + body,
+    )
+
+    def verify(quote):
+        def model(_messages):
+            entry = _segment("s1", "synthesis", status="asserted")
+            entry["support_claims"] = [{
+                "evidence_id": row.evidence_id, "relation": "paraphrase", "source_quote": quote,
+            }]
+            return _payload([entry])
+        return bind_answer_claims(
+            request=_request("清理后队列限制为 50 条。", (row,)), model_fn=model,
+        ).snapshot
+
+    assert verify(body).status == "validated"
+    for bad in ("The queue is capped at 50 entries.", body + " Always.", body.replace("50", "55")):
+        rejected = verify(bad)
+        assert rejected.status == "rejected" and "unverified_source_quote" in rejected.reason
+
+def test_dense_batch_keeps_all_cited_ids_and_exact_compound_terms():
+    from src.application.answer_claim_binder import _inline_batch_rows, _render_context
+
+    rows = tuple(
+        AnswerClaimBindingRow(
+            evidence_id=f"tool_read_{i}", claim_id="inline_tool_read", relation="read",
+            url=f"https://docs.example/source/{i}", title="Long title " * 20,
+            anchored_spans=("intro " * 50, "text " * 60),
+            grounding_text="queue size limit. " * 1000 + f"queue_size_limit_{i} only applies after cleanup.",
+        ) for i in range(1, 33)
+    )
+    batch = tuple(f"See queue_size_limit_{i} [reference](https://docs.example/source/{i})."
+                  for i in range(17, 33))
+    selected = _inline_batch_rows(rows, batch)
+    rendered = _render_context(selected)
+    assert len(rendered) <= 16000
+    for i in range(17, 33):
+        assert f"[tool_read_{i}]" in rendered
+        assert f"queue_size_limit_{i} only applies after cleanup." in rendered

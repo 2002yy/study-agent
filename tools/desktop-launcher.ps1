@@ -18,11 +18,10 @@ if (-not (Test-Path -LiteralPath $repoStart -PathType Leaf)) {
 }
 
 try {
-    # Docker/SearXNG starts by default. Only an explicit offline request skips it.
-    $skipSearchStartup = $SkipSearXNG -and -not $StartSearXNG
     & $repoStart -BackendPort $BackendPort -FrontendPort $FrontendPort `
         -ConfigPath $ConfigPath -PythonExecutable $PythonExecutable `
-        -Install:$Install -NoBrowser:$NoBrowser -SkipSearXNG:$skipSearchStartup
+        -Install:$Install -NoBrowser:$NoBrowser `
+        -StartSearXNG:$StartSearXNG -SkipSearXNG:$SkipSearXNG
     exit $LASTEXITCODE
 } catch {
     Write-Error "Study Agent startup failed: $($_.Exception.Message)"

@@ -69,11 +69,11 @@ def test_autonomous_normal_research_uses_the_existing_loop(monkeypatch):
     assert service.created[0][1]["run_kind"] == "autonomous_research"
     assert service.created[0][1]["research_mode"] == "standard"
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 48
+    assert loop.kwargs[0]["max_rounds"] is None
     assert isinstance(loop.kwargs[0]["execute_tool"], AutonomousToolBudget)
     assert "You decide the next action" in loop.messages[0][0]["content"]
-    assert "Emergency ceilings (not targets): 48 model calls" in loop.messages[0][0]["content"]
-    assert "48 searches" in loop.messages[0][0]["content"]
+    assert "Decide when the evidence is sufficient" in loop.messages[0][0]["content"]
+    assert "48 searches" not in loop.messages[0][0]["content"]
     assert service.traces and service.traces[0][0] == "run-auto"
 
 
@@ -107,9 +107,9 @@ def test_explicit_deep_defaults_to_autonomous_and_the_old_switch_is_inert(monkey
     agent.resolve("deep topic", research_intent=True, deep_requested=True)
     # New deep requests run on the autonomous loop by default.
     assert loop.kwargs[0]["task_name"] == "autonomous_research"
-    assert loop.kwargs[0]["max_rounds"] == 96
-    assert "Emergency ceilings (not targets): 96 model calls" in loop.messages[0][0]["content"]
-    assert "96 searches" in loop.messages[0][0]["content"]
+    assert loop.kwargs[0]["max_rounds"] is None
+    assert "Decide when the evidence is sufficient" in loop.messages[0][0]["content"]
+    assert "96 searches" not in loop.messages[0][0]["content"]
     assert service.traces[0][0] == "run-auto"
 
     # The retired switch no longer selects an engine: the autonomous loop runs
@@ -224,18 +224,35 @@ def test_state_provider_reports_budget_without_page_body(monkeypatch):
     )
 
     assert "[research_state]" in block
-    assert "searches 0/48" in block
+    assert "searches 0" in block and "/None" not in block
     assert "SECRET BODY" not in block
+
+
+def test_access_warning_allows_fresh_routes_and_clears_after_success(monkeypatch):
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    loop = FakeRunLoop()
+    _agent(loop).resolve("research topic", research_intent=True)
+    callbacks = loop.kwargs[0]
+    calls = []
+    for i in range(8):
+        calls.append({"name": "web_read", "arguments": {"url": f"https://example.org/{i}"},
+                      "result": {"ok": False, "error": "unsafe_or_empty_url"}})
+        state = callbacks["state_provider"](calls, i + 2)
+        assert callbacks["round_stop_check"]() is None
+    assert "8 consecutive page reads failed" in state
+    calls.append({"name": "web_read", "arguments": {"url": "https://other.org/"},
+                  "result": {"ok": True, "content": "Article body" * 30}})
+    assert "consecutive page reads failed" not in callbacks["state_provider"](calls, 10)
 
 
 def test_autonomous_budget_defaults_and_env_override(monkeypatch):
     normal = autonomous_budget(deep=False)
     deep = autonomous_budget(deep=True)
-    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (48, 48, 96)
-    assert (normal.max_model_calls, normal.max_tool_calls) == (48, 160)
+    assert (normal.max_rounds, normal.max_searches, normal.max_reads) == (None, None, None)
+    assert (normal.max_model_calls, normal.max_tool_calls) == (None, None)
     assert normal.max_seconds == 1200
-    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (96, 96, 192)
-    assert (deep.max_model_calls, deep.max_tool_calls) == (96, 320)
+    assert (deep.max_rounds, deep.max_searches, deep.max_reads) == (None, None, None)
+    assert (deep.max_model_calls, deep.max_tool_calls) == (None, None)
     assert deep.max_seconds == 3600
 
     monkeypatch.setenv("WEB_AUTONOMOUS_MAX_ROUNDS", "3")
@@ -617,6 +634,35 @@ def test_research_recall_survives_an_exhausted_read_quota():
     assert recalled["cached"] is True
 
 
+def test_resume_index_tracks_open_questions_and_keeps_prior_leads_out_of_live_cache():
+    def execute(_name, arguments):
+        return {"ok": True, "url": arguments["url"], "content": "fresh body " * 100}
+
+    gate = _budget_for(execute)
+    calls = []
+    for i in range(1, 28):
+        url = f"https://example.org/{i}"
+        calls.append({
+            "name": "web_read", "arguments": {"url": url},
+            "result": {"read_id": f"R{i:02}", "source_id": f"S{i:02}", "ok": True,
+                       "url": url, "title": "升级说明" if i == 4 else "Docs",
+                       "content": "stored body " * 100},
+        })
+    calls[0]["cross_task"] = True
+    old = {**calls[0], "result": {**calls[0]["result"], "read_id": "R02", "content": "old " * 100}}
+    assert gate.seed_from_calls([old, *calls]) == 27
+    gate.seed_coverage([{"id": "gap", "question": "pending", "assessment": "check references",
+                         "status": "conflicting", "evidence_refs": ["R03"]}])
+    line = gate.source_state_line(gap="怎么升级")
+    assert "R03" in line and "R04" in line and "R27" in line
+    assert gate("research_recall", {"read_id": "R02"})["content"].startswith("stored")
+    assert gate.hydrate_calls([old])[0]["result"]["content"].startswith("old")
+    assert gate("research_recall", {"read_id": "R01"})["answer_eligible"] is False
+    found = gate("research_find", {"query": "stored", "read_id": "R01"})
+    assert found["items"][0]["answer_eligible"] is False
+    assert gate("web_read", calls[0]["arguments"])["content"].startswith("fresh")
+
+
 def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
     contents = {
         "https://docs.example/page#install": "install section: run the installer. " * 60,
@@ -656,6 +702,11 @@ def test_one_source_keeps_a_record_per_read_and_recalls_each_body():
     exact = gate("research_recall", {"read_id": "R02"})
     assert exact["read_id"] == "R02"
     assert "upgrade section" in exact["content"]
+    assert exact["url"].endswith("#upgrade")
+    for args in ({"read_id": "R99", "source_id": "S01"}, {"read_id": "R02", "source_id": "S02"},
+                 {"read_id": "R99", "query": "installer"}):
+        missing = gate("research_recall", args)
+        assert not missing["ok"] and "content" not in missing
 
     listed = gate("research_recall", {"source_id": "S01"})
     assert [read["read_id"] for read in listed["reads"]] == ["R01", "R02"]
@@ -833,6 +884,27 @@ def test_parallel_admission_never_overspends_kind_quota(name, quota):
     assert sum(row.get("reason") == quota for row in results) == 13
     assert gate.snapshot()["tool_calls"] == 3
     assert gate.snapshot()["reads" if name == "web_read" else "searches"] == 3
+
+
+def test_model_can_expand_catalog_within_remaining_room_and_continue_at_exact_boundary():
+    from src.llm_spend_guard import serialized_request_chars
+
+    gate = _budget_for(lambda *_: None)
+    args = {"view": "platforms", "limit": 1000}
+    gate.recall_room = lambda: 1_000_000
+    full = gate("research_catalog", args)
+    assert len(full["items"]) == full["total"] > 30 and full["next_offset"] is None
+    assert len(gate("research_catalog", {"view": "platforms"})["items"]) == 12
+    room = serialized_request_chars(gate("research_catalog", {**args, "limit": 37}))
+    gate.recall_room = lambda: room
+    first = gate("research_catalog", args)
+    assert first["next_offset"] == 37 and serialized_request_chars(first) <= room
+    second = gate("research_catalog", {**args, "offset": first["next_offset"]})
+    assert first["items"] + second["items"] == full["items"][:second["next_offset"]]
+    gate.recall_room = lambda: 1
+    assert gate("research_catalog", args)["reason"] == "catalog_context"
+    gate.recall_room = lambda: None
+    assert gate("research_catalog", args)["next_offset"] == 30
 
 
 def test_catalog_recovers_old_candidates_without_network_or_read_quota():
@@ -1045,3 +1117,86 @@ def test_browser_views_have_distinct_cached_read_identities():
     assert again["cached"] is True
     assert executed == [{"scroll_steps": 1}, {"scroll_steps": 2}]
     assert budget.snapshot()["reads"] == 2
+
+def test_repeated_failed_route_cools_down_without_blocking_new_reads():
+    now = [0.0]
+    sent = []
+
+    def execute(name, args):
+        sent.append(dict(args))
+        return {"ok": False, "error": "timeout", "url": args["url"]}
+
+    gate = AutonomousToolBudget(
+        execute, AutonomousBudget(30, 10, 10, 30, 50, 600), 300,
+        clock=lambda: now[0],
+    )
+    args = {"url": "https://example.org/docs"}
+    for _ in range(2):
+        assert gate("web_read", args)["error"] == "timeout"
+    blocked = gate("web_read", args)
+    assert blocked["status"] == "duplicate" and blocked["reason"] == "repeated_read_failure"
+    assert "independent" in blocked["error"] and not blocked["ok"]
+    assert gate.snapshot()["reads"] == len(sent) == 2
+    for changed in ({"mode": "browse"}, {"url": args["url"] + "#section"}, {"url": "https://other.org/"}):
+        assert gate("web_read", {**args, **changed})["error"] == "timeout"
+    now[0] += 31
+    assert gate("web_read", args)["error"] == "timeout"
+    assert len(sent) == 6
+
+def test_repeated_unusable_shell_does_not_block_reader_change_or_a_new_run():
+    args = {"url": "https://docs.example/web"}
+    sent = []
+
+    def execute(_name, params):
+        sent.append(params)
+        return {"ok": True, "url": params["url"], "content": "JS shell", "answer_eligible": False}
+
+    gate = _budget_for(execute)
+    for _ in range(2):
+        assert gate("web_read", args)["read_usable"] is False
+    assert gate("web_read", {**args, "max_chars": 15000})["reason"] == "repeated_read_failure"
+    assert gate("web_read", {**args, "mode": "browser"})["read_usable"] is False
+    assert _budget_for(execute)("web_read", args)["read_usable"] is False
+    assert len(sent) == 4
+
+def test_long_diagnostics_explain_stall_without_adding_late_arguments_or_source_text():
+    from src.web.tool_evidence import diagnostic_tool_calls
+
+    calls = [{"name": "web_search", "arguments": {"query": "start"}} for _ in range(40)]
+    calls[21] = {"name": "web_read", "arguments": {"url": "https://private.example"}}
+    calls[-2] = {"name": "web_read", "result": {"cached": True, "duplicate": True, "reason": "sensitive"}}
+    calls[-1] = {
+        "name": "research_recall", "arguments": {"query": "sensitive"},
+        "result": {"reason": "repeated_read_failure", "content": "sensitive",
+                   "status": "duplicate", "error": "sensitive", "provider_errors": ["sensitive"]},
+    }
+    rows = diagnostic_tool_calls(calls)
+    assert len(rows) == 20
+    assert rows[0]["arguments"] == {"query": "start"}
+    assert rows[9]["name"] == "web_read"
+    assert rows[-2]["reason"] == "cached_replay"
+    assert rows[-1]["reason"] == "repeated_read_failure"
+    assert "sensitive" not in str(rows) and "private.example" not in str(rows)
+
+def test_flash_recall_can_request_a_large_range_without_growing_default_preview(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    monkeypatch.delenv("WEB_TOOL_PREVIEW_CHARS", raising=False)
+    url = "https://example.org/long"
+    body = "长" * 42000 + "last"
+    gate = _budget_for(lambda *_: {"ok": True, "url": url, "content": body})
+    first = gate("web_read", {"url": url})
+    assert len(first["content"]) == 6000
+    cached = gate("web_read", {"url": url})
+    assert cached["cached"] and len(cached["content"]) == len(first["content"])
+    assert cached["read_id"] == first["read_id"] and cached["full_chars"] == len(body)
+    args = {"read_id": first["read_id"]}
+    assert len(gate("research_recall", args)["content"]) == 8000
+    full = gate("research_recall", {**args, "max_chars": 50000})
+    assert full["content"] == body and full["next_offset"] is None
+    assert gate.hydrate_calls([{"name": "web_read", "result": first}])[0]["result"]["content"] == body
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 6600)
+    part = gate("research_recall", {**args, "offset": 500, "max_chars": 50000})
+    assert 0 < len(part["content"]) <= 1100
+    assert part["content"] == body[500:part["next_offset"]]
+    assert gate.snapshot()["reads"] == 1

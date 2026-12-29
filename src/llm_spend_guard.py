@@ -24,8 +24,9 @@ Fail-closed rules:
 * with an experiment budget enabled, a call that cannot name the experiment
   invocation it belongs to, or whose ledger cannot be written, is refused -
   never charged to the process counter instead;
-* original reservations are immutable. New Flash experiments may replace the
-  active hold with a verified, rounded-up peak charge after a single send.
+* original reservations are immutable. Process-only budgets and new Flash
+  experiments may replace an active hold with the verified, rounded-up peak
+  charge after a single send. Legacy experiment holds are never released.
 
 Money is compared as integer micro-CNY (1 CNY = 1_000_000 micro-CNY).
 
@@ -150,6 +151,8 @@ class SpendConfigurationError(RuntimeError):
 
 _lock = threading.Lock()
 _reserved_cny = 0.0
+_process_receipts: set[bytes] = set()
+_process_overrun = False
 
 
 @dataclass(frozen=True)
@@ -698,7 +701,7 @@ def reset_spend() -> None:
     experiment means a new ``LLM_SPEND_EXPERIMENT_ID``.
     """
 
-    global _reserved_cny, _AUTHORIZATION_SECRET
+    global _reserved_cny, _AUTHORIZATION_SECRET, _process_overrun
     with _lock:
         _reserved_cny = 0.0
         # A reset must invalidate credentials, not just forget that they were
@@ -710,6 +713,8 @@ def reset_spend() -> None:
         _consumed_reservations.clear()
         _issued_reservations.clear()
         _fresh_reservations.clear()
+        _process_receipts.clear()
+        _process_overrun = False
 
 
 def _float_env(name: str) -> float | None:
@@ -863,6 +868,29 @@ def _pricing_fingerprint() -> str:
     if existing is not None and existing.pricing_fingerprint == legacy:
         return legacy
     return FLASH_BUDGET + legacy
+
+
+def _bind_process_receipt(receipt: FlashReceipt, reservation: float) -> None:
+    """Release only this process-local hold after a verified Flash response."""
+    generation = _AUTHORIZATION_SECRET
+    settled = False
+
+    def commit(response_id: str, peak: int) -> None:
+        global _reserved_cny, _process_overrun
+        nonlocal settled
+        identity = hashlib.sha256(response_id.encode()).digest()
+        with _lock:
+            if generation is not _AUTHORIZATION_SECRET or settled:
+                return
+            settled = True
+            if identity in _process_receipts or peak <= 0:
+                return
+            _process_receipts.add(identity)
+            if peak > cny_to_micros(reservation):
+                _process_overrun = True
+            _reserved_cny = max(0.0, _reserved_cny - reservation) + micros_to_cny(peak)
+
+    receipt.commit = commit
 
 
 def _bind_flash_receipt(
@@ -1116,6 +1144,8 @@ def reserve_call(
     )
     global _reserved_cny
     with _lock:
+        if _process_overrun:
+            raise SpendAdmissionRefused("cost_upper_bound_invalidated")
         if cap is not None and _reserved_cny + reservation > cap:
             raise SpendLimitExceeded(
                 f"spend cap reached for {purpose}: reserved={_reserved_cny:.4f} "
@@ -1192,6 +1222,12 @@ def reserve_call(
                 _bind_flash_receipt(receipt, ledger, experiment, request_key, reservation)
             else:
                 _fresh_reservations.add((experiment, str(request_key)))
+        elif (
+            not experiment and receipt is not None and attempts == 1
+            and model == "deepseek-flash" and repair is None and settling_owner is None
+            and _pricing() == (2, 8)
+        ):
+            _bind_process_receipt(receipt, reservation)
     return reservation
 
 

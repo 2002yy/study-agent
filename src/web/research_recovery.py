@@ -37,6 +37,7 @@ from src.web.read_budget import (
     read_budget_seconds,
 )
 from src.web.site_pool import platform_read_allowed, platform_url_allowed
+from src.web.tool_gateway import GeneralWebGateway, browser_site_seconds, search_window
 
 
 class RecoveryCancelled(RuntimeError):
@@ -194,24 +195,9 @@ def _strip_user_urls(query: str) -> str:
 
 
 def _provider_call_seconds(gateway: Any) -> float:
-    """Per-call ceiling for one provider invocation.
-
-    The site pool visits several sites inside one call, so the 8s single-provider
-    ceiling aborted every pool search with ``provider_call_timeout`` and the turn
-    fell back to "no evidence". The ceiling must cover what the pool is allowed to
-    spend (its budget plus the fallback reserve), otherwise the outer timer cuts a
-    legal search short. Every other strategy keeps 8s.
-    """
-
-    seconds = 8.0
-    if getattr(gateway, "search_strategy", "") != "browse_sites":
-        return seconds
-    try:
-        pool = float(os.getenv("WEB_SITE_POOL_TOTAL_SECONDS", "20"))
-        reserve = float(os.getenv("WEB_SEARCH_FALLBACK_RESERVE_SECONDS", "4"))
-    except ValueError:
-        pool, reserve = 20.0, 4.0
-    return max(seconds, min(30.0, pool + reserve + 1.0))
+    """Cover the gateway's browser chain, still bounded by the research deadline."""
+    window, reserve = search_window(getattr(gateway, "search_strategy", ""))
+    return window + 1.0 if reserve else 8.0
 
 
 def planned_questions(query_plan: list[dict[str, str]] | None) -> int:
@@ -597,7 +583,10 @@ def _dispatch_recovery_search(
         search_site = getattr(gateway, "search_site", None)
         if not callable(search_site):
             return {"status": "unavailable", "reason": "site_search_unavailable", "results": []}
-        return invoke(lambda: search_site(step.query, site_key=step.site_key, max_results=5))
+        return invoke(
+            lambda: search_site(step.query, site_key=step.site_key, max_results=5),
+            cap_seconds=max(_provider_call_seconds(gateway), browser_site_seconds() + 1),
+        )
     browser = getattr(gateway, "search_community_site", None)
     if (
         step.gap_reason != "missing_community_source"
@@ -608,7 +597,7 @@ def _dispatch_recovery_search(
     try:
         community = invoke(
             lambda: browser(step.query, host=step.gap_host, max_results=5),
-            cap_seconds=12.0,
+            cap_seconds=browser_site_seconds() + 1,
         )
         if not isinstance(community, dict):
             raise ValueError("invalid_community_search_result")
@@ -888,11 +877,12 @@ class _AdmittedRecoveryReader:
         self, url: str, *, limit: int, phase: str, body_digests: set[str],
     ) -> _RecoveryReadResult:
         read_started_at = datetime.now(timezone.utc).isoformat()
-        read_seconds = read_budget_seconds(
-            url,
-            remaining=self.boundary.deadline - self.boundary.monotonic(),
-            page_seconds=8.0,
-        )
+        remaining = self.boundary.deadline - self.boundary.monotonic()
+        gateway = self.boundary.gateway
+        if isinstance(gateway, GeneralWebGateway):
+            read_seconds = gateway.read_time_limit(url, mode="auto", remaining=remaining, page_seconds=8.0)
+        else:
+            read_seconds = read_budget_seconds(url, remaining=remaining, page_seconds=8.0)
         try:
             body = self.boundary.invoke(
                 lambda: self.boundary.gateway.read(

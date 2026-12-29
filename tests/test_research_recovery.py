@@ -38,8 +38,10 @@ def test_a_site_pool_search_gets_more_than_the_single_provider_ceiling(monkeypat
     monkeypatch.delenv("WEB_SITE_POOL_TOTAL_SECONDS", raising=False)
     monkeypatch.delenv("WEB_SEARCH_FALLBACK_RESERVE_SECONDS", raising=False)
     assert _provider_call_seconds(_Gateway("fallback")) == 8.0
-    # The ceiling must cover the pool's whole allowance (20s + 4s reserve).
-    assert _provider_call_seconds(_Gateway("browse_sites")) == 25.0
+    # The ceiling must cover the pool's whole allowance plus relay cleanup.
+    assert _provider_call_seconds(_Gateway("browse_sites")) == 53.0
+    assert _provider_call_seconds(_Gateway("browser_first")) == 37.0
+    assert _provider_call_seconds(_Gateway("research")) == 37.0
 
     monkeypatch.setenv("WEB_SITE_POOL_TOTAL_SECONDS", "10")
     monkeypatch.setenv("WEB_SEARCH_FALLBACK_RESERVE_SECONDS", "2")
@@ -764,7 +766,8 @@ def test_recovery_search_explicit_site_never_falls_back(available):
 
 
 @pytest.mark.parametrize("community_status", ["ok", "login_required", "timeout"])
-def test_recovery_community_search_keeps_fallback_provenance(community_status):
+def test_recovery_community_search_keeps_fallback_provenance(community_status, monkeypatch):
+    monkeypatch.setenv("WEB_SITE_POOL_SITE_SECONDS", "24")
     calls, caps = [], []
     community_rows = [{"url": "https://community.example.org/topic"}]
     broad_rows = [{"url": "https://example.org/result"}]
@@ -800,11 +803,11 @@ def test_recovery_community_search_keeps_fallback_provenance(community_status):
     assert calls[0] == ("community", "topic", "community.example.org", 5)
     if community_status == "ok":
         assert calls == [calls[0]]
-        assert caps == [12.0]
+        assert caps == [25.0]
         assert result["results"] == community_rows
     else:
         assert calls[1:] == [("broad", "topic", 5)]
-        assert caps == [12.0, None]
+        assert caps == [25.0, None]
         assert result["results"] == broad_rows
         assert result["community_browser"]["reason"] == community_status
         assert result["providers_attempted"] == ["community_browser", "broad"]

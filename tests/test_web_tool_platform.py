@@ -42,3 +42,28 @@ def test_platform_map_names_the_reader_modes():
 
     assert "audio read mode" in prompt
     assert "PDFs and subtitle files are detected automatically" in prompt
+
+
+def test_compact_map_preserves_keys_and_pages_every_original_direction():
+    from src.llm_spend_guard import serialized_request_chars
+    from src.tools.research_catalog import RESEARCH_CATALOG_TOOL, ResearchCatalog
+
+    full = platform_map_instruction()
+    compact = platform_map_instruction(compact=True)
+    assert serialized_request_chars(compact) < serialized_request_chars(full) // 2
+    assert "platforms" in RESEARCH_CATALOG_TOOL["function"]["parameters"]["properties"]["view"]["enum"]
+    catalog = ResearchCatalog()
+    rows = []
+    offset = 0
+    while offset is not None:
+        page = catalog.inspect({"view": "platforms", "offset": offset})
+        rows.extend(page["items"])
+        offset = page["next_offset"]
+    assert len(rows) >= 156
+    assert ["|".join(row.values()) for row in rows] == full.splitlines()[1:]
+    groups = dict(line.split(": ", 1) for line in compact.splitlines()[1:])
+    for row in rows:
+        assert row["key"] in groups[row["capability"]].split(", ")
+    matched = catalog.inspect({"view": "platforms", "query": "bilibili"})
+    assert any(row["key"] == "bilibili" for row in matched["items"])
+    assert "Respect user scope" in compact and "existing session" in compact

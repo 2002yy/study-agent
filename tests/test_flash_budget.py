@@ -238,3 +238,70 @@ def test_concurrent_connections_cannot_double_use_same_headroom(db):
     with ThreadPoolExecutor(max_workers=5) as pool:
         assert sum(pool.map(try_reserve, range(5))) == 1
     assert guard.experiment_spend()["remaining_micros"] == 4878
+
+
+@pytest.fixture
+def process_budget(monkeypatch):
+    monkeypatch.setenv("LLM_SPEND_CAP_CNY", "4")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    assert not guard.experiment_id()
+
+
+def test_process_flash_reuses_unused_window_only_after_verified_completion(process_budget):
+    for index in range(4):
+        receipt = FlashReceipt()
+        guard.reserve_call(prompt_chars=1000, max_tokens=393216, attempts=1,
+                           model=MODEL, receipt=receipt)
+        with pytest.raises(guard.SpendLimitExceeded):
+            guard.reserve_call(prompt_chars=1000, max_tokens=393216, attempts=1, model=MODEL)
+        receipt.observe(result(ident=f"response-{index}"))
+        receipt.complete(CLIENT)
+        assert guard.spent_cny() == pytest.approx((index + 1) * .000122)
+
+
+def test_process_flash_does_not_credit_replayed_or_obsolete_receipts(process_budget):
+    first, replay = hold(), hold()
+    for receipt in (first, replay):
+        receipt.observe(result())
+        receipt.complete(CLIENT)
+    assert guard.spent_cny() == pytest.approx(.006122)
+    stale = hold()
+    guard.reset_spend()
+    hold()
+    stale.observe(result(ident="stale"))
+    stale.complete(CLIENT)
+    assert guard.spent_cny() == pytest.approx(.006)
+
+
+def test_unverified_process_usage_retries_and_other_prices_keep_hold(process_budget, monkeypatch):
+    for receipt, response in [(hold(), result(usage=None)), (hold(attempts=2), result())]:
+        receipt.observe(response)
+        receipt.complete(CLIENT)
+    assert guard.spent_cny() == pytest.approx(.018)
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "10")
+    other = hold()
+    other.observe(result(ident="another"))
+    other.complete(CLIENT)
+    assert guard.spent_cny() == pytest.approx(.025)
+
+
+def test_process_receipt_overrun_prevents_further_sends(process_budget):
+    receipt = hold()
+    receipt.observe(result(usage={**USAGE, "completion_tokens": 1000, "total_tokens": 1100}))
+    receipt.complete(CLIENT)
+    with pytest.raises(guard.SpendAdmissionRefused, match="cost_upper_bound_invalidated"):
+        hold("second")
+
+
+def test_concurrent_process_receipts_do_not_release_unfinished_holds(process_budget):
+    pending = [hold() for _ in range(12)]
+
+    def settle(item):
+        index, receipt = item
+        receipt.observe(result(ident=f"response-{index}"))
+        receipt.complete(CLIENT)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(settle, enumerate(pending[:10])))
+    assert guard.spent_cny() == pytest.approx(.006 * 2 + .000122 * 10)

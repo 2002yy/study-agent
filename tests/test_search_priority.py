@@ -118,3 +118,34 @@ def test_explicit_fallback_strategy_keeps_its_legacy_order(monkeypatch, provider
 
     assert [name for name, _timeout in calls][0] == "searxng"
     assert "deepseek" not in [name for name, _timeout in calls]
+
+
+@pytest.mark.parametrize("strategy", ["research", "browser_first", "deepseek_first"])
+def test_extension_has_its_own_timeout_and_preserves_fallback(monkeypatch, providers, strategy):
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER_TIMEOUT_SECONDS", "6")
+    monkeypatch.setenv("WEB_SEARCH_TOTAL_TIMEOUT_SECONDS", "8")
+    monkeypatch.setenv("WEB_BROWSE_SEARCH_TIMEOUT_SECONDS", "24")
+    monkeypatch.setenv("WEB_RESEARCH_SEARCH_TOTAL_SECONDS", "36")
+    monkeypatch.setenv("WEB_SEARCH_FALLBACK_RESERVE_SECONDS", "4")
+    monkeypatch.setenv("WEB_DEEPSEEK_SEARCH_ENABLED", "false")
+    now = [100.0]
+    monkeypatch.setattr(tool_gateway.time, "monotonic", lambda: now[0])
+    calls = []
+
+    def slow_browser(query, limit, timeout):
+        calls.append(timeout)
+        now[0] += timeout
+        return [], "browse:timeout"
+
+    def fallback(query, limit, timeout):
+        calls.append(timeout)
+        return [_row("https://example.org/")], ""
+
+    gateway = GeneralWebGateway(search_strategy=strategy)
+    monkeypatch.setattr(gateway, "_search_browse", slow_browser)
+    monkeypatch.setattr(gateway, "_search_searxng", fallback)
+    gateway.search_exact("question", max_results=1)
+    assert calls == [24, 6]
+    calls.clear()
+    gateway.search_exact("question", max_results=1, deadline=now[0] + 12)
+    assert calls == [8, 4]

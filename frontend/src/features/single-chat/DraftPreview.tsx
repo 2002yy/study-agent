@@ -37,8 +37,8 @@ export function DraftPreview({composer, input, suffix, accept, settings}: {
   return <>
     <div ref={mirror} aria-hidden="true" style={{position:"absolute", overflow:"hidden",
       pointerEvents:"none", userSelect:"none", color:"transparent", visibility:clipped ? "hidden" : "visible"}}>
-      {input}<span className={input ? undefined : "draft-touch-preview"}
-        onClick={input ? undefined : accept} style={{color:"#818791"}}>{suffix}</span>
+      {input}<span className={input ? "draft-suffix" : "draft-suffix draft-touch-preview"}
+        onClick={input ? undefined : accept}>{suffix}</span>
     </div>
     <div className="draft-actions" onPointerDown={event => event.preventDefault()}>
       <button type="button" aria-label={"接受补全 " + suffix} onClick={accept}>

@@ -136,6 +136,10 @@ class SqliteDecisionAdmission:
             self._verify_limits(db)
             return self._usage(db)
 
+    def remaining_output_tokens(self) -> int:
+        """Sizing hint only. reserve() still rechecks every cap atomically."""
+        return max(0, self._caps[2] - self.usage().output_tokens)
+
     def reserve(self, request_id: str, prompt_chars: int, output_tokens: int) -> str:
         if (
             not isinstance(request_id, str)

@@ -1101,6 +1101,7 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
             return _binding_payload(
                 [_segment_entry("s1", support=(_support_id(messages),))]
             )
+        seen["writer"] = _prompt_text(_messages(args, kwargs))
         return CANDIDATE
 
     from src.pedagogy.evaluation import SemanticEvaluation
@@ -1119,7 +1120,8 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
         read_memory_bundle=lambda _mode: {},
         retrieve_local_knowledge=lambda *_args, **_kwargs: _FakeRagResult(),
         resolve_web_tools=lambda *args, **kwargs: WebToolTrace(
-            calls=_read_backed_calls()
+            calls=_read_backed_calls(),
+            synthesis_review={"draft": "x" * 35000 + "UNVERIFIED_TAIL"},
         ),
         build_messages=lambda **kwargs: [
             {"role": "system", "content": kwargs.get("rag_context", "")},
@@ -1147,6 +1149,8 @@ def test_policy_path_read_backed_research_turn_still_generates_an_answer(
     assert reply == CANDIDATE
     assert "https://official.example/release" in seen["binder_prompt"]
     audit = _audit(turn)
+    assert "UNVERIFIED_TAIL" in seen["writer"]
+    assert "UNVERIFIED_TAIL" not in seen["binder_prompt"]
     assert audit["phases"]["answer_generation"]["model_calls"] == 1
     assert audit["phases"]["answer_claim_binding"]["outcome"] == "passed"
 
@@ -1538,3 +1542,82 @@ def test_output_limit_marks_a_published_answer_incomplete(
     assert delivery["outcome"] == "partial"
     assert delivery["reason_class"] == "truncation"
     assert delivery["generation_status"] == "output_limit"
+
+@pytest.mark.parametrize("index", [9, 27])
+def test_late_admitted_citation_survives_in_normal_chat(tmp_path, monkeypatch, index):
+    monkeypatch.delenv("RESEARCH_PUBLICATION_MODE", raising=False)
+    calls = tuple(call for i in range(1, index + 1)
+                  for call in _read_backed_calls(f"https://docs.example/item/{i}"))
+    denied = _read_backed_calls("https://denied.example/private")
+    denied[-1]["cross_task"] = True
+    answer = f"发布说明见[原文](https://docs.example/item/{index})。"
+    prompts = []
+
+    def chat_fn(*args, **kwargs):
+        prompts.append(_prompt_text(_messages(args, kwargs)))
+        return answer
+
+    service, repository = _service(
+        tmp_path, chat_fn, web_tools=WebToolTrace(calls=calls + denied), route=_research_route(),
+    )
+    reply, _ = _run_turn(service, repository, _research_command())
+    assert reply == answer
+    assert len(prompts) == 1
+    scope = prompts[0].split("引用范围：", 1)[1]
+    assert f"https://docs.example/item/{index}" in scope
+    from src.application.chat_research_publication import _tool_read_validation_plan
+
+    plan = _tool_read_validation_plan(WebToolTrace(calls=calls + denied), "发布")
+    assert plan and len(plan["evidence_rows"]) == index
+    assert all("denied.example" not in row["url"] for row in plan["evidence_rows"])
+    assert "逐项" in scope and "区间" in scope and "无条件" in scope
+
+
+def test_strict_verification_finds_last_sentence_of_late_page(tmp_path):
+    calls = tuple(call for i in range(1, 28)
+                  for call in _read_backed_calls(f"https://docs.example/notes/{i}"))
+    fact = "精确采样窗口为十七毫秒，前提是连续采样。"
+    calls[-1]["result"]["content"] = "普通背景说明。" * 2400 + fact
+    seen = []
+
+    def chat_fn(*args, **kwargs):
+        if kwargs.get("task_name") == "answer_claim_binding":
+            seen.append(_prompt_text(_messages(args, kwargs)))
+            return _binding_payload([_segment_entry("s1", support=("tool_read_27",))])
+        return fact
+
+    service, repository = _service(
+        tmp_path, chat_fn, web_tools=WebToolTrace(calls=calls), route=_research_route(),
+    )
+    reply, _ = _run_turn(service, repository, _research_command())
+    assert len(seen) == 1 and "[tool_read_27]" in seen[0] and fact in seen[0]
+    assert "普通背景说明。" * 100 not in seen[0]
+    assert reply == fact
+
+def test_resume_after_eight_fresh_reads_only_includes_admitted_history():
+    from src.application.chat_research_publication import _tool_read_validation_plan
+
+    fresh = tuple(call for i in range(8) for call in _read_backed_calls(f"https://news.example/{i}"))
+    history = tuple({**call, "resumed": True} for path in ("admitted", "unselected", "unrelated")
+                    for call in _read_backed_calls(f"https://history.example/{path}"))
+    history[-1]["cross_task"] = True
+    trace = WebToolTrace(
+        calls=fresh, resume_calls=history, evidence_calls=(history[1], history[-1]),
+    )
+    plan = _tool_read_validation_plan(trace, "发布")
+    assert plan
+    urls = [row["url"] for row in plan["evidence_rows"]]
+    assert urls == [f"https://news.example/{i}" for i in range(8)] + ["https://history.example/admitted"]
+
+@pytest.mark.parametrize(("statement", "source"), [
+    ("队列长度必须 >= 50。", "队列长度必须 <= 50。"),
+    ("温度为 20 度。", "温度为 -20 度。"),
+    ("阈值是 15。", "阈值是 1.5。"),
+    ("区间为 [2, 5]。", "区间为 [2, 5)。"),
+    ("增幅为 50。", "增幅为 50%。"),
+])
+def test_literal_support_preserves_quantitative_conditions(statement, source):
+    from src.application.answer_claim_binder import claim_grounded_in_text
+
+    assert not claim_grounded_in_text(statement, source)
+    assert claim_grounded_in_text(source.rstrip("。"), source)
