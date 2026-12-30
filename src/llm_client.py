@@ -1190,23 +1190,32 @@ def run_tool_loop(
                 return evidence
             raise
         autonomous = task_name == "autonomous_research"
+        room = None
+        if model_sized and context_budget is not None:
+            try:
+                from src.context_material import input_room
+
+                room = input_room(occupied=(wire_tools, context), reserve_cny=spend_reserve_cny)
+            except Exception as exc:
+                if stop_state is not None:
+                    stop_state["context_compression_error"] = f"{type(exc).__name__}: {exc}"
         wire_messages = (
-            research_messages(transcript, state_indexes, projected) if autonomous else list(transcript)
+            research_messages(
+                transcript, state_indexes, projected,
+                snippet_budget=room // 4 if room is not None else None,
+            ) if autonomous else list(transcript)
         )
         if context_budget is not None:
             try:
                 working_limit = int(context_budget)
-                if model_sized:
-                    from src.context_material import input_room
+                if room is not None:
                     from src.llm_context import transcript_chars
 
-                    room = input_room(occupied=(wire_tools, context), reserve_cny=spend_reserve_cny)
-                    if room is not None:
-                        wire_size = _prompt_chars(wire_messages)
-                        if wire_size > room:
-                            working_limit = min(
-                                working_limit, max(1, transcript_chars(wire_messages) * room // wire_size),
-                            )
+                    wire_size = _prompt_chars(wire_messages)
+                    if wire_size > room:
+                        working_limit = min(
+                            working_limit, max(1, transcript_chars(wire_messages) * room // wire_size),
+                        )
                 stats = compress_working_context(
                     wire_messages,
                     completed_rounds=_round,
@@ -1246,6 +1255,34 @@ def run_tool_loop(
                     if model_sized:
                         from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
 
+                        # Give the model a decision point before the hard stop.
+                        # Price a comparable planning + draft pair, not the
+                        # maximum Flash output (which can fill any balance).
+                        available = remaining - spend_reserve_cny
+                        if evidence and not media_messages and 2 * reservation_cny(
+                            prompt_chars=prompt_chars + TRANSPORT_REQUEST_OVERHEAD_CHARS,
+                            max_tokens=4096, attempts=1,
+                        ) > available:
+                            hint = {
+                                "role": "user",
+                                "content": (
+                                    "Research budget is tight. If material claims are supported, "
+                                    "return RESEARCH_COMPLETE: now (RESEARCH_READY: with the grounded "
+                                    "draft during draft review). Otherwise pursue only the highest-impact "
+                                    "gap using existing leads first, or report a concrete blocker. "
+                                    "Do not repeat searches or visible passages."
+                                ),
+                            }
+                            hinted = _request_prompt_upper(
+                                {**request_shape, "messages": [*wire_messages, hint]},
+                                provider_profile=provider_profile,
+                            )
+                            if reservation_cny(
+                                prompt_chars=hinted + TRANSPORT_REQUEST_OVERHEAD_CHARS,
+                                max_tokens=512, attempts=1,
+                            ) <= available:
+                                wire_messages.append(hint)
+                                prompt_chars = hinted
                         output_tokens = flash_output_tokens(remaining - spend_reserve_cny, prompt_chars)
                         prompt_chars += TRANSPORT_REQUEST_OVERHEAD_CHARS
                     worst_next = reservation_cny(

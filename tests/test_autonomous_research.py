@@ -432,6 +432,23 @@ def test_duplicate_search_is_refused_without_spending_search_budget():
     assert budget.snapshot()["searches"] == 2
 
 
+def test_duplicate_search_returns_only_unattempted_leads_from_the_same_route():
+    def execute(name, args):
+        if name == "web_read":
+            return {"ok": False, "error": "blocked"}
+        site = args.get("site_key", "broad")
+        return {"status": "ok", "results": [{"url": f"https://example.org/{site}/{i}"} for i in range(5)]}
+
+    gate = _budget_for(execute)
+    gate("web_search", {"query": "Release notes", "site_key": "github"})
+    gate("web_search", {"query": "Release notes"})
+    gate("web_read", {"url": "https://example.org/broad/0"})
+    result = gate("web_search", {"query": "release   NOTES"})
+    assert result["status"] == "duplicate" and not result["results"]
+    assert result["unread_candidates"] == ["https://example.org/broad/1", "https://example.org/broad/2"]
+    assert gate.snapshot()["searches"] == 2
+
+
 def test_duplicate_successful_read_reuses_the_existing_body():
     executed: list[str] = []
 

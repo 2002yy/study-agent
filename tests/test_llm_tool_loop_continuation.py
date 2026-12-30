@@ -217,6 +217,35 @@ def test_flash_research_fits_the_ledger_and_preserves_final_answer_reserve(monke
     assert stop["reason"] == "spend_reserve"
 
 
+@pytest.mark.parametrize("remaining,expected", [(0.5, False), (0.26, True), (0.205, False)])
+def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, remaining, expected):
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    client = _Client([_tool_call(), _text_only("RESEARCH_COMPLETE: supported")])
+    _install(monkeypatch, client)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: remaining if client.calls else .5)
+    stop = {}
+    run_tool_loop(
+        [{"role": "user", "content": "research"}],
+        tools=_tools(), execute_tool=lambda *_: {"status": "ok", "results": []},
+        task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0,
+    )
+    assert "budget is tight" not in str(client.requests[0])
+    if remaining == .205:
+        assert client.calls == 1 and stop["reason"] == "spend_reserve"
+        return
+    req = client.requests[1]
+    assert ("budget is tight" in str(req["messages"])) is expected
+    shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
+    size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
+
+
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
     client = _Client([_tool_call(), _text_only()])
     _install(monkeypatch, client)

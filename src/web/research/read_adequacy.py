@@ -20,6 +20,7 @@ authority.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -57,6 +58,20 @@ READ_UNUSABLE = "unusable"
 READ_USABLE = "usable"
 
 
+def is_verification_shell(text: str) -> bool:
+    """Match a short standalone interstitial, including its waiting state."""
+    if len(text) > 512:
+        return False
+    compact = "".join(text.split())
+    return bool(re.fullmatch(
+        r"(?:[a-zA-Z0-9.-]+)?正在进行安全验证[。…]*"
+        r"本网站使用安全服务防护恶意自动程序[。.]?"
+        r"在验证您不是自动程序期间[，,]?将显示此页面[。.]?"
+        r"(?:验证成功[。.]?)?(?:正在等待[a-zA-Z0-9.-]+响应[。.…]*)?",
+        compact,
+    ))
+
+
 def _truthy(value: Any) -> bool:
     return value is True or str(value).strip().lower() in {"1", "true", "yes"}
 
@@ -84,7 +99,7 @@ def classify_reader_result(result: Mapping[str, Any] | None) -> ReadAdequacy:
     lowered = text.lower()
     if any(marker in lowered for marker in JS_SHELL_MARKERS):
         return ReadAdequacy(shape=JS_SHELL_SHAPE, chars=chars, adequate=False)
-    if any(marker in lowered for marker in ANTI_BOT_MARKERS):
+    if is_verification_shell(text) or any(marker in lowered for marker in ANTI_BOT_MARKERS):
         return ReadAdequacy(shape=ANTI_BOT_SHAPE, chars=chars, adequate=False)
     if chars < SHORT_CHAR_THRESHOLD:
         return ReadAdequacy(shape=SHORT_DOC_SHAPE, chars=chars, adequate=False)

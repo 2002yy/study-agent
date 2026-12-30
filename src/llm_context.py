@@ -9,7 +9,8 @@ This implementation stays deterministic:
 * autonomous research removes superseded states and duplicate passages
   on the wire without changing the source transcript;
 * lossy compression is used only after crossing the caller's budget;
-* the most recent rounds keep their results verbatim;
+* the most recent rounds keep their read bodies. An explicit snippet
+  budget can shorten search previews while preserving candidate identities;
 * older tool results become a stable summary (url, status, size, digest-sized
   excerpt) that still answers "what did this call return";
 * identity and usability fields (source_id, read_id, kind, answer eligibility,
@@ -76,6 +77,7 @@ class ResearchDraft:
 def research_messages(
     transcript: list[dict[str, Any]], state_indexes: Sequence[int],
     projected: dict[tuple[str, str], str],
+    *, snippet_budget: int | None = None,
 ) -> list[dict[str, Any]]:
     """Trim redundant input, preserving the tool protocol and original trace."""
     from src.web.answer_evidence import normalize_evidence_text
@@ -97,6 +99,9 @@ def research_messages(
         elif row.get("role") == "tool":
             tools.append((row, names.get(str(row.get("tool_call_id")))))
     seen: set[tuple[str, str, str]] = set()
+    prefixes: dict[tuple[str, str], str] = {}
+    searches = []
+    snippet_chars = 0
     for row, name in reversed(tools):
         if name not in ("web_search", "web_read", "research_recall"):
             continue
@@ -116,6 +121,13 @@ def research_messages(
                 result.pop("ranked_urls")
             if urls:
                 result.pop("merge_traces", None)
+            if snippet_budget is not None:
+                searches.append((row, result))
+                snippet_chars += sum(
+                    len(json.dumps(item["snippet"], ensure_ascii=True))
+                    for item in candidates if isinstance(item, dict) and isinstance(item.get("snippet"), str)
+                )
+                continue
         else:
             url = result.get("url")
             read_id = result.get("read_id")
@@ -129,13 +141,25 @@ def research_messages(
             passage = projected.get((url, read_id))
             if passage and normalize_evidence_text(body) in passage:
                 reference = "draft_evidence"
-            elif key in seen:
+            elif key in seen or (
+                result.get("preview") and prefixes.get((url, read_id), "").startswith(body)
+            ):
                 reference = "later_tool_result"
             else:
                 seen.add(key)
+                if name == "research_recall" and result.get("offset") == 0:
+                    prefixes[url, read_id] = body
                 continue
             result.pop("content")
             result["content_reference"] = reference
+        row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    # Spend scarce input on bodies before candidate snippets. Retain every
+    # title, URL and provider error, even in the most recent search batch.
+    for row, result in searches:
+        if snippet_budget is not None and snippet_chars > snippet_budget:
+            for item in result["results"]:
+                if isinstance(item, dict) and isinstance(item.get("snippet"), str) and len(item["snippet"]) > 200:
+                    item["snippet"] = item["snippet"][:200] + "…"
         row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return messages
 
