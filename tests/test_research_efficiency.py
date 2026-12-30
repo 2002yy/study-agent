@@ -114,6 +114,22 @@ def test_remove_preview_only_when_later_recall_contains_it_for_same_read():
     assert json.loads(before[1]["content"])["content"] == "first"
 
 
+def test_local_find_keeps_latest_page_and_does_not_merge_different_scopes():
+    from src.tools.research_find import find_passages
+
+    read = {"source_id": "S01", "read_id": "R01", "content": "word " * 100}
+    args = {"query": "word", "limit": 1}
+    first = find_passages([read], args)
+    second = find_passages([read], {**args, "offset": 1})
+    private = find_passages([{**read, "cross_task": True}], args)
+    raw = [row for page in (first, second, private, first) for row in tool("research_find", page)]
+    wire = research_messages(raw, [], {})
+    results = [json.loads(row["content"]) for row in wire if row["role"] == "tool"]
+    assert "items" not in results[0] and results[0]["content_reference"] == "later_tool_result"
+    assert results[0]["next_offset"] == 1 and results[1:] == [second, private, first]
+    assert json.loads(raw[1]["content"]) == first
+
+
 def test_tight_input_prefers_bodies_and_preserves_candidate_identity_and_diagnostics():
     row = {"url": "https://example.org/doc", "title": "Release", "snippet": "示例" * 500}
     original = {"results": [row], "provider_errors": ["timeout"]}

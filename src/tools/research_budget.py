@@ -1181,7 +1181,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
         result = row.get("result")
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
+        if not (name in {"web_search", "web_read", "research_recall", "research_find", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
             continue
         if result.get("status") in {"duplicate", "budget_exhausted", "pending"}:
             continue
@@ -1194,6 +1194,14 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
                 for item in result.get("results") or []
                 if isinstance(item, dict)
             })
+        elif name == "research_find":
+            # The same literal may yield a different page after more reads.
+            # Changing a limit without changing the hits is not progress.
+            route = json.dumps([
+                str(arguments.get(key) or "").strip().casefold()
+                for key in ("query", "source_id", "read_id")
+            ])
+            outcome = (result.get("total"), result.get("next_offset"), result.get("items"))
         elif name == "research_visual_note" and result.get("ok"):
             # Rephrasing an observation of the same images does not advance the search.
             route = json.dumps(sorted(set(arguments.get("frame_ids") or [])))

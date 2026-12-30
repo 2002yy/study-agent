@@ -99,11 +99,12 @@ def research_messages(
         elif row.get("role") == "tool":
             tools.append((row, names.get(str(row.get("tool_call_id")))))
     seen: set[tuple[str, str, str]] = set()
+    find_pages: set[str] = set()
     prefixes: dict[tuple[str, str], str] = {}
     searches = []
     snippet_chars = 0
     for row, name in reversed(tools):
-        if name not in ("web_search", "web_read", "research_recall"):
+        if name not in ("web_search", "web_read", "research_recall", "research_find"):
             continue
         try:
             result = json.loads(row["content"])
@@ -111,7 +112,17 @@ def research_messages(
             continue
         if not isinstance(result, dict):
             continue
-        if name == "web_search":
+        if name == "research_find":
+            # Keep the latest complete match page. An identical query can
+            # return new hits or different eligibility after a fresh read.
+            if result.get("ok") is not True or not result.get("items"):
+                continue
+            if row["content"] not in find_pages:
+                find_pages.add(row["content"])
+                continue
+            result.pop("items")
+            result["content_reference"] = "later_tool_result"
+        elif name == "web_search":
             # Ranking traces are for audit. Keep candidates and failures.
             candidates = result.get("results")
             if not isinstance(candidates, list):

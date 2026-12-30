@@ -520,6 +520,39 @@ def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monke
     assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
 
 
+def test_repeating_local_lookups_uses_existing_stall_boundary(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(12)])
+    _install(monkeypatch, client)
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=object(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research a missing phrase", research_intent=True)
+
+    assert trace.stop_reason == "repeated_routes" and client.calls == 7
+    assert "No new matches from local lookup" in str(client.requests[2]["messages"])
+    assert not service.traces[-1][1]["continuity"]["research_stop"]["model_declared_sufficient"]
+
+
+def test_new_local_match_pages_and_changed_results_are_progress():
+    from src.tools.research_budget import research_route_signatures
+    from src.tools.research_find import find_passages
+
+    reads = [{"read_id": "R01", "source_id": "S01", "content": "abc abc"}]
+
+    def lookup(**args):
+        return {"name": "research_find", "arguments": args, "result": find_passages(reads, args)}
+
+    calls = [lookup(query="abc"), lookup(query=" ABC ", limit=12)]
+    assert len(research_route_signatures(calls)) == 1
+    calls.extend([lookup(query="abc", limit=1), lookup(query="abc", offset=1)])
+    assert len(research_route_signatures(calls)) == 3
+    reads.append({"read_id": "R02", "source_id": "S02", "content": "abc"})
+    calls.append(lookup(query="abc"))
+    assert len(research_route_signatures(calls)) == 4
+
+
 def test_long_research_state_retains_latest_read_and_next_action():
     from src.tools.web_agent import build_research_state
 

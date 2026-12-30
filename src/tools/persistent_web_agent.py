@@ -922,7 +922,7 @@ class _AutonomousExecution:
         retrieval_round = any(
             row.get("name") not in {
                 "research_tasks", "research_coverage", "research_catalog",
-                "research_find", "research_result", "video_timeline",
+                "research_result", "video_timeline",
                 "research_read_submit", "research_read_cancel",
             }
             and not (
@@ -931,7 +931,8 @@ class _AutonomousExecution:
             )
             for row in recent_calls if isinstance(row, dict)
         )
-        if paths - self.last_round_paths:
+        new_paths = paths - self.last_round_paths
+        if new_paths:
             self.repeated_rounds = 0
         elif retrieval_round:
             self.repeated_rounds += 1
@@ -984,7 +985,14 @@ class _AutonomousExecution:
                 "Choose an independent source or finish with explicit gaps if further "
                 "reads would not help. Never treat snippets as read evidence."
             )
-        if warning:
+        local_find = any(row.get("name") == "research_find" for row in recent_calls if isinstance(row, dict))
+        if local_find and not new_paths:
+            warning += (
+                " No new matches from local lookup. Reuse the visible results or use next_offset "
+                "only if more matches are needed. If the missing fact requires a new source, "
+                "choose one permitted original or state the blocker."
+            )
+        elif warning and not local_find:
             warning += (
                 " Check research_catalog(view='candidates', status='unread') for other relevant pages. "
                 "Use research_find to locate missing details in existing reads. "
