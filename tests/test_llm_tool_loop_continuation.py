@@ -819,3 +819,42 @@ def test_refused_visual_request_never_authorizes_frame_notes_or_retries(monkeypa
     assert not workspace.note({
         "frame_ids": [FRAME], "observation": "guess", "uncertainty": "unknown",
     })["ok"]
+
+
+def test_price_conflict_survives_autonomous_loop_compression_for_the_next_decision(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    urls = ["https://example.org/old", "https://news.example.net/new"]
+    pages = {
+        urls[0]: "2025-03-01 X9 标准版定价 18.88万元。" + "旧版说明。" * 800,
+        urls[1]: "2026-04-01 内容由AI生成 X9 后驱标准版 16.88万元。" + "新版说明。" * 800,
+    }
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "ok", "results": [{"title": "X9", "url": url} for url in urls]}
+
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": pages[url]}
+
+    monkeypatch.setenv("WEB_TOOL_WORKING_CONTEXT_CHARS", "8000")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "6")
+    client = _Client([
+        _tool_call(), *[_tool_call("web_read", '{"url":"' + url + '"}') for url in urls],
+        _tool_call("research_catalog", '{"view":"reads"}'),
+        _tool_call("research_catalog", '{"view":"candidates"}'),
+        _tool_call("web_search", '{"query":"X9 manufacturer current price"}'),
+    ])
+    _install(monkeypatch, client)
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    agent.resolve("X9 价格怎么选？", research_intent=True)
+    assert len(client.requests) == 6
+    messages = client.requests[-1]["messages"]
+    state = next(m["content"] for m in messages if m["role"] == "user" and "Price checks" in m["content"])
+    assert "AI-label" in state and "match editions" in state
+    assert "旧版说明" not in state and "新版说明" not in state
+    sent = [m["content"] for m in messages if m["role"] == "tool"]
+    assert any("cached_passage" in item and "18.88" in item for item in sent)
+    assert any("cached_passage" in item and "16.88" in item for item in sent)
+    assert any(t["function"]["name"] == "web_search" for t in client.requests[-1]["tools"])

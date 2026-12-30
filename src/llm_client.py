@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 
 from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
-from src.llm_context import ResearchDraft, compress_working_context, research_messages
+from src.llm_context import ResearchDraft, compress_working_context, research_messages, restore_passages
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
 from src.llm_vision import has_image_parts, request_prompt_upper, visual_tool_message
@@ -510,6 +510,28 @@ def _prompt_chars(messages: list[dict]) -> int:
     ASCII escaping counts non-ASCII text and structured content conservatively.
     """
     return len(json.dumps(messages, ensure_ascii=True, sort_keys=True, default=str))
+
+
+def _decision_hint(available: float, cost: float, limits: list[int]) -> str:
+    """A planning estimate only. The send still needs its own reservation."""
+    if cost <= 0 or available <= 0:
+        return ""
+    count = min([int(available / cost), *limits])
+    if count < 1:
+        estimate = "Only a shorter decision fits at this input size after answer reserve. "
+    else:
+        estimate = (
+            f"Estimate including now: ~{count} comparable decision(s) at this input size "
+            "and 4096 output tokens each, after answer reserve. Actual costs vary. "
+        )
+    if count > 1:
+        return estimate + "Choose whether to check a gap, change sources or finish."
+    return (
+        "Research budget is tight. " + estimate
+        + "If material claims are supported, return RESEARCH_COMPLETE: now (RESEARCH_READY: "
+        "with the grounded draft during draft review). Otherwise verify the most material "
+        "gap, switch sources or report a blocker. Avoid repeated full reads."
+    )
 
 
 def _request_prompt_upper(payload: dict[str, Any], *, provider_profile: str | None) -> int:
@@ -1162,11 +1184,13 @@ def run_tool_loop(
         media_messages: list[dict[str, Any]] = []
         context = ""
         projected: dict[tuple[str, str], str] = {}
+        passages: dict[tuple[str, str], tuple[int, str]] = {}
         try:
             if request_context_provider is not None:
                 extra = request_context_provider(list(evidence))
                 if isinstance(extra, ResearchDraft):
                     context, projected = extra.text, extra.projected
+                    passages = extra.passages
                 else:
                     context = extra or ""
             if request_media_provider is not None:
@@ -1233,6 +1257,9 @@ def run_tool_loop(
         if context:
             wire_messages.append({"role": "user", "content": context})
         wire_messages.extend(media_messages)
+        without_passages = wire_messages
+        if autonomous and passages and not media_messages:
+            wire_messages = restore_passages(wire_messages, passages)
         if spend_reserve_cny > 0 or model_sized:
             # Keep enough money for the final answer. Compress first: a
             # compressed transcript can make the next call cheap enough to
@@ -1255,32 +1282,33 @@ def run_tool_loop(
                     if model_sized:
                         from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
 
-                        # Give the model a decision point before the hard stop.
-                        # Price a comparable planning + draft pair, not the
-                        # maximum Flash output (which can fill any balance).
                         available = remaining - spend_reserve_cny
-                        if evidence and not media_messages and 2 * reservation_cny(
-                            prompt_chars=prompt_chars + TRANSPORT_REQUEST_OVERHEAD_CHARS,
-                            max_tokens=4096, attempts=1,
-                        ) > available:
-                            hint = {
-                                "role": "user",
-                                "content": (
-                                    "Research budget is tight. If material claims are supported, "
-                                    "return RESEARCH_COMPLETE: now (RESEARCH_READY: with the grounded "
-                                    "draft during draft review). Otherwise pursue only the highest-impact "
-                                    "gap using existing leads first, or report a concrete blocker. "
-                                    "Do not repeat searches or visible passages."
-                                ),
-                            }
+
+                        def decision_cost(chars: int, tokens: int) -> float:
+                            return reservation_cny(
+                                prompt_chars=chars + TRANSPORT_REQUEST_OVERHEAD_CHARS,
+                                max_tokens=tokens, attempts=1,
+                            )
+
+                        # Optional excerpts cannot deny an otherwise affordable turn.
+                        if wire_messages is not without_passages and decision_cost(prompt_chars, 512) > available:
+                            wire_messages = without_passages
+                            request_shape["messages"] = wire_messages
+                            prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
+                        if evidence and not media_messages:
+                            limits = []
+                            if max_model_calls is not None:
+                                limits.append(max_model_calls - total_model_calls())
+                            if max_rounds is not None:
+                                limits.append(max_rounds - _round)
+                            hint = {"role": "user", "content": _decision_hint(
+                                available, decision_cost(prompt_chars, 4096), limits,
+                            )}
                             hinted = _request_prompt_upper(
                                 {**request_shape, "messages": [*wire_messages, hint]},
                                 provider_profile=provider_profile,
                             )
-                            if reservation_cny(
-                                prompt_chars=hinted + TRANSPORT_REQUEST_OVERHEAD_CHARS,
-                                max_tokens=512, attempts=1,
-                            ) <= available:
+                            if hint["content"] and decision_cost(hinted, 512) <= available:
                                 wire_messages.append(hint)
                                 prompt_chars = hinted
                         output_tokens = flash_output_tokens(remaining - spend_reserve_cny, prompt_chars)
