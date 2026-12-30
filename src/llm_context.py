@@ -353,7 +353,7 @@ def transcript_chars(transcript: Sequence[dict[str, Any]]) -> int:
     return sum(len(str(message.get("content") or "")) for message in transcript)
 
 
-def _summarize(content: str, excerpt_chars: int) -> str:
+def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False) -> str:
     try:
         payload = json.loads(content)
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -371,15 +371,20 @@ def _summarize(content: str, excerpt_chars: int) -> str:
     }
     results = payload.get("results")
     if isinstance(results, list):
+        # Old search batches already have a searchable local index. Leave a
+        # direct lead and the count, without displacing original passages.
+        limit = 1 if catalog_search else 5
         summary["results"] = [
             {
                 "title": str(item.get("title") or "")[:120],
                 "url": str(item.get("url") or item.get("link") or "")[:300],
             }
-            for item in results[:5]
+            for item in results[:limit]
             if isinstance(item, dict)
         ]
         summary["results_total"] = len(results)
+        if catalog_search and len(results) > limit:
+            summary["content_reference"] = "research_catalog"
     entries = payload.get("entries")
     if isinstance(entries, list):
         # Directory listings are an index, not evidence: keep the newest names
@@ -467,6 +472,7 @@ def compress_working_context(
     keep_rounds: int = 2,
     per_result_chars: int = 700,
     state_indexes: Sequence[int] = (),
+    catalog: bool = False,
 ) -> dict[str, int]:
     """Compress in place; returns before/after sizes for diagnostics."""
 
@@ -479,13 +485,16 @@ def compress_working_context(
         if 0 <= index < len(transcript):
             transcript[index]["content"] = STATE_NOTE
     cutoff = max(0, completed_rounds - max(1, keep_rounds))
+    indexed = {id(row) for row, name in _tool_rows(transcript) if name == "web_search"} if catalog else set()
     compressed = 0
     for index, message in enumerate(transcript):
         if message.get("role") != "tool":
             continue
         if tags[index] > cutoff or _is_compressed(message.get("content")):
             continue
-        message["content"] = _summarize(str(message.get("content") or ""), per_result_chars)
+        message["content"] = _summarize(
+            str(message.get("content") or ""), per_result_chars, catalog_search=id(message) in indexed,
+        )
         compressed += 1
     # A run with many long pages can still exceed the budget after one pass.
     # Keep the metadata and drop the excerpt rather than growing the request.

@@ -183,6 +183,8 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
             trace.attempted.add(key)
             if arguments.get("url"):
                 trace.attempted.add(_state_url_key(str(arguments["url"])))
+            if entry.get("cross_task"):
+                result = {**result, "cross_task": True}
             trace.reads.append((key, _state_domain(url), outcome, reason, result))
     return trace
 
@@ -241,7 +243,7 @@ def build_research_state(
     lines.append(_STATE_UNTRUSTED_NOTE)
     if question:
         priority = (
-            prioritize_sources(question, trace.reads, unread)
+            prioritize_sources(question, trace.reads, unread, trace.searches)
             if allow_read and (allow_search or unread) and not _OFFICIAL_ONLY.search(question) else ""
         )
         if priority:
