@@ -32,7 +32,9 @@ def _community(domain: str) -> bool:
 
 
 _GOV = re.compile(r"(?:^|\.)(?:gov|gov\.cn|gov\.uk|gov\.au|go\.jp|gouv\.fr)$")
-_REPRINT = re.compile(r"转载|转自|据.{1,15}报道|来源[：:]|reprinted|republished|syndicated", re.I)
+_REPRINT = re.compile(r"转载|转自|据.{1,15}报道|reprinted|republished|syndicated", re.I)
+_ISSUER = re.compile(r"发文机关\s*[|：:]\s*([^|\r\n]{2,80})")
+_SOURCE = re.compile(r"来源\s*[：:]\s*([^\s|]{0,100})")
 _NOTICE = re.compile(r"公告|公报|通告|召回通知|press release|release notes|advisory", re.I)
 _USER_PAGE = re.compile(r"/(?:community|koubei|forums?|discussion[s]?|comments?|bbs|posts?)(?:/|$)", re.I)
 
@@ -46,13 +48,20 @@ def publisher_lead(url: str, title: str, snippet: str, terms: set[str]) -> tuple
     if _community(host) or _USER_PAGE.search(parsed.path) or host.split(".")[0] in {"club", "bbs", "forum"}:
         return 0, "community"
     text = (title + " " + snippet[:600]).lower()
-    if _REPRINT.search(text):
+    # Government Q&A pages often credit the issuing agency in their own
+    # source field. A quoted regulation does not make the Q&A an announcement.
+    government = _GOV.search(host)
+    issuer = _ISSUER.search(text) if government else None
+    credits = _SOURCE.findall(text)
+    if _REPRINT.search(text) or (credits and (not issuer or any(
+        credit != issuer[1].strip() for credit in credits
+    ))):
         return 0, "reprint"
     words = set(re.findall(r"[a-z0-9]+", text))
     if not any(term in words if term.isascii() else term in text for term in terms):
         return 0, ""
-    if _GOV.search(host):
-        return 4, "government notice" if _NOTICE.search(text) else "government"
+    if government:
+        return 4, "government notice" if _NOTICE.search(title) else "government"
     # A match between the host and publisher name is a reason to inspect
     # authorship, not a trust grant. Do not match a brand in an arbitrary subdomain.
     labels = host.split(".")

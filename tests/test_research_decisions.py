@@ -110,6 +110,26 @@ def test_prior_read_cannot_close_a_new_search_gap_at_the_same_url():
     assert g("research_catalog", {"view": "candidates", "status": "unread"})["total"] == 1
 
 
+def test_drive_away_tax_lead_distinguishes_self_credit_from_external_attribution():
+    url = "https://city.tax.gov.cn/answer"
+    issuer = "市税务局"
+    title = "新能源汽车车辆购置税政策如何调整？"
+
+    def hint(source, question=QUESTION, extra=""):
+        g = gate(question)
+        g.seed_catalog([search({
+            "url": url, "title": title,
+            "snippet": f"发文机关 | {issuer} | 发布时间 2026-01-16 来源：{source}\n{extra}根据有关公告规定",
+        })], same_question=True)
+        return g.catalog_summary(suggest_read=True)
+
+    assert "city.tax.gov.cn (government)" in hint(issuer)
+    assert "city.tax.gov.cn" not in hint("地方日报")
+    assert "city.tax.gov.cn" not in hint(issuer, extra="转载")
+    assert "city.tax.gov.cn" not in hint(issuer, question="选购 X9 摄像头")
+    assert "city.tax.gov.cn" not in hint(issuer, question="仅参考社区，" + QUESTION)
+
+
 def test_catalog_snippet_exact_paging_without_network_read_or_new_evidence():
     g = gate(QUESTION)
     g.seed_catalog([search({"url": URL, "title": "X9", "snippet": RAW})], same_question=True)

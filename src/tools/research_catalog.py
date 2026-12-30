@@ -105,12 +105,15 @@ class ResearchCatalog:
     """Compact search and read navigation metadata, rebuilt from real calls."""
 
     def __init__(self, question: str = "") -> None:
+        from src.tools.research_decisions import drive_away
         from src.web.link_discovery import question_terms
 
         self._terms: set[str] = set()
         if not _LIMITED.search(question):
             self._terms = question_terms(question)
             self._terms.update(re.findall(r"(?<![a-z0-9])[a-z]\d(?![a-z0-9])", question.lower()))
+            if drive_away(question):
+                self._terms.add("购置税")
         self.searches: list[dict[str, Any]] = []
         self.candidates: dict[str, dict[str, Any]] = {}
         self.read_attempts: dict[str, dict[str, Any]] = {}
