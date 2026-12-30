@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_decisions import DecisionChecks
+from src.tools.research_total import research_total
 from src.tools.research_find import find_passages
 from src.tools.research_passages import PassageIndex
 from src.tools.research_structured import StructuredArchive
@@ -991,7 +992,8 @@ class AutonomousToolBudget:
             with self._lock:
                 self._video_timeline.record(name, result)
             return result
-        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result", "video_timeline"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog",
+                    "research_find", "research_result", "research_total", "video_timeline"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -1004,6 +1006,8 @@ class AutonomousToolBudget:
                     "error": f"research_budget_exhausted:{reason}",
                     "budget": self.snapshot(),
                 }
+            if name == "research_total":
+                return research_total(arguments) if self._checks.vehicle else {"ok": False, "error": "not_enabled"}
             if name == "research_recall":
                 return self._recall(arguments)
             if name == "research_coverage":

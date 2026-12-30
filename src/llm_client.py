@@ -18,6 +18,7 @@ from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import (
     ResearchDraft, compress_working_context, research_messages, restore_passages, shorten_search_previews,
+    recent_recall_passages, visible_read_hint,
 )
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
@@ -1263,7 +1264,13 @@ def run_tool_loop(
         without_passages = wire_messages
         if autonomous and passages and not media_messages:
             wire_messages = restore_passages(wire_messages, passages)
-        if spend_reserve_cny > 0 or model_sized:
+        samples = (
+            recent_recall_passages(transcript, passages)
+            if autonomous and not projected and not media_messages and context_budget is not None else {}
+        )
+        size_request = spend_reserve_cny > 0 or model_sized
+        unmetered = not size_request
+        if size_request:
             # Keep enough money for the final answer. Compress first: a
             # compressed transcript can make the next call cheap enough to
             # continue, and the old order stopped research before that saving.
@@ -1274,6 +1281,7 @@ def run_tool_loop(
                 from src.llm_spend_guard import remaining_budget_cny, reservation_cny
 
                 remaining = remaining_budget_cny()
+                unmetered = remaining is None
                 if remaining is not None:
                     request_shape: dict[str, Any] = {
                         "messages": wire_messages,
@@ -1312,22 +1320,39 @@ def run_tool_loop(
                             wire_messages = shorten_search_previews(without_passages, 0) if autonomous else without_passages
                             request_shape["messages"] = wire_messages
                             prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
+                        # Only spend spare room on recently recalled text. Preserve
+                        # a full decision if affordable, otherwise at least 2048 tokens.
+                        hint_floor = 512
+                        if samples and decision_cost(prompt_chars, 2048) <= available:
+                            sampled = restore_passages(wire_messages, samples)
+                            if sampled is not wire_messages:
+                                sample_size = _request_prompt_upper(
+                                    {**request_shape, "messages": sampled}, provider_profile=provider_profile,
+                                )
+                                floor = 4096 if decision_cost(prompt_chars, 4096) <= available else 2048
+                                if decision_cost(sample_size, floor) <= available:
+                                    wire_messages, prompt_chars, hint_floor = sampled, sample_size, floor
                         if evidence and not media_messages:
                             limits = []
                             if max_model_calls is not None:
                                 limits.append(max_model_calls - total_model_calls())
                             if max_rounds is not None:
                                 limits.append(max_rounds - _round)
-                            hint = {"role": "user", "content": _decision_hint(
+                            estimate = _decision_hint(
                                 available, decision_cost(prompt_chars, 4096), limits,
-                            )}
-                            hinted = _request_prompt_upper(
-                                {**request_shape, "messages": [*wire_messages, hint]},
-                                provider_profile=provider_profile,
                             )
-                            if hint["content"] and decision_cost(hinted, 512) <= available:
-                                wire_messages.append(hint)
-                                prompt_chars = hinted
+                            visible = visible_read_hint(wire_messages)
+                            options = ((estimate + "\n" + visible).strip(), estimate, visible)
+                            for note in dict.fromkeys(options):
+                                hint = {"role": "user", "content": note}
+                                hinted = _request_prompt_upper(
+                                    {**request_shape, "messages": [*wire_messages, hint]},
+                                    provider_profile=provider_profile,
+                                )
+                                if note and decision_cost(hinted, hint_floor) <= available:
+                                    wire_messages.append(hint)
+                                    prompt_chars = hinted
+                                    break
                         output_tokens = flash_output_tokens(remaining - spend_reserve_cny, prompt_chars)
                         prompt_chars += TRANSPORT_REQUEST_OVERHEAD_CHARS
                     worst_next = reservation_cny(
@@ -1340,6 +1365,10 @@ def run_tool_loop(
                         return evidence
             except Exception:  # noqa: BLE001 - headroom is advisory
                 pass
+        if unmetered and autonomous and evidence and not media_messages:
+            wire_messages = restore_passages(wire_messages, samples)
+            if visible := visible_read_hint(wire_messages):
+                wire_messages.append({"role": "user", "content": visible})
         round_timeout = timeout
         if deadline is not None:
             remaining = max(0.0, deadline - clock())

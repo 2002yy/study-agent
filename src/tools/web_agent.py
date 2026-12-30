@@ -12,6 +12,7 @@ from src.env_config import env_int as _env_int
 from src.env_config import env_flag as _env_flag
 from src.llm_client import ModelProfile, run_tool_loop
 from src.news.url_normalizer import canonicalize_url, document_identity
+from src.tools.research_decisions import price_query_hint
 from src.tools.research_priorities import prioritize_sources
 from src.web.answer_evidence import assemble_answer_evidence
 from src.web.query_normalizer import normalize_web_query
@@ -227,6 +228,10 @@ def build_research_state(
         )
         if priority:
             lines.append(priority)
+        if allow_search and allow_read and trace.searches:
+            year = int(normalize_web_query(question).as_of_date[:4])
+            if bias := price_query_hint(question, evidence, year):
+                lines.append(bias)
         lines.extend(_route_feedback(trace, question, allow_search, allow_read, bool(priority)))
         if trace.duplicate_queries:
             lines.append(

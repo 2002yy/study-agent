@@ -39,6 +39,8 @@ from src.tools.research_budget import (
     research_route_signatures,
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
+from src.tools.research_decisions import drive_away
+from src.tools.research_total import RESEARCH_TOTAL_TOOL
 from src.llm_context import ResearchDraft
 from src.tools.research_deferred_reads import DeferredReads, deferred_tools
 from src.tools.research_find import RESEARCH_FIND_TOOL
@@ -309,6 +311,8 @@ Rules:
   versions and total costs. Record unresolved tradeoffs in research_coverage.
   If the uncertainty crosses a threshold, give conditional choices. Never
   silently turn an approximate target into a hard limit.
+  For current purchase decisions, first check permitted current issuer listings
+  without guessing a year or price. Preserve user-specified dates and limits.
 - Do not invent extra rules, minimum source counts, or restrictions the user did
   not ask for. Use the user's scope and the evidence you actually read.
 - When a URL carries a version, release tag, branch or commit, record it. State a
@@ -940,7 +944,7 @@ class _AutonomousExecution:
         retrieval_round = any(
             row.get("name") not in {
                 "research_tasks", "research_coverage", "research_catalog",
-                "research_result", "video_timeline",
+                "research_result", "research_total", "video_timeline",
                 "research_read_submit", "research_read_cancel",
             }
             and not (
@@ -1702,6 +1706,7 @@ class PersistentWebToolAgent(WebToolAgent):
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
             _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
             RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL, VIDEO_TIMELINE_TOOL,
+            *([RESEARCH_TOTAL_TOOL] if drive_away(user_input) else []),
             *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
             *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
         ]

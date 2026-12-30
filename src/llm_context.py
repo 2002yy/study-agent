@@ -25,6 +25,7 @@ does not lose evidence.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -47,6 +48,7 @@ _SUMMARY_KEYS = (
     "full_chars",
     "read_usable",
     "answer_eligible",
+    "cross_task",
     "content_kind",
     "chars",
     "chars_total",
@@ -75,6 +77,17 @@ class ResearchDraft:
     passages: dict[tuple[str, str], tuple[int, str]] = field(default_factory=dict)
 
 
+def _eligible_read(message: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        result = json.loads(message["content"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (not isinstance(result, dict) or result.get("ok") is not True or result.get("cross_task")
+            or result.get("answer_eligible") is False or result.get("read_usable") is False):
+        return None
+    return result
+
+
 def restore_passages(
     messages: list[dict[str, Any]], passages: dict[tuple[str, str], tuple[int, str]],
 ) -> list[dict[str, Any]]:
@@ -86,12 +99,8 @@ def restore_passages(
     for i, message in enumerate(messages):
         if message.get("role") != "tool":
             continue
-        try:
-            result = json.loads(message["content"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if (not isinstance(result, dict) or result.get("ok") is not True or result.get("cross_task")
-                or result.get("answer_eligible") is False or result.get("read_usable") is False):
+        result = _eligible_read(message)
+        if result is None:
             continue
         key = str(result.get("url") or ""), str(result.get("read_id") or "")
         if key not in pending:
@@ -103,6 +112,8 @@ def restore_passages(
             del pending[key]
         else:
             targets[key] = i, result
+    if not pending.keys() & targets.keys():
+        return messages
     wire = list(messages)
     for key, (start, text) in pending.items():
         if key in targets:
@@ -127,6 +138,72 @@ def _tool_rows(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str
         elif row.get("role") == "tool":
             tools.append((row, names.get(str(row.get("tool_call_id")))))
     return tools
+
+
+def recent_recall_passages(
+    transcript: list[dict[str, Any]], priority: dict[tuple[str, str], tuple[int, str]],
+) -> dict[tuple[str, str], tuple[int, str]]:
+    """Keep short samples of explicit recalls, never beyond what was returned."""
+    recent: dict[tuple[str, str], tuple[int, str]] = {}
+    for row, name in reversed(_tool_rows(transcript)):
+        if name != "research_recall":
+            continue
+        data = _eligible_read(row)
+        if data is None:
+            continue
+        start, body = data.get("offset"), data.get("content")
+        key = str(data.get("url") or ""), str(data.get("read_id") or "")
+        if (not key[0] or not re.fullmatch(r"R[0-9]{1,8}", key[1]) or key in priority
+                or type(start) is not int or start < 0 or not isinstance(body, str) or not body.strip()):
+            continue
+        recent.setdefault(key, (start, body[:240]))
+        if len(recent) == 6:
+            break
+    return recent
+
+
+def visible_read_hint(messages: list[dict[str, Any]]) -> str:
+    """Index literal text left on this request, never the hydrated archive."""
+    spans: dict[str, list[tuple[int, int]]] = {}
+    draft = set()
+    for row, name in reversed(_tool_rows(messages)):
+        if name not in {"web_read", "research_recall"}:
+            continue
+        data = _eligible_read(row)
+        if data is None:
+            continue
+        rid = data.get("read_id")
+        if not isinstance(rid, str) or not re.fullmatch(r"R[0-9]{1,8}", rid):
+            continue
+        if rid not in spans and len(spans) >= 10:
+            continue
+        if data.get("content_reference") == "draft_evidence":
+            draft.add(rid)
+            spans.setdefault(rid, [])
+        body = data.get("excerpt" if data.get("_compressed") else "content")
+        pieces = [(data.get("offset", 0 if name == "web_read" else None), body)]
+        pin = data.get("cached_passage")
+        if isinstance(pin, dict):
+            pieces.append((pin.get("offset"), pin.get("text")))
+        for start, text in pieces:
+            if type(start) is int and 0 <= start < 10**9 and isinstance(text, str) and text.strip():
+                spans.setdefault(rid, []).append((start, start + len(text)))
+    entries = []
+    for rid, ranges in spans.items():
+        merged: list[tuple[int, int]] = []
+        for left, right in sorted(ranges):
+            if merged and left <= merged[-1][1]:
+                left, end = merged.pop()
+                right = max(end, right)
+            merged.append((left, right))
+        labels = [f"{a}:{b}" for a, b in merged[:3]]
+        if rid in draft:
+            labels.append("draft")
+        entries.append(f"{rid}=" + ",".join(labels))
+    if not entries:
+        return ""
+    return ("Visible now (partial index, start:end exclusive, draft=excerpt in draft): "
+            + " ".join(entries) + ". Reuse these. Recall missing offsets or recheck if needed.")
 
 
 def shorten_search_previews(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
@@ -374,6 +451,8 @@ def compress_working_context(
 
 
 __all__ = [
+    "visible_read_hint",
+    "recent_recall_passages",
     "shorten_search_previews",
     "ResearchDraft",
     "research_messages",
