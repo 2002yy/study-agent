@@ -317,6 +317,27 @@ def test_flash_compresses_earlier_results_as_serialized_room_shrinks(monkeypatch
     assert json.loads(earlier["content"])["_compressed"]
     assert json.loads(current["content"])["content"] == "证据" * 1000
 
+def test_flash_trims_large_search_before_summarizing_the_latest_read(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.context_material.input_room", lambda **_: 12000)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    search = _tool_call("a", "https://a.example")
+    search.function.name = "web_search"
+    client = FakeCompletions([
+        _message([search]), _message([_tool_call("b", "https://b.example")]), _message(),
+    ])
+    results = iter([
+        {"status": "ok", "results": [{"url": "https://b.example", "snippet": "字" * 3000}]},
+        {"ok": True, "content": "actual body" * 200},
+    ])
+    evidence = _run(monkeypatch, client, lambda *_: next(results), task_name="autonomous_research",
+                    context_budget=60000)
+    sent, read = [json.loads(row["content"]) for row in _tool_messages(client.requests[-1])]
+    assert sent["results"][0]["snippet"] == "字" * 200 + "…"
+    assert read["content"] == "actual body" * 200
+    assert evidence[0]["result"]["results"][0]["snippet"] == "字" * 3000
+
+
 def test_autonomous_request_keeps_latest_state_and_strips_search_audit_only(monkeypatch):
     calls = [_tool_call("a", "https://a.example"), _tool_call("b", "https://b.example")]
     for call in calls:

@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 from src.news.url_normalizer import canonicalize_url
+from src.web.research.read_adequacy import is_verification_shell
 
 
 def _public_url(value: object) -> str:
@@ -146,6 +147,10 @@ def _trusted_call_pairs(
             if result.get("requested_url") and result["requested_url"] != requested_url:
                 continue
             if not isinstance(content, str) or not content.strip():
+                continue
+            if is_verification_shell(content):
+                # Older checkpoints may have marked this waiting page usable.
+                # Neither its body nor its outgoing links establish evidence.
                 continue
             projected["url"] = url
             trusted.append((index, call))
@@ -616,6 +621,8 @@ def admit_tool_evidence(
             reason = "empty_content"
         elif result.get("answer_eligible") is False:
             reason = "not_answer_eligible"
+        elif is_verification_shell(str(result.get("content") or result.get("readme") or "")):
+            reason = "verification_shell"
         elif result.get("requested_url") and str(
             result["requested_url"]
         ) != (_public_url(arguments.get("url")) or str(result["requested_url"])):

@@ -554,7 +554,7 @@ class AutonomousToolBudget:
                         self._search_queries.add(key)
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
-                    self._catalog.record(name, arguments, result)
+                    self._catalog.record(name, arguments, {**result, "read_usable": False})
                 elif current and name.startswith("github_"):
                     call["result"] = self._structured.record(name, arguments, result)
 
@@ -650,8 +650,8 @@ class AutonomousToolBudget:
         result["preview"] = True
         result["full_chars"] = len(content)
         result["recall_hint"] = (
-            f"Preview only. Use research_recall(read_id={read_id}) for the "
-            "full stored body."
+            f"Preview [0:{limit}]. Use research_find for a specific detail or "
+            f"research_recall(read_id={read_id}, offset={limit}) to continue."
         )
 
     def hydrate_calls(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1068,10 +1068,13 @@ class AutonomousToolBudget:
                 "error": f"{reason}: identical request is already running; retry only if needed after its result.",
             }
         if reason == "duplicate_query":
+            with self._lock:
+                leads = self._catalog.unread_for_search(arguments)
             return {
                 "ok": False,
                 "status": "duplicate",
                 "reason": "duplicate_query",
+                **({"unread_candidates": leads} if leads else {}),
                 "error": (
                     "duplicate_query: this exact query already ran. Change the "
                     "keywords, language or site_key, or read an unread candidate."

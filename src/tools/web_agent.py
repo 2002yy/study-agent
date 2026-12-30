@@ -12,6 +12,7 @@ from src.env_config import env_int as _env_int
 from src.env_config import env_flag as _env_flag
 from src.llm_client import ModelProfile, run_tool_loop
 from src.news.url_normalizer import canonicalize_url, document_identity
+from src.tools.research_priorities import prioritize_sources
 from src.web.answer_evidence import assemble_answer_evidence
 from src.web.query_normalizer import normalize_web_query
 from src.web.read_budget import MAX_MEDIA_START_SECONDS, MEDIA_SECONDS, read_budget_seconds
@@ -81,8 +82,11 @@ def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
 @dataclass
 class _ResearchTrace:
     searches: list[tuple[str, int]] = field(default_factory=list)
+    duplicate_queries: int = 0
+    recalled: list[str] = field(default_factory=list)
     search_busy: list[str] = field(default_factory=list)
     candidates: dict[str, tuple[str, str]] = field(default_factory=dict)
+    snippets: dict[str, str] = field(default_factory=dict)
     # Keep ordered attempts, including repeat reads of one document.
     reads: list[tuple[str, str, str, str, dict[str, Any]]] = field(default_factory=list)
     attempted: set[str] = field(default_factory=set)
@@ -106,7 +110,17 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
         result = entry.get("result") or {}
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if name == "web_search":
+        if name == "research_recall" and result.get("ok") and not result.get("cross_task"):
+            read_id = str(result.get("read_id") or "")
+            start, end = result.get("offset"), result.get("end_offset")
+            if (re.fullmatch(r"R[0-9]+", read_id) and type(start) is int
+                    and type(end) is int and 0 <= start < end):
+                trace.recalled.append(f"{read_id}[{start}:{end}]")
+        elif name == "web_search":
+            if result.get("reason") == "duplicate_query":
+                # No new retrieval. Keep the last real candidates and site.
+                trace.duplicate_queries += 1
+                continue
             rows = result.get("results") or []
             trace.last_site = str(arguments.get("site_key") or "").strip()
             trace.tried_sites.add(trace.last_site)
@@ -129,6 +143,8 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
                     continue
                 key = _state_url_key(url)
                 trace.last_candidates.add(key)
+                if row.get("snippet") and key not in trace.snippets:
+                    trace.snippets[key] = str(row["snippet"])[:300]
                 if key in trace.candidates:
                     trace.duplicates += 1
                 else:
@@ -194,7 +210,10 @@ def build_research_state(
         else:
             read_unusable.setdefault(key, (domain, reason))
 
-    unread = [(title, _state_domain(url)) for title, url in trace.unread()]
+    unread = [
+        (title, _state_domain(url), trace.snippets.get(key, ""))
+        for key, (title, url) in trace.candidates.items() if key not in trace.attempted
+    ]
     if not trace.searches and not trace.reads and not trace.candidates:
         return ""
 
@@ -202,7 +221,25 @@ def build_research_state(
     lines = [f"[research_state] next round {next_round}{suffix}"]
     lines.append(_STATE_UNTRUSTED_NOTE)
     if question:
-        lines.extend(_route_feedback(trace, question, allow_search, allow_read))
+        priority = (
+            prioritize_sources(question, trace.reads, unread)
+            if allow_read and (allow_search or unread) and not _OFFICIAL_ONLY.search(question) else ""
+        )
+        if priority:
+            lines.append(priority)
+        lines.extend(_route_feedback(trace, question, allow_search, allow_read, bool(priority)))
+        if trace.duplicate_queries:
+            lines.append(
+                f"Skipped {trace.duplicate_queries} duplicate searches. Reuse the existing results "
+                "below or check research_catalog(view='searches') before changing route."
+            )
+        if trace.recalled:
+            recent = list(dict.fromkeys(reversed(trace.recalled)))[:5]
+            lines.append(
+                "Already recalled (end exclusive): " + ", ".join(recent)
+                + ". Reuse visible text. Use research_find for a missing detail, "
+                "or next_offset for unseen text. Recall again only if needed after compression."
+            )
     if read_ok:
         lines.append(
             "read_ok: "
@@ -232,7 +269,7 @@ def build_research_state(
         )
     if unread:
         lines.append(f"seen_unread: {len(unread)}")
-        for title, domain in unread[:_STATE_UNREAD_LIMIT]:
+        for title, domain, _ in unread[:_STATE_UNREAD_LIMIT]:
             lines.append(f"- {title} ({domain or 'unknown'})")
     lines.append(
         f"totals: {len(trace.searches)} searches, {len(read_ok)} usable read identities, "
@@ -320,6 +357,7 @@ _COMMUNITY_SEARCH_KEYS = frozenset(
 
 def _route_feedback(
     trace: _ResearchTrace, question: str, allow_search: bool, allow_read: bool,
+    prioritize_originals: bool = False,
 ) -> list[str]:
     """Suggest a different route to the planner. Never issue a request here."""
     usable: set[str] = set()
@@ -346,9 +384,9 @@ def _route_feedback(
     ]
     if comments:
         lines.append(f"Discussion: {comments} reply records, partial; separate user reports from verified facts.")
-        if next_pages - trace.attempted and allow_read and not _OFFICIAL_ONLY.search(question):
+        if next_pages - trace.attempted and allow_read and not prioritize_originals and not _OFFICIAL_ONLY.search(question):
             lines.append("If the answer still depends on replies, check unread discussion_next in research_catalog.")
-    if not allow_read or not trace.searches or _OFFICIAL_ONLY.search(question):
+    if prioritize_originals or not allow_read or not trace.searches or _OFFICIAL_ONLY.search(question):
         return lines
     engines = enabled_browser_engines()
     if not engines:

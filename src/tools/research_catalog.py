@@ -177,6 +177,25 @@ class ResearchCatalog:
                          "read_id": read_id},
                     )
 
+    def unread_for_search(self, arguments: dict[str, Any]) -> list[str]:
+        """Recover leads after compression without reissuing a completed search."""
+        attempted = {canonicalize_url(row["url"]) for row in self.read_attempts.values()}
+        query = _text(arguments.get("query"), 1000).casefold()
+        site = _text(arguments.get("site_key"), 100).casefold()
+        urls = []
+        for key, item in self.candidates.items():
+            if key in attempted or len(item["url"]) > 500:
+                continue
+            if any(
+                origin["kind"] == "search" and origin["query"].casefold() == query
+                and origin["site_key"].casefold() == site
+                for origin in item["origins"]
+            ):
+                urls.append(item["url"])
+                if len(urls) == 2:
+                    break
+        return urls
+
     def inspect(self, arguments: dict[str, Any], *, room: int | None = None) -> dict[str, Any]:
         view = arguments.get("view")
         if view == "platforms":

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from src.web.browse_search import _execute
+from src.web.research.read_adequacy import is_verification_shell
 from src.web.tool_evidence import _public_url
 
 #: Below this many characters a successful static read is treated as a shell
@@ -360,9 +361,10 @@ def _payload(
     value: dict[str, Any], final: str, limit: int,
     *, include_discussion: bool, max_comments: int,
 ) -> dict[str, Any]:
-    if value.get("challenge"):
+    body = _tidy(str(value.get("text") or ""))
+    if value.get("challenge") or is_verification_shell(body):
         return _failure(final, "browse_challenge", "the page asked for a human check")
-    text = _tidy(str(value.get("text") or ""))[:limit]
+    text = body[:limit]
     if value.get("login") and len(text) < SHORT_READ_CHARS:
         return _failure(final, "browse_login_wall", "the page requires a login")
     if len(text) < 80:
