@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +15,8 @@ import pytest
 from src.news import article_fetcher as af
 from src.web import safe_http as sh, system_proxy as proxy
 from src.web.tool_gateway import GeneralWebGateway
+
+_DEFAULT_RESOLVER = type(sh._RESOLVER_TUNNEL)
 
 
 @pytest.fixture(autouse=True)
@@ -180,6 +184,92 @@ def _mock_resolver(monkeypatch, answers):
 
 _PUBLIC = b'{"Status":0,"Answer":[{"type":1,"data":"1.1.1.1"}]}'
 _EMPTY = b'{"Status":0,"Answer":[]}'
+
+
+def test_one_stalled_relay_response_does_not_block_another_public_host(monkeypatch):
+    resolver = _DEFAULT_RESOLVER()
+    monkeypatch.setattr(sh, "_RESOLVER_TUNNEL", resolver)
+    entered, release = threading.Event(), threading.Event()
+
+    class Answers(threading.local):
+        def __next__(self):
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(4)
+            if getattr(self, "answered", False):
+                return _EMPTY
+            self.answered = True
+            return _PUBLIC
+
+    _, sessions = _mock_resolver(monkeypatch, Answers())
+    with ThreadPoolExecutor(2) as pool:
+        slow = pool.submit(sh.resolve_public_ips, "slow.example")
+        assert entered.wait(2)
+        try:
+            fast = pool.submit(sh.resolve_public_ips, "fast.example")
+            assert fast.result(timeout=1) == ["1.1.1.1"]
+        finally:
+            release.set()
+        assert slow.result(timeout=2) == ["1.1.1.1"]
+    assert len(sessions) == 2
+    for conn in sessions:
+        conn.set_tunnel.assert_called_once_with("doh.example", 443)
+
+
+@pytest.mark.parametrize("deadline,expected", [(None, [10, 4]), (107, [7, 1])])
+def test_slow_connect_borrows_only_from_same_dual_stack_budget(monkeypatch, deadline, expected):
+    now = [100.0]
+    seen = []
+
+    def read(url, relay, timeout):
+        seen.append(timeout)
+        if url.endswith("type=A"):
+            now[0] += 6
+            return _PUBLIC
+        assert url.endswith("type=AAAA")
+        return _EMPTY
+
+    monkeypatch.setattr(sh._RESOLVER_TUNNEL, "read", read)
+    monkeypatch.setattr(proxy.time, "monotonic", lambda: now[0])
+    assert sh.resolve_public_ips("cold.example", deadline=deadline) == ["1.1.1.1"]
+    assert seen == expected
+
+
+def test_exhausted_relay_pair_cannot_admit_only_the_first_address_family(monkeypatch):
+    now = [100.0]
+
+    def read(url, relay, timeout):
+        assert url.endswith("type=A")
+        now[0] += 10
+        return _PUBLIC
+
+    monkeypatch.setattr(sh._RESOLVER_TUNNEL, "read", read)
+    monkeypatch.setattr(proxy.time, "monotonic", lambda: now[0])
+    with pytest.raises(ValueError, match="dns_timeout"):
+        sh.resolve_public_ips("slow.example")
+    assert not sh._DOH_CACHE
+
+
+def test_resolver_capacity_wait_counts_against_deadline_and_releases_after_failure(monkeypatch):
+    resolver = proxy.ResolverPool()
+    idle = resolver._idle
+    taken = [idle.get_nowait() for _ in range(4)]
+    args = ("https://doh.example/resolve?type=A", ("127.0.0.1", 9002))
+    with pytest.raises(TimeoutError):
+        resolver.read(*args, 0.01)
+    tunnel = taken.pop()
+    idle.put_nowait(tunnel)
+    read = Mock(side_effect=[ConnectionError, _PUBLIC])
+    monkeypatch.setattr(tunnel, "read", read)
+    clock = iter([0, 3, 4, 5, 9, 9])
+    monkeypatch.setattr(proxy, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(TimeoutError):
+        resolver.read(*args, 2)
+    read.assert_not_called()
+    with pytest.raises(ConnectionError):
+        resolver.read(*args, 2)
+    read.assert_called_once_with(*args, 1)
+    assert resolver.read(*args, 2) == _PUBLIC
 
 
 def test_reuse_verified_resolver_until_proxy_changes_or_socket_closes(monkeypatch):

@@ -56,7 +56,7 @@ def _raise_safe(reason: str) -> NoReturn:
 
 _DOH_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _DOH_CACHE_MAX = 128
-_RESOLVER_TUNNEL = system_proxy.ResolverTunnel()
+_RESOLVER_TUNNEL = system_proxy.ResolverPool()
 _DNS_STATS = {"queries": 0, "cache_hits": 0, "doh_failures": 0, "seconds": 0.0}
 
 
@@ -105,14 +105,20 @@ def _doh_lookup(host: str, doh: str, *, deadline: float | None = None) -> list[s
                 relay = system_proxy.local_https_proxy(name)
             if relay is None:
                 opener = build_opener(ProxyHandler(system_proxy.windows_settings(name)))
+        # A cold proxy CONNECT may consume most of the first query. Share the
+        # original two five-second allowances across both mandatory families.
+        relay_deadline = started + 10.0 if relay is not None else None
         answers: list[str] = []
         for rtype in ("A", "AAAA"):
-            req_timeout = 5.0
+            req_timeout = 5.0 if relay_deadline is None else relay_deadline - _time.monotonic()
             if deadline is not None:
-                req_timeout = min(req_timeout, deadline - _time.monotonic())
-                if req_timeout <= 0:
+                left = deadline - _time.monotonic()
+                if left <= 0:
                     raise ValueError("deadline_exhausted")
+                req_timeout = min(req_timeout, left)
             try:
+                if req_timeout <= 0:
+                    raise TimeoutError
                 url = doh + ("&" if "?" in doh else "?") + urlencode({"name": host, "type": rtype})
                 if relay is not None:
                     body = _RESOLVER_TUNNEL.read(url, relay, req_timeout)
