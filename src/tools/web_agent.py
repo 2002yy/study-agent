@@ -84,7 +84,7 @@ def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
 class _ResearchTrace:
     searches: list[tuple[str, int]] = field(default_factory=list)
     duplicate_queries: int = 0
-    recalled: list[str] = field(default_factory=list)
+    recalled: list[tuple[str, int, int]] = field(default_factory=list)
     search_busy: list[str] = field(default_factory=list)
     candidates: dict[str, tuple[str, str]] = field(default_factory=dict)
     snippets: dict[str, str] = field(default_factory=dict)
@@ -100,6 +100,22 @@ class _ResearchTrace:
         return [row for key, row in self.candidates.items() if key not in self.attempted]
 
 
+def _recall_history(ranges: list[tuple[str, int, int]]) -> str:
+    """Total overlap against the union, including nested and shifted repeats."""
+    ends: dict[str, int] = {}
+    repeated = 0
+    for rid, start, end in sorted(ranges):
+        last = ends.get(rid, 0)
+        repeated += max(0, min(end, last) - start)
+        ends[rid] = max(last, end)
+    recent = list(dict.fromkeys(reversed(ranges)))[:12]
+    labels = ", ".join(f"{rid}[{a}:{b}]" for rid, a, b in recent)
+    return (
+        f"Already recalled (history, end exclusive): {labels}. {repeated} chars repeated. "
+        "Reuse visible text. For missing facts use research_find, next_offset or a targeted recheck."
+    )
+
+
 def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
     """Shared facts only; progress display and completion own their policies."""
     trace = _ResearchTrace()
@@ -111,12 +127,14 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
         result = entry.get("result") or {}
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if name == "research_recall" and result.get("ok") and not result.get("cross_task"):
+        if (name == "research_recall" and result.get("ok") and not result.get("cross_task")
+                and not entry.get("cross_task") and result.get("answer_eligible") is not False
+                and result.get("read_usable") is not False):
             read_id = str(result.get("read_id") or "")
             start, end = result.get("offset"), result.get("end_offset")
             if (re.fullmatch(r"R[0-9]+", read_id) and type(start) is int
                     and type(end) is int and 0 <= start < end):
-                trace.recalled.append(f"{read_id}[{start}:{end}]")
+                trace.recalled.append((read_id, start, end))
         elif name == "web_search":
             if result.get("reason") == "duplicate_query":
                 # No new retrieval. Keep the last real candidates and site.
@@ -239,12 +257,7 @@ def build_research_state(
                 "below or check research_catalog(view='searches') before changing route."
             )
         if trace.recalled:
-            recent = list(dict.fromkeys(reversed(trace.recalled)))[:5]
-            lines.append(
-                "Already recalled (end exclusive): " + ", ".join(recent)
-                + ". Reuse visible text. Use research_find for a missing detail, "
-                "or next_offset for unseen text. Recall again only if needed after compression."
-            )
+            lines.append(_recall_history(trace.recalled))
     if read_ok:
         lines.append(
             "read_ok: "

@@ -18,7 +18,7 @@ from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import (
     ResearchDraft, compress_working_context, research_messages, restore_passages, shorten_search_previews,
-    recent_recall_passages, visible_read_hint,
+    compact_review_history, recent_recall_passages, visible_read_hint,
 )
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
@@ -1083,6 +1083,7 @@ def run_tool_loop(
     ) = None,
     max_continuations: int | None = 2,
     spend_reserve_cny: float = 0.0,
+    research_question: str = "",
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict[str, Any]]:
     """Run an OpenAI-compatible function-call loop and return tool evidence.
@@ -1227,10 +1228,14 @@ def run_tool_loop(
             except Exception as exc:
                 if stop_state is not None:
                     stop_state["context_compression_error"] = f"{type(exc).__name__}: {exc}"
+        # Keep originals local to this request. Each price tier takes its own
+        # window from source, never a new prefix of a previously cut excerpt.
+        originals: dict[tuple[int, int], str] = {}
         wire_messages = (
             research_messages(
                 transcript, state_indexes, projected,
                 snippet_budget=room // 4 if room is not None else None,
+                question=research_question, originals=originals,
             ) if autonomous else list(transcript)
         )
         if context_budget is not None:
@@ -1305,8 +1310,11 @@ def run_tool_loop(
                         # Spend disposable preview space before sacrificing original
                         # passages. Never borrow from the answer reservation.
                         if autonomous and evidence and not media_messages and decision_cost(prompt_chars, 4096) > available:
+                            full_wire = wire_messages
                             for limit in (120, 48, 0):
-                                smaller = shorten_search_previews(wire_messages, limit)
+                                smaller = shorten_search_previews(
+                                    full_wire, limit, question=research_question, originals=originals,
+                                )
                                 size = _request_prompt_upper(
                                     {**request_shape, "messages": smaller}, provider_profile=provider_profile,
                                 )
@@ -1316,10 +1324,30 @@ def run_tool_loop(
                                     prompt_chars = size
                                 if decision_cost(prompt_chars, 2048) <= available:
                                     break
+                        has_catalog = any(
+                            t.get("function", {}).get("name") == "research_catalog" for t in wire_tools
+                        )
+                        if autonomous and evidence and not media_messages and decision_cost(prompt_chars, 2048) > available:
+                            review = compact_review_history(wire_messages, catalog=has_catalog)
+                            review = restore_passages(review, passages)
+                            size = _request_prompt_upper(
+                                {**request_shape, "messages": review}, provider_profile=provider_profile,
+                            )
+                            if size < prompt_chars:
+                                wire_messages, prompt_chars = review, size
+                                request_shape["messages"] = review
                         if passages and not media_messages and decision_cost(prompt_chars, 512) > available:
-                            wire_messages = shorten_search_previews(without_passages, 0) if autonomous else without_passages
-                            request_shape["messages"] = wire_messages
-                            prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
+                            fallback = without_passages
+                            if autonomous:
+                                fallback = compact_review_history(
+                                    shorten_search_previews(fallback, 0), catalog=has_catalog,
+                                )
+                            size = _request_prompt_upper(
+                                {**request_shape, "messages": fallback}, provider_profile=provider_profile,
+                            )
+                            if size < prompt_chars:
+                                wire_messages, prompt_chars = fallback, size
+                                request_shape["messages"] = fallback
                         # Only spend spare room on recently recalled text. Preserve
                         # a full decision if affordable, otherwise at least 2048 tokens.
                         hint_floor = 512
@@ -1332,6 +1360,7 @@ def run_tool_loop(
                                 floor = 4096 if decision_cost(prompt_chars, 4096) <= available else 2048
                                 if decision_cost(sample_size, floor) <= available:
                                     wire_messages, prompt_chars, hint_floor = sampled, sample_size, floor
+                        headroom = available
                         if evidence and not media_messages:
                             limits = []
                             if max_model_calls is not None:
@@ -1359,7 +1388,15 @@ def run_tool_loop(
                                     wire_messages.append(hint)
                                     prompt_chars = hinted
                                     break
-                        output_tokens = flash_output_tokens(remaining - spend_reserve_cny, prompt_chars)
+                            # Protect one follow-up at this input size plus a
+                            # modest tool result, only when both calls fit.
+                            # A draft, the last allowed turn and the answer keep
+                            # their own allowances. Reprice on every real send.
+                            if not context and min(limits, default=2) > 1:
+                                review_cost = decision_cost(prompt_chars + 4096, 2048)
+                                if decision_cost(prompt_chars, 4096) + review_cost <= available:
+                                    headroom -= review_cost
+                        output_tokens = flash_output_tokens(headroom, prompt_chars)
                         prompt_chars += TRANSPORT_REQUEST_OVERHEAD_CHARS
                     worst_next = reservation_cny(
                         prompt_chars=prompt_chars,

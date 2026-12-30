@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from src.research_snippets import SnippetFocus, search_query
+
 STATE_NOTE = "【早期研究状态已由最新状态块替代】"
 _SUMMARY_KEYS = (
     "ok",
@@ -123,21 +125,25 @@ def restore_passages(
     return wire
 
 
-def _tool_rows(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str | None]]:
+def _tool_pairs(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     # Tool IDs are scoped to one assistant turn.
-    names: dict[str, str] = {}
+    functions: dict[str, dict[str, Any]] = {}
     tools = []
     for row in messages:
         if row.get("role") == "assistant":
-            names = {
-                call["id"]: call["function"].get("name")
+            functions = {
+                call["id"]: call["function"]
                 for call in (row.get("tool_calls") or ())
                 if isinstance(call, dict) and isinstance(call.get("id"), str)
                 and isinstance(call.get("function"), dict)
             }
         elif row.get("role") == "tool":
-            tools.append((row, names.get(str(row.get("tool_call_id")))))
+            tools.append((row, functions.get(str(row.get("tool_call_id")), {})))
     return tools
+
+
+def _tool_rows(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str | None]]:
+    return [(row, fn.get("name")) for row, fn in _tool_pairs(messages)]
 
 
 def recent_recall_passages(
@@ -208,11 +214,15 @@ def visible_read_hint(messages: list[dict[str, Any]], *, compact: bool = False) 
             + " ".join(entries) + ". Reuse these. Recall missing offsets or recheck if needed.")
 
 
-def shorten_search_previews(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+def shorten_search_previews(
+    messages: list[dict[str, Any]], limit: int, *, question: str = "",
+    originals: dict[tuple[int, int], str] | None = None,
+) -> list[dict[str, Any]]:
     """Reduce only discovery snippets on a disposable copy. Preserve links, reads and explicit recalls."""
-    wire = [dict(row) for row in messages]
-    for row, name in _tool_rows(wire):
-        if name != "web_search":
+    wire = list(messages)
+    positions = {id(row): i for i, row in enumerate(messages)}
+    for row, fn in _tool_pairs(messages):
+        if fn.get("name") != "web_search":
             continue
         try:
             result = json.loads(row["content"])
@@ -221,37 +231,40 @@ def shorten_search_previews(messages: list[dict[str, Any]], limit: int) -> list[
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             continue
         changed = False
-        for item in result["results"]:
+        focus = SnippetFocus(search_query(fn), question)
+        for i, item in enumerate(result["results"]):
             text = item.get("snippet") if isinstance(item, dict) else None
             if isinstance(text, str) and len(text) > limit:
                 if limit:
-                    item["snippet"] = text[:limit] + "…"
+                    original = originals.get((id(row), i), text) if originals else text
+                    item["snippet"] = focus.excerpt(original, limit)
                 else:
                     item.pop("snippet")
                 changed = True
         if changed:
-            row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            wire[positions[id(row)]] = {**row, "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
     return wire
 
 
 def research_messages(
     transcript: list[dict[str, Any]], state_indexes: Sequence[int],
     projected: dict[tuple[str, str], str],
-    *, snippet_budget: int | None = None,
+    *, snippet_budget: int | None = None, question: str = "",
+    originals: dict[tuple[int, int], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Trim redundant input, preserving the tool protocol and original trace."""
     from src.web.answer_evidence import normalize_evidence_text
 
     stale = set(state_indexes[:-1])
     messages = [dict(row) for i, row in enumerate(transcript) if i not in stale]
-    tools = _tool_rows(messages)
-    seen: set[tuple[str, str, str]] = set()
+    tools = _tool_pairs(messages)
+    later_ranges: dict[tuple[str, str], list[tuple[int, str]]] = {}
     find_pages: set[str] = set()
-    prefixes: dict[tuple[str, str], str] = {}
     searches = []
     previews: set[tuple[str, str]] = set()
     snippet_chars = 0
-    for row, name in reversed(tools):
+    for row, fn in reversed(tools):
+        name = fn.get("name")
         if name not in ("web_search", "web_read", "research_recall", "research_find"):
             continue
         try:
@@ -290,7 +303,7 @@ def research_messages(
                     item.pop("snippet")
                 previews.add((link, snippet))
             if snippet_budget is not None:
-                searches.append((row, result))
+                searches.append((row, result, search_query(fn)))
                 snippet_chars += sum(
                     len(json.dumps(item["snippet"], ensure_ascii=True))
                     for item in candidates if isinstance(item, dict) and isinstance(item.get("snippet"), str)
@@ -305,29 +318,33 @@ def research_messages(
                 and isinstance(body, str) and body.strip() and result.get("ok") is True
             ):
                 continue
-            key = (url, read_id, body)
-            passage = projected.get((url, read_id))
+            start = result.get("offset", 0)
+            if (type(start) is not int or start < 0 or result.get("cross_task")
+                    or result.get("answer_eligible") is False or result.get("read_usable") is False):
+                continue
+            key = (url, read_id)
+            passage = projected.get(key)
+            later = later_ranges.setdefault(key, [])
             if passage and normalize_evidence_text(body) in passage:
                 reference = "draft_evidence"
-            elif key in seen or (
-                result.get("preview") and prefixes.get((url, read_id), "").startswith(body)
-            ):
+            elif any(base <= start and text.startswith(body, start - base) for base, text in later):
                 reference = "later_tool_result"
             else:
-                seen.add(key)
-                if name == "research_recall" and result.get("offset") == 0:
-                    prefixes[url, read_id] = body
+                later.append((start, body))
                 continue
             result.pop("content")
             result["content_reference"] = reference
         row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     # Spend scarce input on bodies before candidate snippets. Retain every
     # title, URL and provider error, even in the most recent search batch.
-    for row, result in searches:
+    for row, result, query in searches:
         if snippet_budget is not None and snippet_chars > snippet_budget:
-            for item in result["results"]:
+            focus = SnippetFocus(query, question)
+            for i, item in enumerate(result["results"]):
                 if isinstance(item, dict) and isinstance(item.get("snippet"), str) and len(item["snippet"]) > 200:
-                    item["snippet"] = item["snippet"][:200] + "…"
+                    if originals is not None:
+                        originals[id(row), i] = item["snippet"]
+                    item["snippet"] = focus.excerpt(item["snippet"], 200)
         row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return messages
 
@@ -406,6 +423,42 @@ def _is_compressed(content: object) -> bool:
     return '"_compressed": true' in text or '"_compressed":true' in text
 
 
+def compact_review_history(
+    messages: list[dict[str, Any]], *, catalog: bool,
+) -> list[dict[str, Any]]:
+    """Give the latest batch a chance to be assessed without losing its text."""
+    tags = _round_tags(messages)
+    latest = tags[-1] if tags else 0
+    start = tags.index(latest) if tags else 0
+    older = [dict(row) for row in messages[:start]]
+    for row, name in _tool_rows(older):
+        if name not in {"web_search", "research_recall"}:
+            continue
+        if name == "web_search" and catalog:
+            try:
+                data = json.loads(row["content"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            if not isinstance(data, dict) or not data.get("_compressed") or not data.get("results"):
+                continue
+            # Only retire already summarized navigation. Diagnostics and the
+            # complete searchable catalog remain available to the model.
+            data.pop("results")
+            data["content_reference"] = "research_catalog"
+        elif name == "research_recall":
+            data = _eligible_read(row)
+            if not data or not isinstance(data.get("content"), str) or len(data["content"]) <= 240:
+                continue
+            summary = json.loads(_summarize(row["content"], 240))
+            if data.get("cached_passage"):
+                summary["cached_passage"] = data["cached_passage"]
+            data = summary
+        else:
+            continue
+        row["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return older + messages[start:]
+
+
 def compress_working_context(
     transcript: list[dict[str, Any]],
     *,
@@ -453,6 +506,7 @@ def compress_working_context(
 
 
 __all__ = [
+    "compact_review_history",
     "visible_read_hint",
     "recent_recall_passages",
     "shorten_search_previews",
