@@ -216,6 +216,40 @@ def test_one_stalled_relay_response_does_not_block_another_public_host(monkeypat
         conn.set_tunnel.assert_called_once_with("doh.example", 443)
 
 
+@pytest.mark.parametrize("deadline,expected", [(None, [10, 4]), (107, [7, 1])])
+def test_slow_connect_borrows_only_from_same_dual_stack_budget(monkeypatch, deadline, expected):
+    now = [100.0]
+    seen = []
+
+    def read(url, relay, timeout):
+        seen.append(timeout)
+        if url.endswith("type=A"):
+            now[0] += 6
+            return _PUBLIC
+        assert url.endswith("type=AAAA")
+        return _EMPTY
+
+    monkeypatch.setattr(sh._RESOLVER_TUNNEL, "read", read)
+    monkeypatch.setattr(proxy.time, "monotonic", lambda: now[0])
+    assert sh.resolve_public_ips("cold.example", deadline=deadline) == ["1.1.1.1"]
+    assert seen == expected
+
+
+def test_exhausted_relay_pair_cannot_admit_only_the_first_address_family(monkeypatch):
+    now = [100.0]
+
+    def read(url, relay, timeout):
+        assert url.endswith("type=A")
+        now[0] += 10
+        return _PUBLIC
+
+    monkeypatch.setattr(sh._RESOLVER_TUNNEL, "read", read)
+    monkeypatch.setattr(proxy.time, "monotonic", lambda: now[0])
+    with pytest.raises(ValueError, match="dns_timeout"):
+        sh.resolve_public_ips("slow.example")
+    assert not sh._DOH_CACHE
+
+
 def test_resolver_capacity_wait_counts_against_deadline_and_releases_after_failure(monkeypatch):
     resolver = proxy.ResolverPool()
     idle = resolver._idle
