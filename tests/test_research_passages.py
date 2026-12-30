@@ -44,6 +44,8 @@ def test_wire_index_tracks_only_literal_ranges_after_compression_and_restoration
     restored += pair(4, {"ok": True, "read_id": "R02", "content_reference": "draft_evidence"})
     hint = visible_read_hint(restored)
     assert "R01=0:3,4900:4960" in hint and "R02=draft" in hint
+    compact = visible_read_hint(restored, compact=True)
+    assert "R01=0:3,4900:4960" in compact and len(compact) < len(hint)
     assert "5000" not in hint and "一" not in hint and "abc" not in hint
     assert not visible_read_hint(wire)
 

@@ -162,7 +162,7 @@ def recent_recall_passages(
     return recent
 
 
-def visible_read_hint(messages: list[dict[str, Any]]) -> str:
+def visible_read_hint(messages: list[dict[str, Any]], *, compact: bool = False) -> str:
     """Index literal text left on this request, never the hydrated archive."""
     spans: dict[str, list[tuple[int, int]]] = {}
     draft = set()
@@ -202,6 +202,8 @@ def visible_read_hint(messages: list[dict[str, Any]]) -> str:
         entries.append(f"{rid}=" + ",".join(labels))
     if not entries:
         return ""
+    if compact:
+        return "Visible now [start:end), reuse: " + " ".join(entries[:6])
     return ("Visible now (partial index, start:end exclusive, draft=excerpt in draft): "
             + " ".join(entries) + ". Reuse these. Recall missing offsets or recheck if needed.")
 

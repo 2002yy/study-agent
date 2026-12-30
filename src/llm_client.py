@@ -1342,8 +1342,14 @@ def run_tool_loop(
                                 available, decision_cost(prompt_chars, 4096), limits,
                             )
                             visible = visible_read_hint(wire_messages)
-                            options = ((estimate + "\n" + visible).strip(), estimate, visible)
-                            for note in dict.fromkeys(options):
+                            options = [(estimate + "\n" + visible).strip()]
+                            if visible and estimate:
+                                if decision_cost(prompt_chars, 4096) > available:
+                                    options.append("Only a shorter decision fits. " + visible_read_hint(
+                                        wire_messages, compact=True,
+                                    ))
+                                options.extend((estimate, visible))
+                            for note in options:
                                 hint = {"role": "user", "content": note}
                                 hinted = _request_prompt_upper(
                                     {**request_shape, "messages": [*wire_messages, hint]},
