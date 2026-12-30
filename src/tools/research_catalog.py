@@ -6,10 +6,14 @@ The caller serializes access with the existing research gate lock.
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from src.web.tool_evidence import _public_url
 from src.news.url_normalizer import canonicalize_url
+from src.tools.research_priorities import _LIMITED, publisher_lead
 
 
 RESEARCH_CATALOG_TOOL = {
@@ -22,18 +26,21 @@ RESEARCH_CATALOG_TOOL = {
             "short progress summary. Filter by keyword or status; use offset "
             "and next_offset to page. This is local, not another network search. "
             "Candidates and failed attempts are NOT evidence. Use web_read for "
-            "unread candidates and research_recall for stored bodies."
+            "unread candidates and research_recall for stored bodies. For a shortened search "
+            "preview use view=snippet, query=exact URL or candidate_id. Pages the latest stored "
+            "snippet in characters. Continue with the returned candidate_id and next_offset "
+            "to keep the same version. This is not a page read."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "view": {"type": "string", "enum": ["searches", "candidates", "reads", "platforms"]},
-                "query": {"type": "string", "description": "Filter metadata by substring."},
+                "view": {"type": "string", "enum": ["searches", "candidates", "reads", "platforms", "snippet"]},
+                "query": {"type": "string", "description": "Metadata substring or exact snippet selector."},
                 "status": {"type": "string", "description": "Filter status, e.g. unread, usable, failed."},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {
                     "type": "integer", "minimum": 1,
-                    "description": "Default 12. Request more rows if useful; check next_offset for overflow.",
+                    "description": "Default 12 rows or 800 snippet characters. Check next_offset for overflow.",
                 },
             },
             "required": ["view"],
@@ -97,12 +104,22 @@ def page_rows(
 class ResearchCatalog:
     """Compact search and read navigation metadata, rebuilt from real calls."""
 
-    def __init__(self) -> None:
+    def __init__(self, question: str = "") -> None:
+        from src.web.link_discovery import question_terms
+
+        self._terms: set[str] = set()
+        if not _LIMITED.search(question):
+            self._terms = question_terms(question)
+            self._terms.update(re.findall(r"(?<![a-z0-9])[a-z]\d(?![a-z0-9])", question.lower()))
         self.searches: list[dict[str, Any]] = []
         self.candidates: dict[str, dict[str, Any]] = {}
         self.read_attempts: dict[str, dict[str, Any]] = {}
+        self._priority: dict[str, tuple[int, str]] = {}
+        self._read_destinations: set[str] = set()
+        self._snippets: dict[str, tuple[str, str]] = {}
+        self._latest: dict[str, str] = {}
 
-    def _candidate(self, item: dict[str, Any], origin: dict[str, str]) -> None:
+    def _candidate(self, item: dict[str, Any], origin: dict[str, str], *, current: bool = False) -> None:
         try:
             url = _public_url(item.get("url") or item.get("link"))
         except ValueError:
@@ -120,8 +137,63 @@ class ResearchCatalog:
             candidate["title"] = _text(item.get("title") or item.get("text"), 300)
         if origin not in candidate["origins"]:
             candidate["origins"].append(origin)
+        if current:
+            snippet = item.get("snippet")
+            # A canonical URL deduplicates navigation, but the exact URL and
+            # snippet must agree across pages even if a later search changes it.
+            if isinstance(snippet, str) and snippet:
+                digest = hashlib.sha256((url + "\0" + snippet).encode("utf-8", "replace"))
+                identity = "C" + digest.hexdigest()[:16]
+                self._snippets[identity] = (url, snippet)
+                self._latest[url] = identity
+            if candidate["url"] != url:
+                return
+            if url in self._latest:
+                candidate["candidate_id"] = self._latest[url]
+                snippet = self._snippets[self._latest[url]][1]
+                candidate["snippet_chars"] = len(snippet)
+            else:
+                candidate["candidate_id"] = "C" + hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:16]
+            lead = publisher_lead(url, candidate["title"], snippet if isinstance(snippet, str) else "", self._terms)
+            self._priority[key] = lead
+            if lead[1]:
+                candidate["publisher_hint"] = lead[1]
+            else:
+                candidate.pop("publisher_hint", None)
 
-    def record(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
+    def _attempted(self) -> set[str]:
+        return self._read_destinations | {
+            canonicalize_url(r["url"]) or r["url"]
+            for r in self.read_attempts.values() if not r.get("cross_task")
+        }
+
+    def reading_hint(self) -> str:
+        attempted = self._attempted()
+        rows = []
+        hosts = set()
+        for key in sorted(self._priority, key=lambda k: self._priority[k][0], reverse=True):
+            rank, label = self._priority[key]
+            if not rank or key in attempted:
+                continue
+            item = self.candidates[key]
+            host = urlsplit(item["url"]).hostname
+            if host in hosts:
+                continue
+            hosts.add(host)
+            rows.append(f"{item['candidate_id']} {host} ({label})")
+            if len(rows) == 3:
+                break
+        if not rows:
+            return ""
+        return (
+            "Unread leads, publisher unverified: " + ", ".join(rows)
+            + ". For a material gap prefer web_read on a relevant original before another search. "
+            "Find its URL by ID in research_catalog(view='candidates', query=ID). Check author, date and scope."
+        )
+
+    def record(
+        self, name: str, arguments: dict[str, Any], result: dict[str, Any], *, current: bool = True,
+    ) -> None:
         if result.get("status") in {"duplicate", "budget_exhausted"} or (result.get("cached") and result.get("duplicate")):
             return
         if name == "web_search":
@@ -137,7 +209,10 @@ class ResearchCatalog:
             if row not in self.searches:
                 self.searches.append(row)
             for item in results:
-                self._candidate(item, {"kind": "search", "query": query, "site_key": site})
+                self._candidate(
+                    item, {"kind": "search", "query": query, "site_key": site},
+                    current=current and not result.get("cross_task") and not item.get("cross_task"),
+                )
         elif name == "web_read":
             url = str(arguments.get("url") or result.get("url") or "").strip()
             if not url:
@@ -162,6 +237,16 @@ class ResearchCatalog:
             # Follow only links actually extracted by the existing reader from
             # a usable body. A challenge page cannot seed new investigation.
             if usable:
+                # The request may have followed a redirect. A usable current
+                # body also resolves the destination for navigation only.
+                if current and not result.get("cross_task") and result.get("answer_eligible") is not False:
+                    for field in ("url", "final_url"):
+                        try:
+                            destination = _public_url(result.get(field))
+                        except ValueError:
+                            continue
+                        if destination:
+                            self._read_destinations.add(canonicalize_url(destination) or destination)
                 for item in result.get("links") or []:
                     if isinstance(item, dict):
                         self._candidate(item, {
@@ -179,7 +264,7 @@ class ResearchCatalog:
 
     def unread_for_search(self, arguments: dict[str, Any]) -> list[str]:
         """Recover leads after compression without reissuing a completed search."""
-        attempted = {canonicalize_url(row["url"]) for row in self.read_attempts.values()}
+        attempted = self._attempted()
         query = _text(arguments.get("query"), 1000).casefold()
         site = _text(arguments.get("site_key"), 100).casefold()
         urls = []
@@ -196,8 +281,45 @@ class ResearchCatalog:
                     break
         return urls
 
+    def _snippet(self, arguments: dict[str, Any], room: int | None) -> dict[str, Any]:
+        from src.llm_spend_guard import serialized_request_chars
+
+        selector = str(arguments.get("query") or "").strip()
+        identity = self._latest.get(selector, selector)
+        if identity not in self._snippets:
+            return {"ok": False, "status": "snippet_unavailable"}
+        url, text = self._snippets[identity]
+        try:
+            start, limit = int(arguments.get("offset", 0)), int(arguments.get("limit", 800))
+        except (ValueError, TypeError, OverflowError):
+            return {"ok": False, "error": "invalid offset or limit"}
+        if not 0 <= start < len(text) or limit < 1:
+            return {"ok": False, "error": "invalid offset or limit", "snippet_chars": len(text)}
+
+        def page(end: int) -> dict[str, Any]:
+            return {
+                "ok": True, "kind": "candidate_snippet", "answer_eligible": False,
+                "candidate_id": identity, "url": url, "offset": start,
+                "snippet": text[start:end], "next_offset": end if end < len(text) else None,
+            }
+
+        low, high = start, min(len(text), start + min(limit, 8000))
+        if room is None or serialized_request_chars(page(high)) <= room:
+            return page(high)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if serialized_request_chars(page(mid)) <= room:
+                low = mid
+            else:
+                high = mid - 1
+        if low == start:
+            return {"ok": False, "status": "budget_exhausted", "reason": "catalog_context"}
+        return page(low)
+
     def inspect(self, arguments: dict[str, Any], *, room: int | None = None) -> dict[str, Any]:
         view = arguments.get("view")
+        if view == "snippet":
+            return self._snippet(arguments, room)
         if view == "platforms":
             from src.web.site_pool import platform_directions
 
@@ -212,8 +334,10 @@ class ResearchCatalog:
         elif view == "candidates":
             # A usable read wins over any failed attempt, but the reads view
             # still retains the history and each section/window separately.
-            statuses: dict[str, str] = {}
+            statuses = dict.fromkeys(self._read_destinations, "usable")
             for read in self.read_attempts.values():
+                if read.get("cross_task"):
+                    continue
                 key = canonicalize_url(read["url"]) or read["url"]
                 if statuses.get(key) != "usable":
                     statuses[key] = read["status"]
@@ -222,5 +346,5 @@ class ResearchCatalog:
                 for key, item in self.candidates.items()
             ]
         else:
-            return {"ok": False, "error": "view must be searches, candidates, reads or platforms"}
+            return {"ok": False, "error": "view must be searches, candidates, reads, platforms or snippet"}
         return page_rows(rows, arguments, room=room)

@@ -304,6 +304,11 @@ Rules:
   restrictions or spending limits. One usable page is not proof of sufficiency.
 - In the final answer, name unresolved questions, conflicts, version limits and
   uncertainty. Do not present a partial result as complete.
+- For decisions, identify the user's actual constraints and ask which missing
+  fact could reverse the recommendation. Check that first. Compare like dates,
+  versions and total costs. Record unresolved tradeoffs in research_coverage.
+  If the uncertainty crosses a threshold, give conditional choices. Never
+  silently turn an approximate target into a hard limit.
 - Do not invent extra rules, minimum source counts, or restrictions the user did
   not ask for. Use the user's scope and the evidence you actually read.
 - When a URL carries a version, release tag, branch or commit, record it. State a
@@ -970,6 +975,7 @@ class _AutonomousExecution:
             limit = quota[f"max_{key}"]
             return limit is None or quota[key] + count <= limit
 
+        allow_read = room("reads") and room("tool_calls") and quota["remaining_seconds"] > 5
         state = build_research_state(
             all_evidence,
             next_round=next_round,
@@ -977,7 +983,7 @@ class _AutonomousExecution:
             remaining_seconds=max(0.0, self.deadline - time.monotonic()),
             question=self.user_input,
             allow_search=room("searches") and room("tool_calls", 2),
-            allow_read=room("reads") and room("tool_calls") and quota["remaining_seconds"] > 5,
+            allow_read=allow_read,
         )
         usage = (
             f"{self.gate.usage_line()}, "
@@ -1012,7 +1018,8 @@ class _AutonomousExecution:
                 "If those reads already answer the request, finish instead of searching again."
             )
         return "\n".join(part for part in (
-            phase, coverage, self.gate.passage_hints(), state, tasks, usage, self.gate.catalog_summary(), warning,
+            phase, coverage, self.gate.passage_hints(), state, tasks, usage,
+            self.gate.catalog_summary(suggest_read=allow_read), warning,
         ) if part)
 
     def writer_max_tokens(self) -> int:
