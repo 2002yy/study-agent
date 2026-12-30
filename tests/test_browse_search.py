@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import sys
 
+import pytest
+
 from src.web import browse_search
+from src.web.browse_read import read_browse
 from src.web.tool_gateway import GeneralWebGateway
 from tests.browse_mcp_fixture import execute_request, execute_response
 
@@ -243,6 +246,40 @@ def test_brave_resolution_is_capped_at_three(monkeypatch):
     assert [row["url"] for row in rows] == [
         "https://a.example/1", "https://a.example/2", "https://a.example/3",
     ]
+
+
+_NEGATIVE_STATUS = (
+    "Challenge: false (an interactive one needs handoff(); never solve or retry-loop it)"
+)
+
+
+@pytest.mark.parametrize(("fields", "status", "error"), [
+    ({"challenge": False}, _NEGATIVE_STATUS, None),
+    ({"challenge": False}, "Challenge: false", None),
+    ({"challenge": True}, _NEGATIVE_STATUS, "browse_challenge"),
+    ({}, _NEGATIVE_STATUS, "browse_challenge"),
+    ({"challenge": 0}, _NEGATIVE_STATUS, "browse_challenge"),
+    ({"challenge": False}, "Challenge: false, human action required", "browse_challenge"),
+    ({"challenge": False}, _NEGATIVE_STATUS + "\nHandoff required", "browse_challenge"),
+    ({"challenge": False}, "Challenge: true\n" + _NEGATIVE_STATUS, "browse_challenge"),
+    ({"challenge": False, "login": True, "text": ""}, _NEGATIVE_STATUS, "browse_login_wall"),
+])
+def test_stdio_read_checks_both_page_and_relay_status(monkeypatch, fields, status, error):
+    monkeypatch.setattr(browse_search.shutil, "which", lambda name: "browse")
+    url = "https://example.org/"
+    page = {"url": url, "text": "A public article. " * 10, **fields}
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        return execute_response(page, suffix=f"\nPage: 1 navigation\r\n{status}\n")
+
+    monkeypatch.setattr(browse_search, "_run_mcp", run)
+    result = read_browse(url, max_chars=1000, timeout=3)
+    assert len(calls) == 1
+    assert result.get("error_code") == error
+    assert result["ok"] is (error is None)
+    assert bool(result.get("content")) is (error is None)
 
 
 def test_stdio_challenge_is_reported_without_using_results(monkeypatch):
