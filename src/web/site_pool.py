@@ -286,6 +286,17 @@ def extra_sites() -> set[str]:
     return {part.strip().casefold() for part in raw.split(",") if part.strip()}
 
 
+def enabled_browser_engines() -> dict[str, SiteProfile]:
+    """Explicit browser alternatives for a model-directed search, never a fan-out."""
+    if os.getenv("WEB_BROWSE_READ_ENABLED", "").strip().lower() in {"0", "false", "no", "off"}:
+        return {}
+    extra = extra_sites()
+    return {
+        site.key: site for site in SITES
+        if site.category == "search" and site.verified and (site.default_enabled or site.key in extra)
+    }
+
+
 def enabled_platforms() -> dict[str, SiteProfile]:
     """Platform routes available to the semantic search planner."""
     extra = extra_sites()

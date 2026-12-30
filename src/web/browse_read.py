@@ -15,7 +15,7 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from src.web.browse_search import _execute
 from src.web.tool_evidence import _public_url
@@ -70,17 +70,35 @@ _ERROR_CODES = {
 }
 
 _READ_SCRIPT = r"""
+// Issue pages often lack a visibility label. Verify the repository header
+// in the same tab and time budget before navigating to a discussion.
+const thread = /^(https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+)\/(?:issues|pull|discussions)\/\d+\/?(?:[?#].*)?$/i.exec(READ_URL);
+if (thread) {
+  await page.goto(thread[1], {waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS});
+  const verified = await page.evaluate(expected => {
+    const badge = document.querySelector("#repo-title-component [class*='prc-Label'], #repository-container-header .Label");
+    return location.origin + location.pathname === expected && badge && badge.getClientRects().length > 0
+      && getComputedStyle(badge).visibility === 'visible'
+      && /^(public(?: archive)?|公开|公共)$/i.test(badge.innerText.trim())
+      && !document.querySelector('#captcha-form, input[name="captcha"], iframe[src*="captcha"]');
+  }, thread[1]);
+  if (!verified) return {privatePage:true};
+}
 await page.goto(READ_URL, {waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS});
 try { await page.waitForLoadState('networkidle', {timeout: WAIT_FOR_MS}); } catch (error) {}
 const view = BROWSER_VIEW;
-const initial = await page.evaluate(() => ({
+const initial = await page.evaluate(expected => ({
   url: location.href,
+  privatePage: /^(?:inbox|messages?|notifications|account|settings|mail|chat)\./i.test(location.hostname)
+    || /^\/(?:inbox|messages?|notifications|account|settings|private|chat|direct)(?:\/|$)/i.test(decodeURIComponent(location.pathname))
+    || (expected && location.href !== expected)
+    || (!expected && location.hostname === 'github.com' && /^\/[^/]+\/[^/]+\/(?:issues|pull|discussions)\//.test(location.pathname)),
   challenge: Boolean(document.querySelector('#captcha-form, input[name="captcha"], iframe[src*="captcha"]')),
   login: Array.from(document.querySelectorAll('input[type="password"]')).some(
     el => el.offsetWidth || el.offsetHeight || el.getClientRects().length
   )
-}));
-if (initial.challenge || (initial.login && (view.scroll_steps || view.expand_details))) {
+}), thread ? READ_URL : '');
+if (initial.privatePage || initial.challenge || (initial.login && (view.scroll_steps || view.expand_details))) {
   return {...initial, text: ''};
 }
 let expanded = 0;
@@ -156,7 +174,7 @@ const output = await page.evaluate((limit) => {
       const nested = Array.from(node.querySelectorAll(sel))
         .some((child) => (lengths.get(child) || 0) >= length * 0.6);
       if (nested) continue;
-      if (node.closest('[class*="pagination" i],nav,[role="navigation"],[class*="page_" i]')) continue;
+      if (node.closest(drop) || node.closest('[class*="pagination" i],[class*="page_" i]')) continue;
       const raw = (node.innerText || '').replace(/\s+/g, ' ').trim();
       // The article itself and counters such as "1 2 ❮ ❯" are not replies.
       // A hinted site's container can include the answers inside the page
@@ -195,7 +213,10 @@ const output = await page.evaluate((limit) => {
     const current = pageNumber(location.href) || 1;
     const next = Array.from(document.querySelectorAll('a[href]'))
       .map((anchor) => anchor.href)
-      .filter((href) => href.startsWith(location.origin) && pageNumber(href) > current)
+      .filter((href) => {
+        const link = new URL(href);
+        return link.origin === location.origin && link.pathname === location.pathname && pageNumber(href) > current;
+      })
       .sort((left, right) => pageNumber(left) - pageNumber(right))[0] || '';
     result.next_url = next;
   }
@@ -302,6 +323,33 @@ def _interstitial_target(url: str) -> str:
     return _public_url(inner)
 
 
+def _account_page(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").split(".")[0].lower()
+    path = unquote(parts.path).strip("/").split("/")[0].lower()
+    return host in {"inbox", "message", "messages", "notifications", "account", "settings", "mail", "chat"} or (
+        path in {"inbox", "message", "messages", "notifications", "account", "settings", "private", "chat", "direct"}
+    )
+
+
+def _next_discussion_page(current: str, target: str) -> str:
+    """Keep the same thread, including any query-based topic identifier."""
+    if not target:
+        return ""
+    here, there = urlsplit(current), urlsplit(target)
+    if (here.scheme, here.netloc, here.path) != (there.scheme, there.netloc, there.path):
+        return ""
+    before, after = (parse_qs(p.query, keep_blank_values=True) for p in (here, there))
+    pages = [key for key in ("p", "page") if key in after]
+    if len(pages) != 1 or len(after[pages[0]]) != 1:
+        return ""
+    key = pages[0]
+    old, new = before.pop(key, ["1"])[0], after.pop(key)[0]
+    if before != after or not all(re.fullmatch(r"[0-9]{1,8}", n) for n in (old, new)):
+        return ""
+    return target if int(new) > int(old) else ""
+
+
 def _payload(
     value: dict[str, Any], final: str, limit: int,
     *, include_discussion: bool, max_comments: int,
@@ -332,7 +380,7 @@ def _payload(
                 continue
             url = _public_url(item.get("url"))
             title = str(item.get("title") or "").strip()[:200]
-            if url and title:
+            if url and title and not _account_page(url):
                 links.append({"url": url, "title": title})
     payload["links"] = links
     view = value.get("browser_view")
@@ -355,7 +403,7 @@ def _payload(
             # presenting a slice as a complete discussion.
             "may_be_partial": True,
         }
-        payload["next_url"] = next_url
+        payload["next_url"] = _next_discussion_page(final, next_url)
     return payload
 
 
@@ -395,6 +443,8 @@ def read_browse(
     target = _public_url(url)
     if not target:
         return _failure(str(url or ""), "browse_unsafe_url", "not a public HTTP(S) URL")
+    if _account_page(target):
+        return _failure("", "browse_private_page", "account pages are outside public research")
     if timeout < 1:
         return _failure(target, "browse_no_budget", "no time left for a browser read")
     try:
@@ -410,14 +460,16 @@ def read_browse(
         if remaining < 0.5:
             return _failure(target, "browse_no_budget", "no time left for a browser read")
         script = (
-            _READ_SCRIPT.replace("READ_URL", json.dumps(attempt))
-            .replace("MAX_CHARS", str(limit))
+            _READ_SCRIPT.replace("MAX_CHARS", str(limit))
             .replace("TEXT_OFFSET", str(view["text_offset"]))
             .replace("BROWSER_VIEW", json.dumps(view))
             .replace("INCLUDE_DISCUSSION", "true" if include_discussion else "false")
             .replace("DISCUSSION_SELECTOR", json.dumps(_discussion_selector(attempt)))
             .replace("CARD_SELECTOR", json.dumps(_discussion_card_selector(attempt)))
             .replace("DISC_LIMIT", str(max(30, wanted * 3)))
+            # Insert the URL last. Escaped underscores keep the shared browser
+            # template from interpreting repository names as timeout tokens.
+            .replace("READ_URL", json.dumps(attempt).replace("_", r"\u005f"))
         )
         envelope, error = _execute(script, "", remaining)
         if envelope is None:
@@ -426,6 +478,8 @@ def read_browse(
         value = envelope.get("value")
         if not isinstance(value, dict):
             return _failure(attempt, "browse_failed", "the browser returned an unexpected response")
+        if value.get("privatePage"):
+            return _failure("", "browse_private_page", "public access could not be verified")
         raw_final = value.get("url")
         final = _public_url(raw_final) if isinstance(raw_final, str) else ""
         if not final:
@@ -435,8 +489,12 @@ def read_browse(
                 attempt, "browse_invalid_final_url",
                 "the browser did not report a public final URL",
             )
+        if _account_page(final):
+            return _failure("", "browse_private_page", "account pages are outside public research")
         follow = _interstitial_target(final)
         if follow and follow != attempt:
+            if _account_page(follow):
+                return _failure("", "browse_private_page", "account pages are outside public research")
             # NGA and similar sites serve their own ad page first; the thread
             # is the URL that page carries. One hop, only within the site.
             attempt = follow

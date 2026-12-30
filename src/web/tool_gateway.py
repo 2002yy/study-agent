@@ -37,7 +37,10 @@ from src.web.read_budget import PAGE_SECONDS, read_budget_seconds
 from src.web.research.read_adequacy import classify_video_page
 from src.web.search_admission import build_search_admission
 from src.web.search_router import DUAL, route_search
-from src.web.site_pool import SiteProfile, enabled_platforms, platform_index_domain, platform_search_query, take_outcomes
+from src.web.site_pool import (
+    SiteProfile, enabled_browser_engines, enabled_platforms, platform_index_domain,
+    platform_search_query, take_outcomes,
+)
 
 
 # Independent of pinned HTTP capacity; this limits provider calls, not sockets.
@@ -117,6 +120,11 @@ def _dual_channel_enabled() -> bool:
     """Off by default: the browser lane must be measured before it is default."""
 
     return _env_flag("WEB_SEARCH_DUAL_CHANNEL", False)
+
+
+def _github_thread(url: str) -> bool:
+    # The repository reader would otherwise return the README for this page.
+    return bool(re.match(r"^https?://(?:www\.)?github\.com/[^/?#]+/[^/?#]+/(?:issues|pull|discussions)/\d+(?:[/?#]|$)", url, re.I))
 
 
 def _browser_search(
@@ -747,9 +755,14 @@ class GeneralWebGateway:
     ) -> dict[str, Any]:
         """Dispatch one explicitly scoped search through the existing site adapter."""
         if platform_search_query(query):
-            site = enabled_platforms().get(site_key)
+            engine = enabled_browser_engines().get(site_key)
+            site = engine or enabled_platforms().get(site_key)
             if site is not None:
-                timeout = browser_site_seconds()
+                if not _browse_read_enabled() or (
+                    engine and self.search_strategy not in {"research", "browser_first", "deepseek_first", "browse_sites"}
+                ):
+                    return {"status": "unavailable", "reason": "provider_disabled", "results": []}
+                timeout = browser_search_seconds() if engine else browser_site_seconds()
                 if deadline is not None:
                     timeout = min(timeout, deadline - time.monotonic())
                 if timeout < 1.5:
@@ -1350,8 +1363,17 @@ class GeneralWebGateway:
                         "seconds": round(time.monotonic() - started, 2),
                         "page_results": len(rows)}
             else:
+                # A paired session can see private issues. Only send plain public
+                # terms here, without a second visibility qualifier or boolean group.
+                terms = query
+                if site.key == "github":
+                    if re.search(r'["():\\]|\b(?:OR|NOT)\b', query, re.I):
+                        outcomes.append({"site": site.key, "status": "invalid_scope",
+                                         "seconds": 0.0, "results": 0, "page_results": 0})
+                        continue
+                    terms = f"{query} is:public"
                 rows, error, meta = search_browse_at(
-                    site.search_url(query),
+                    site.search_url(terms),
                     limit,
                     min(site_seconds, remaining),
                     source=f"{site.label} via browse",
@@ -1429,7 +1451,7 @@ class GeneralWebGateway:
             return "media"
         if normalized == "browse" or (
             normalized == "auto" and (
-                include_discussion or self.search_strategy == "browser_first"
+                include_discussion or _github_thread(url) or self.search_strategy == "browser_first"
             ) and _browse_read_available()
         ):
             return "browser"
@@ -1459,7 +1481,7 @@ class GeneralWebGateway:
             return False
         if normalized == "http":
             return True
-        if include_discussion:
+        if include_discussion or _github_thread(url):
             # ``auto`` + discussion takes the browse path (see ``read``).
             return False
         browse_allowed = _browse_read_available()
@@ -1593,6 +1615,13 @@ class GeneralWebGateway:
             )
 
         browse_tried = False
+        if _github_thread(value):
+            if not browse_allowed:
+                return {
+                    "ok": False, "url": value, "error_code": "browse_unavailable",
+                    "error": "A public GitHub thread requires the paired browser, not the repository README.",
+                }
+            return browse_page()
         if mode == "browse" and not browse_allowed:
             return {
                 "ok": False,
@@ -1610,7 +1639,9 @@ class GeneralWebGateway:
         if browse_first:
             browse_tried = True
             browsed = browse_page()
-            if browsed.get("ok") or mode == "browse":
+            if browsed.get("ok") or mode == "browse" or browsed.get("error_code") in {
+                "browse_private_page", "browse_challenge", "browse_login_wall",
+            }:
                 return browsed
 
         # GitHub URLs are read by the GitHub reader. Probing the official-metadata

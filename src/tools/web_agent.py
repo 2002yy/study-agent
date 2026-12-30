@@ -26,7 +26,10 @@ from src.web.research.read_adequacy import (
 )
 from src.web.research_recovery import recovery_summary
 from src.web.research.facet_coverage import COMMUNITY_CATEGORIES, DOMAIN_COMMUNITY_KEYS
-from src.web.site_pool import SITES, platform_key_for_query, platform_map_instruction
+from src.web.site_pool import (
+    SITES, enabled_browser_engines, enabled_platforms, platform_key_for_query,
+    platform_map_instruction, select_sites,
+)
 from src.web.tool_evidence import (
     diagnostic_tool_calls,
     evidence_tool_calls,
@@ -83,6 +86,9 @@ class _ResearchTrace:
     # Keep ordered attempts, including repeat reads of one document.
     reads: list[tuple[str, str, str, str, dict[str, Any]]] = field(default_factory=list)
     attempted: set[str] = field(default_factory=set)
+    tried_sites: set[str] = field(default_factory=set)
+    last_site: str = ""
+    last_candidates: set[str] = field(default_factory=set)
     duplicates: int = 0
 
     def unread(self) -> list[tuple[str, str]]:
@@ -102,6 +108,12 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
             continue
         if name == "web_search":
             rows = result.get("results") or []
+            trace.last_site = str(arguments.get("site_key") or "").strip()
+            trace.tried_sites.add(trace.last_site)
+            for site in result.get("site_outcomes") or []:
+                if isinstance(site, dict):
+                    trace.tried_sites.add(str(site.get("site") or ""))
+            trace.last_candidates.clear()
             query_label = _state_text(arguments.get("query"), 60)
             trace.searches.append((query_label, len(rows)))
             if result.get("recoverable") or (
@@ -116,6 +128,7 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
                 if not url:
                     continue
                 key = _state_url_key(url)
+                trace.last_candidates.add(key)
                 if key in trace.candidates:
                     trace.duplicates += 1
                 else:
@@ -133,6 +146,8 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
                 else _read_outcome_reason(result, outcome)
             )
             trace.attempted.add(key)
+            if arguments.get("url"):
+                trace.attempted.add(_state_url_key(str(arguments["url"])))
             trace.reads.append((key, _state_domain(url), outcome, reason, result))
     return trace
 
@@ -144,6 +159,9 @@ def build_research_state(
     max_rounds: int | None,
     remaining_seconds: float | None = None,
     max_chars: int = _STATE_CHARS,
+    question: str = "",
+    allow_search: bool = True,
+    allow_read: bool = True,
 ) -> str:
     """Compact, deterministic progress block for the model's next step.
 
@@ -183,6 +201,8 @@ def build_research_state(
     suffix = f"/{max_rounds}" if max_rounds is not None else ""
     lines = [f"[research_state] next round {next_round}{suffix}"]
     lines.append(_STATE_UNTRUSTED_NOTE)
+    if question:
+        lines.extend(_route_feedback(trace, question, allow_search, allow_read))
     if read_ok:
         lines.append(
             "read_ok: "
@@ -235,10 +255,15 @@ def build_research_state(
         lines.append(f"deduped: {trace.duplicates} repeated candidate(s)")
     if remaining_seconds is not None:
         lines.append(f"remaining: {max(0, int(remaining_seconds))}s")
-    lines.append(
-        "next: read an unread source, search a missing gap, "
-        "or finish if the evidence is enough."
-    )
+    if not allow_read:
+        lines.append("next: use existing evidence only or report the specific gap and budget limit.")
+    elif not allow_search:
+        lines.append("next: use existing candidates and reads or finish with the remaining gap.")
+    else:
+        lines.append(
+            "next: read an unread source, search a missing gap, "
+            "or finish if the evidence is enough."
+        )
     return "\n".join(lines)[: max(0, int(max_chars))]
 
 
@@ -291,6 +316,72 @@ _COMMUNITY_SEARCH_KEYS = frozenset(
     site.key for site in SITES
     if site.category in COMMUNITY_CATEGORIES or site.key in DOMAIN_COMMUNITY_KEYS
 )
+
+
+def _route_feedback(
+    trace: _ResearchTrace, question: str, allow_search: bool, allow_read: bool,
+) -> list[str]:
+    """Suggest a different route to the planner. Never issue a request here."""
+    usable: set[str] = set()
+    misses: set[str] = set()
+    comments = 0
+    next_pages: set[str] = set()
+    for key, _, outcome, _, result in trace.reads:
+        if result.get("status") in {"pending", "duplicate", "budget_exhausted"}:
+            continue
+        if outcome == READ_USABLE:
+            if key not in usable:
+                misses.clear()
+            usable.add(key)
+            if not result.get("cached") and isinstance(result.get("discussion"), list):
+                comments += len(result["discussion"])
+                if result.get("next_url"):
+                    next_pages.add(_state_url_key(str(result["next_url"])))
+        elif not result.get("cached"):
+            misses.add(key)
+    lines = [
+        f"Evidence: {len(usable)} distinct usable page(s), {len(trace.candidates)} candidates "
+        "(repeat windows and cached reads of one URL count once). "
+        "Finish when the requested claims are supported; candidate count cannot decide this."
+    ]
+    if comments:
+        lines.append(f"Discussion: {comments} reply records, partial; separate user reports from verified facts.")
+        if next_pages - trace.attempted and allow_read and not _OFFICIAL_ONLY.search(question):
+            lines.append("If the answer still depends on replies, check unread discussion_next in research_catalog.")
+    if not allow_read or not trace.searches or _OFFICIAL_ONLY.search(question):
+        return lines
+    engines = enabled_browser_engines()
+    if not engines:
+        return lines
+    platforms = enabled_platforms()
+    if trace.last_candidates - trace.attempted and trace.last_site in _COMMUNITY_SEARCH_KEYS:
+        lines.append(
+            "If more evidence is needed, read a relevant public thread with web_read(mode=browse, "
+            "include_discussion=true) for answers and replies. Stop at a login or verification wall."
+        )
+        return lines
+    if not allow_search or not misses or (len(misses) < 2 and (usable or trace.unread())):
+        return lines
+    available = [
+        site.key for site in select_sites(question, limit=len(SITES))
+        if site.key in platforms and site.key in _COMMUNITY_SEARCH_KEYS and not site.search_via
+    ]
+    if _FIRSTHAND_CUES.search(question) or re.search(r"社区|论坛|评论|讨论|回复|软件|\b(?:linux|forum|comments?)\b", question, re.I):
+        available.extend(key for key in platforms if key in _COMMUNITY_SEARCH_KEYS and not platforms[key].search_via)
+    native = list(dict.fromkeys(k for k in available if k not in trace.tried_sites))[:5]
+    alternatives = [k for k in engines if k not in trace.tried_sites]
+    choices = []
+    if native:
+        choices.append("native community: " + ", ".join(native))
+    if alternatives:
+        choices.append("browser engine: " + ", ".join(alternatives))
+    if choices:
+        lines.append(
+            "Read gap: if material and permitted by the user's source limits, choose ONE relevant "
+            "web_search site_key instead of repeating the broad search (" + "; ".join(choices)
+            + "). Read the original public page. Never retry a blocked site or bypass access checks."
+        )
+    return lines
 
 
 def firsthand_completion_gap(
@@ -533,13 +624,13 @@ _REF = {
 WEB_TOOLS = [
     _function_tool(
         "web_search",
-        "Search the public web broadly for current, niche, or externally verifiable information. Empty results do not prove nonexistence. A result with recoverable=true / providers_busy is temporary provider contention, not empty results; choose whether to retry later, use another provider/site_key, or change the query. Set site_key only when the platform map names a source that owns this question; omit it for a broad search.",
+        "Search the public web for current, niche, or externally verifiable information. Empty results do not prove nonexistence. A result with recoverable=true / providers_busy is temporary provider contention, not empty results; choose whether to retry later, use another provider/site_key, or change the query. Use site_key for a relevant platform or an alternative engine offered in research_state. Omit for broad search.",
         {
             "query": {"type": "string", "description": "Focused query for one research step."},
             "max_results": {"type": "integer", "minimum": 1, "maximum": 12},
             "site_key": {
                 "type": "string",
-                "description": "Optional platform key from the platform map (for example hn, stackexchange, v2ex). Leave empty for a broad search. An unknown or disabled key fails explicitly instead of falling back silently.",
+                "description": "Optional key from the platform map or a browser engine explicitly offered in research_state. Omit for broad search. Unknown or disabled keys fail without broadening scope.",
             },
         },
         ["query"],
@@ -1154,6 +1245,7 @@ class WebToolAgent:
                     max_results=max_results,
                     **extra,
                 )
+            return {"status": "unavailable", "reason": "site_scope_invalid", "results": []}
         detailed = getattr(self.gateway, "search_detailed", None)
         if callable(detailed):
             extra = {"deadline": deadline} if deadline is not None else {}
