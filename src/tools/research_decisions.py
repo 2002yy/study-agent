@@ -32,6 +32,16 @@ _YEAR = re.compile(r"(?<![-\w.])20[0-9]{2}(?![a-zA-Z0-9]|万|元)", re.ASCII)
 _CURRENT = re.compile(r"最新|当前|现在|在售|现价|现款|\b(?:latest|current|today)\b", re.I)
 _HISTORY = re.compile(r"历史|当年|首发|发售时|上市时|原价|当时|\b(?:historical|at launch|launch price)\b", re.I)
 _ISSUER = re.compile(r"官网|厂商|官方|配置表|site:|\b(?:official|manufacturer)\b", re.I)
+_ORIGIN = re.compile(
+    r"电芯|电池|自研|自产|代工|委托生产|供应商|生产商|制造商|谁生产|谁制造|"
+    r"\b(?:batter(?:y|ies)|OEM|suppliers?|manufactur(?:er|ed by)|made by|in-house)\b", re.I,
+)
+_ROLES = {
+    "design": re.compile(r"自研|自主研[发制]|设计方|in-house|designed by", re.I),
+    "production": re.compile(r"代工|自产|委托生产|制造商|manufactured by|made by|contract manufactur", re.I),
+    "supply": re.compile(r"供货|供应商|双供|供应方|供应链|供应厂家|suppli(?:er|ed by)", re.I),
+    "batch": re.compile(r"批次|铭牌|生产日期|出厂编号|\b(?:batch|serial number|VIN)\b", re.I),
+}
 
 
 def _amounts(text: str) -> set[tuple[str, Fraction]]:
@@ -97,8 +107,13 @@ def drive_away(question: str) -> bool:
 
 
 def answer_guidance(question: str) -> str:
+    origin = (
+        "分别核对设计、生产或代工、零部件供应和总成组装。自研不能排除外部代工，"
+        "供应商名单不能确定某台产品的批次。没有同版本原文依据就明确未知，勿断言排除。"
+        if _ORIGIN.search(question) else ""
+    )
     if not (drive_away(question) or _DECISION.search(question) or _CHOICE.search(question)):
-        return ""
+        return origin
     advice = (
         "先核对什么事实会改变选择。区分用户偏好、近似目标和硬限制。"
         "同口径比较，明确哪些关键条件已获原文支持。若缺项或冲突会逆转结论，给出分情况建议和核实办法。"
@@ -111,7 +126,7 @@ def answer_guidance(question: str) -> str:
             "最低值超出也要明确说超出，接近软目标不等于满足硬上限。"
             "区间跨预算或费用未核实，不得承诺有余量或仅凭裸车价排首选。"
         )
-    return advice
+    return advice + origin
 
 
 class DecisionChecks:
@@ -119,11 +134,19 @@ class DecisionChecks:
 
     def __init__(self, question: str) -> None:
         self.vehicle = drive_away(question)
+        self.origin = bool(_ORIGIN.search(question))
+        self.roles: dict[str, str] = {}
         self.references: dict[str, str] = {}
         self.with_basis: set[str] = set()
 
     def observe(self, read_id: str, body: str) -> None:
-        if self.vehicle and re.fullmatch(r"R[0-9]+", read_id):
+        if not re.fullmatch(r"R[0-9]+", read_id):
+            return
+        if self.origin:
+            for role, pattern in _ROLES.items():
+                if match := pattern.search(body):
+                    self.roles[role] = f"{read_id}@{match.start()}"
+        if self.vehicle:
             for name, pattern in _COSTS.items():
                 for match in pattern.finditer(body):
                     nearby = re.split(r"[。！？；|\n]", body[match.end():match.end() + 40], maxsplit=1)[0]
@@ -135,16 +158,25 @@ class DecisionChecks:
                         self.references[name] = read_id
 
     def hint(self) -> str:
+        origin = ""
+        if self.origin:
+            leads = " ".join(f"{k}={self.roles.get(k, '?')}" for k in _ROLES)
+            origin = (
+                f"Role mentions only (read@offset): {leads}. In-house design can coexist with outsourcing. "
+                "Check component vs assembly, supplier and version. A supplier list cannot identify one unit. "
+                "Read conflicting leads in scope or leave unknown."
+            )
         if not self.vehicle:
-            return ""
+            return origin
         leads = ", ".join(
             f"{name}={self.references.get(name, 'unseen')}"
             + (" (no amount found)" if name in self.references and name not in self.with_basis else "")
             for name in _COSTS
         )
-        return (
+        costs = (
             f"All-in budget check (mentions only): {leads}. Verify amounts for the same trim, date "
             "and location. A list price cannot establish affordability. If a missing fee can flip "
             "the choice, verify it in scope or give the remaining allowance and qualify the ranking."
             " Use research_total on explicit assumptions near the target before rounding."
         )
+        return "\n".join(filter(None, (costs, origin)))

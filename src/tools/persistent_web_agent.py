@@ -1777,6 +1777,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     execute_tool=deferred if deferred is not None else gate,
                     model_profile=model_profile,
                     task_name="autonomous_research",
+                    research_question=user_input,
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
                     auxiliary_model_calls=gate.local_vision_calls,
