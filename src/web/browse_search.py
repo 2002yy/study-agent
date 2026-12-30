@@ -262,18 +262,20 @@ def _execute_admitted(
     executable = shutil.which("browse")
     if not executable:
         return None, "browse:cli_unavailable"
-    # Only the URL and the selectors are parameterized; source text is never
-    # executable code.
-    body = (
-        script.replace("SEARCH_URL", json.dumps(url))
-        .replace("RESULT_SELECTOR", json.dumps(selector))
-        .replace("WAIT_FOR_SELECTOR", json.dumps(wait_for))
-        .replace("WRAPPER_URLS", json.dumps(list(urls)))
-        .replace("ALLOWED_ORIGINS", json.dumps(list(origins)))
-        .replace("NAV_TIMEOUT_MS", str(max(1500, int(timeout * 600))))
-        .replace("WAIT_FOR_MS", str(max(1000, min(6000, int(timeout * 1000 / 2)))))
-        .replace("TIMEOUT_MS", str(max(1, int(timeout * 1000))))
-    )
+    # Substitute only tokens in the original script. A repository name or
+    # selector can itself contain TIMEOUT_MS or another valid token.
+    values = {
+        "SEARCH_URL": json.dumps(url),
+        "RESULT_SELECTOR": json.dumps(selector),
+        "WAIT_FOR_SELECTOR": json.dumps(wait_for),
+        "WRAPPER_URLS": json.dumps(list(urls)),
+        "ALLOWED_ORIGINS": json.dumps(list(origins)),
+        "NAV_TIMEOUT_MS": str(max(1500, int(timeout * 600))),
+        "WAIT_FOR_MS": str(max(1000, min(6000, int(timeout * 1000 / 2)))),
+        "TIMEOUT_MS": str(max(1, int(timeout * 1000))),
+    }
+    tokens = r"\b(?:" + "|".join(values) + r")\b"
+    body = re.sub(tokens, lambda match: values[match.group()], script)
     # Use the same stdio transport as OpenCode. Script and query data stay off
     # the command line, including on Windows where npm installs a .cmd shim.
     script_input = "try {\n" + body + "\n} finally { try { await page.close(); } catch {} }"

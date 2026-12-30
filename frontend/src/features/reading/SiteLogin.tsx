@@ -4,8 +4,10 @@ import { authHeaders } from "../../apiToken";
 import { requestUuid } from "../chat/requestUuid";
 import "./siteLogin.css";
 
-const sites = {zhihu:"知乎", bilibili:"B 站", juejin:"掘金", github:"GitHub"};
-type Site = keyof typeof sites;
+import { platforms } from "./feedCommand";
+
+const sites = Object.fromEntries(Object.entries(platforms).map(([name,value]) => [value.site,name]));
+type Site = typeof platforms[keyof typeof platforms]["site"];
 
 export function SiteLogin({site, disabled}: {site?: Site; disabled?: boolean}) {
   const [busy, setBusy] = useState(false);

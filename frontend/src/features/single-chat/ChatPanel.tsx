@@ -73,7 +73,7 @@ import type { TaskIntent } from "../task/taskContract";
 import { ChatResearchRecovery, ResearchReadPreview } from "../web-lookup/ChatResearchRecovery";
 import { replyHeading, replyIsProvisional, replyStatusNote } from "../web-lookup/researchReplies";
 import type { ResearchLookupResponse } from "../web-lookup/researchApi";
-import { feedStep, feedCommand } from "../reading/feedCommand";
+import { feedStep, feedCommand, platforms } from "../reading/feedCommand";
 import { requestUuid } from "../chat/requestUuid";
 import { ThemePicker } from "../settings/ThemePicker";
 import { seedMessages } from "./chatHistory";
@@ -623,7 +623,7 @@ export function ChatPanel(props: ChatPanelProps) {
   const allowFeedCommand = reading?.openSide && !isSending && !useResearchInChat && !isResearchBusy &&
     !passage && !following && !reply && !restoreTarget && !props.attachmentSelection?.length &&
     !streamRecovery && composerMode === "chat";
-  const command = allowFeedCommand ? feedCommand(input) : null;
+  const command = allowFeedCommand ? feedCommand(input, reading?.side?.feed) : null;
   const stepCommand = allowFeedCommand && reading?.side?.feed ? feedStep(input, reading.side.feed.platform) : null;
   const feedBlocked = !!command && !["auto","ask"].includes(reading?.webPolicy ?? "");
   const sendLabel = stepCommand ? (stepCommand > 0 ? "下一条" : "上一条") : command ? `打开 ${command.platform}` :
@@ -881,7 +881,7 @@ export function ChatPanel(props: ChatPanelProps) {
           ) : !displayMessages.length && !parent ? <section className="chat-welcome" aria-label="开始新任务">
             <img src="/study-agent.svg" width="52" height="52" alt="" />
             <h2>{reading?.side?.feed ? "边看边聊" : reading?.target ? "想聊聊哪一段？" : "今天想了解什么？"}</h2>
-            <p>{reading?.side?.feed?.platform === "知乎" ? "输入「下一条」换回答，选段引用后可继续提问。" : reading?.side?.feed ? "输入「下一条」换视频，或描述画面来提问。" : reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
+            <p>{reading?.side?.feed ? "输入「下一条」换" + platforms[reading.side.feed.platform].noun + "，或在对话框继续提问。" : reading?.target ? "选一段原文，或直接提问。" : "从一个问题开始，把原理想明白。"}</p>
           </section> : null}
           {displayMessages.map((message, index) => {
             const active = index === activeAssistant;
@@ -1166,7 +1166,7 @@ export function ChatPanel(props: ChatPanelProps) {
         {stepCommand && <div className="bili-command" role="status">{reading?.side?.feed?.platform} · {sendLabel}</div>}
         {command && <div className="bili-command" role="status">
           {!feedBlocked
-            ? <>配对浏览器搜{command.platform}「{command.topic}」，可能使用登录态{command.platform === "B 站" ? " · 右侧播放可能有声" : " · 右侧看回答"}</>
+            ? <>配对浏览器搜{command.platform}「{command.topic}」，可能使用登录态{platforms[command.platform].noun === "视频" ? " · 右侧播放可能有声" : " · 右侧看"+platforms[command.platform].noun}</>
             : `联网已关闭，请在设置里允许联网后再打开 ${command.platform}。`}
         </div>}
         {example && !isSending && composerMode === "chat" && <button type="button" className="example-shortcut"

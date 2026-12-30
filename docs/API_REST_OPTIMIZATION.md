@@ -17,6 +17,8 @@
 
 ### 已符合 REST（模板）
 
+- `POST /runtime/site-searches` 为掘金、GitHub 公开仓库、小红书、YouTube 发起主题搜索，200 返回 SiteItems。前三者可用 `POST /runtime/site-reads` 通过站点及条目标识读取可见正文，200 返回 SiteBody。只允许本进程最近 30 分钟搜索结果内的 ID（至多 2048 个），无自定义 URL。成功 no-store，沿用鉴权、联网策略和 120 秒 UUID 防重。401 未授权，403 策略、登录验证或选择失效，409 重复，422 参数有误，502 读取失败，503 插件不可用，504 超时。无持久写入，旧接口保持兼容。登录枚举新增小红书、YouTube。
+
 - `POST /runtime/site-logins` 由用户明确点击发起一次配对浏览器官网登录交接。只接受白名单站点、confirmed=true、UUID request_id。沿用鉴权与联网策略，同进程 420 秒防重、串行执行。200 返回 no-store 的 LoginResult，仅 continued/closed/cancelled，不断言登录成功。401 未鉴权，403 未确认或策略拒绝，409 重复或忙，422 无效站点或字段，503 浏览器不可用，504 交接超时。无自定义 URL、凭据、登录快照或持久化，无旧路径变更。
 
 - `POST /runtime/zhihu-searches` 以单行主题发起配对浏览器搜索，200 返回 `AnswerList`（允许空）。`POST /runtime/zhihu-answer-reads` 仅以十进制字符串 question_id 和 answer_id 读取指定回答，200 返回 `Answer`。都只返回可见纯文本及标识，不接受自定义 URL，无持久写入，成功响应 no-store。沿用鉴权和联网策略，ask 每次须 confirmed。UUID request_id 与 B 站共用进程内两分钟防重，重复 409。未鉴权 401，策略或站点验证 403，参数 422，读取失败或回答不符 502，浏览器不可用 503，超时 504。无旧路径变更。

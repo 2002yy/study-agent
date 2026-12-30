@@ -23,7 +23,13 @@ export function videoEmbed(site: URL, playback?: { muted: boolean }) {
     id = pathname === "/watch" ? searchParams.get("v") : /^\/(?:shorts|embed)\/([^/]+)/.exec(pathname)?.[1];
   }
   if (!id || !/^[\w-]{11}$/.test(id)) return null;
-  return "https://www.youtube-nocookie.com/embed/" + id + (seconds ? "?start=" + seconds : "");
+  const params = new URLSearchParams();
+  if (seconds) params.set("start", seconds);
+  if (playback) {
+    params.set("autoplay","1");
+    if (playback.muted) params.set("mute","1");
+  }
+  return "https://www.youtube-nocookie.com/embed/" + id + (params.size ? "?" + params : "");
 }
 
 export function isDirectVideo(site: URL) {
