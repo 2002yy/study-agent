@@ -84,14 +84,58 @@ def publisher_lead(url: str, title: str, snippet: str, terms: set[str]) -> tuple
     return 0, ""
 
 
+def _prefer_new_leads(
+    question: str,
+    reads: list[tuple[str, str, str, str, dict[str, Any]]],
+    unread: list[tuple[str, str, str]],
+    searches: list[tuple[str, int]],
+) -> None:
+    """Reorder navigation only. A new term is a reason to look, never proof."""
+    from src.web.link_discovery import question_terms
+
+    if len(unread) < 2:
+        return
+    bodies = [
+        str(row["content"])[:12000].lower() for _, _, status, _, row in reads
+        if status == READ_USABLE and row.get("content") and not row.get("cross_task")
+        and row.get("answer_eligible") is not False
+    ]
+    if not bodies:
+        return
+    # Conversational bigrams match incidental prose in long snippets. Use the
+    # model's recent search terms there, including any corrected names.
+    query_terms = question_terms(" ".join(q for q, _ in searches[-12:]))
+    missing = question_terms(question[:1000]) | query_terms
+    for body in bodies:
+        missing.difference_update(question_terms(body))
+    seen: set[str] = set()
+    suggested: set[str] = set()
+    ranked = []
+    for index, (title, _, snippet) in enumerate(unread):
+        sample = " ".join((snippet or title).lower().split())
+        repeated = len(sample) >= 24 and (sample in seen or any(sample in body for body in bodies))
+        seen.add(sample)
+        terms = question_terms(title) | (question_terms(snippet) & query_terms)
+        matches = missing & terms
+        # Give the first lead per gap a boost so a single topic cannot fill
+        # the shortlist as easily. Keep ties in provider order.
+        fresh = matches - suggested
+        if not repeated:
+            suggested.update(matches)
+        ranked.append((repeated, -min(3, len(fresh)), -min(3, len(matches)), index))
+    unread[:] = [unread[index] for _, _, _, index in sorted(ranked)]
+
+
 def prioritize_sources(
     question: str,
     reads: list[tuple[str, str, str, str, dict[str, Any]]],
     unread: list[tuple[str, str, str]],
+    searches: list[tuple[str, int]],
 ) -> str:
     """Promote one existing lead per missing signal; leave verification to the model."""
     if _LIMITED.search(question):
         return ""
+    _prefer_new_leads(question, reads, unread, searches)
     choice = _CHOICE.search(question)
     checks = []
     if choice or source_need(question).official:

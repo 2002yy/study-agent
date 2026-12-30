@@ -1219,6 +1219,9 @@ def run_tool_loop(
                 return evidence
             raise
         autonomous = task_name == "autonomous_research"
+        has_catalog = autonomous and any(
+            t.get("function", {}).get("name") == "research_catalog" for t in wire_tools
+        )
         room = None
         if model_sized and context_budget is not None:
             try:
@@ -1255,6 +1258,7 @@ def run_tool_loop(
                     budget=working_limit,
                     keep_rounds=context_keep_rounds,
                     state_indexes=() if autonomous else state_indexes,
+                    catalog=has_catalog,
                 )
                 if stop_state is not None and stats["compressed"]:
                     stop_state["working_context"] = stats
@@ -1324,9 +1328,6 @@ def run_tool_loop(
                                     prompt_chars = size
                                 if decision_cost(prompt_chars, 2048) <= available:
                                     break
-                        has_catalog = any(
-                            t.get("function", {}).get("name") == "research_catalog" for t in wire_tools
-                        )
                         if autonomous and evidence and not media_messages and decision_cost(prompt_chars, 2048) > available:
                             review = compact_review_history(wire_messages, catalog=has_catalog)
                             review = restore_passages(review, passages)

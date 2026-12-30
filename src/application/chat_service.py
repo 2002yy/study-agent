@@ -751,6 +751,12 @@ class ChatService:
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
             )
+        if web_tools.synthesis_review or web_tools.research_coverage or (reason and web_tools.calls):
+            # A budget stop can skip draft review and leave no coverage rows.
+            stop_instruction += (
+                "按用户原问和补充要求逐项核对，包括研究记录漏掉的请求。每项给出有依据的回答或具体缺口。"
+                "区分原文与推断，检查能推翻关键推断的反例。未排除的解释要保留。"
+            )
         visual_instruction = ""
         if any(
             call.get("name") in {"research_visual_note", "video_inspect_local"}
