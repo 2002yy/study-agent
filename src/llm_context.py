@@ -25,7 +25,7 @@ does not lose evidence.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 STATE_NOTE = "【早期研究状态已由最新状态块替代】"
@@ -72,6 +72,44 @@ class ResearchDraft:
 
     text: str
     projected: dict[tuple[str, str], str]
+    passages: dict[tuple[str, str], tuple[int, str]] = field(default_factory=dict)
+
+
+def restore_passages(
+    messages: list[dict[str, Any]], passages: dict[tuple[str, str], tuple[int, str]],
+) -> list[dict[str, Any]]:
+    """Restore missing excerpts only on the matching tool's wire copy."""
+    if not passages:
+        return messages
+    pending = dict(passages)
+    targets: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
+    for i, message in enumerate(messages):
+        if message.get("role") != "tool":
+            continue
+        try:
+            result = json.loads(message["content"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (not isinstance(result, dict) or result.get("ok") is not True or result.get("cross_task")
+                or result.get("answer_eligible") is False or result.get("read_usable") is False):
+            continue
+        key = str(result.get("url") or ""), str(result.get("read_id") or "")
+        if key not in pending:
+            continue
+        start, text = pending[key]
+        body = str(result.get("content") or result.get("excerpt") or "")
+        base = result.get("offset", 0)
+        if isinstance(base, int) and base <= start and body.startswith(text, start - base):
+            del pending[key]
+        else:
+            targets[key] = i, result
+    wire = list(messages)
+    for key, (start, text) in pending.items():
+        if key in targets:
+            i, result = targets[key]
+            result["cached_passage"] = {"offset": start, "text": text}
+            wire[i] = {**wire[i], "content": json.dumps(result, ensure_ascii=False)}
+    return wire
 
 
 def research_messages(
@@ -298,6 +336,7 @@ def compress_working_context(
 __all__ = [
     "ResearchDraft",
     "research_messages",
+    "restore_passages",
     "STATE_NOTE",
     "compress_working_context",
     "transcript_chars",

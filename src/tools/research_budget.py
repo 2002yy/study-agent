@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
 from src.tools.research_find import find_passages
+from src.tools.research_passages import PassageIndex
 from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
 from src.tools.research_video_timeline import VideoTimeline
@@ -126,6 +127,7 @@ class AutonomousToolBudget:
         deadline: float,
         *,
         clock: Callable[[], float] = time.monotonic,
+        question: str = "",
         read_execute: Callable[[dict[str, Any], float], dict[str, Any]]
         | None = None,
         search_execute: Callable[[dict[str, Any], float], dict[str, Any]]
@@ -153,6 +155,8 @@ class AutonomousToolBudget:
         self._source_by_url: dict[str, str] = {}
         self._source_counter = 0
         self._reads_by_id: dict[str, dict[str, Any]] = {}
+        self._passages = PassageIndex(question)
+        self._recalled: dict[str, int] = {}
         self._read_counter = 0
         self._coverage = ResearchCoverage()
         self._catalog = ResearchCatalog()
@@ -319,6 +323,7 @@ class AutonomousToolBudget:
                 # otherwise even an explicit recall cannot recover the tail.
                 "content": content,
             }
+            self._passages.observe(self._reads_by_id[read_id], str(result.get("published_at") or ""))
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
             entry["latest_read_id"] = read_id
@@ -721,6 +726,14 @@ class AutonomousToolBudget:
                 "unusable_reads": len(self._skipped_reads),
             }
 
+    def passage_hints(self) -> str:
+        with self._lock:
+            return self._passages.hint()
+
+    def cached_passages(self) -> dict[tuple[str, str], tuple[int, str]]:
+        with self._lock:
+            return self._passages.passages(self._reads_by_id)
+
     def _recall(self, arguments: dict[str, Any]) -> dict[str, Any]:
         source_id = str(arguments.get("source_id") or "").strip().upper()
         read_id = str(arguments.get("read_id") or "").strip().upper()
@@ -807,7 +820,19 @@ class AutonomousToolBudget:
                 match = re.search(re.escape(needle), body, re.IGNORECASE)
                 if match:
                     start = max(0, match.start() - 200)
-            start = min(start, len(body))
+            rid = chosen["read_id"]
+            if start >= len(body):
+                return {"ok": False, "status": "end_of_read", "read_id": rid,
+                        "stored_chars": len(body), "next_offset": None,
+                        "hint": "No text at this offset. Use research_find or an earlier offset."}
+            # A repeated implicit recall should not evict other originals.
+            # Explicit ranges and larger requested windows remain available.
+            if explicit_offset is None and not arguments.get("max_chars"):
+                if needle:
+                    max_chars = min(max_chars, 800)
+                elif rid in self._recalled:
+                    start = self._passages.focus(rid, self._recalled[rid])
+                    max_chars = min(max_chars, 500)
             end = min(len(body), start + max_chars)
             if room is not None:
                 # A recall is a contiguous range. Never use head/tail excerpts
@@ -825,6 +850,9 @@ class AutonomousToolBudget:
                     end = low
                 if end == start and start < len(body):
                     return {"ok": False, "status": "budget_exhausted", "reason": "recall_context"}
+            self._recalled[rid] = start
+            if arguments.get("keep") is True and not chosen["cross_task"]:
+                self._passages.pin(rid, start)
             return {
                 "ok": True,
                 "kind": "recall",
@@ -1194,6 +1222,10 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
                 for item in result.get("results") or []
                 if isinstance(item, dict)
             })
+        elif name == "research_recall" and result.get("ok") and result.get("read_id"):
+            # Equivalent selectors and max_chars can deliver the same range.
+            route = json.dumps([result["read_id"], result.get("offset"), result.get("end_offset")])
+            outcome = result.get("content")
         elif name == "research_find":
             # The same literal may yield a different page after more reads.
             # Changing a limit without changing the hits is not progress.
