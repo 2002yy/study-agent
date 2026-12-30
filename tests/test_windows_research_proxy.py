@@ -210,3 +210,36 @@ def test_relay_partial_response_fails_closed(monkeypatch, partial, reason):
     with pytest.raises(ValueError, match=f"^{reason}$"):
         sh.resolve_public_ips("docs.example")
     assert not sh._DOH_CACHE and factory.call_count == 1
+
+
+@pytest.mark.parametrize("body_seconds", [0.5, 1.1])
+def test_slow_headers_leave_only_remaining_time_for_body(monkeypatch, body_seconds):
+    now = [100.0]
+    monkeypatch.setattr(proxy, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    conn, sock = Mock(), Mock()
+    conn.sock = sock
+    monkeypatch.setattr(proxy.http.client, "HTTPSConnection", lambda *a, **kw: conn)
+    monkeypatch.setattr(proxy.ssl, "create_default_context", Mock())
+
+    def headers():
+        now[0] += 4
+        conn.sock = None  # http.client detaches the socket on Connection: close.
+        response = io.BytesIO(_PUBLIC)
+        response.status, response.will_close, response.length = 200, True, 0
+
+        def read(limit):
+            now[0] += body_seconds
+            return _PUBLIC
+
+        response.read = read
+        return response
+
+    conn.getresponse.side_effect = headers
+    args = ("https://doh.example/resolve?type=A", ("127.0.0.1", 9002), 5.0)
+    if body_seconds > 1:
+        with pytest.raises(TimeoutError):
+            sh._RESOLVER_TUNNEL.read(*args)
+    else:
+        assert sh._RESOLVER_TUNNEL.read(*args) == _PUBLIC
+    assert sock.settimeout.call_args.args == (1.0,)
+    assert conn.close.called and not sh._RESOLVER_TUNNEL._lock.locked()

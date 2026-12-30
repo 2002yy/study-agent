@@ -122,11 +122,16 @@ class ResolverTunnel:
                     conn.sock.settimeout(remaining())
                     conn.request("GET", (endpoint.path or "/") + "?" + endpoint.query,
                                  headers={"Host": endpoint.netloc, "Accept": "application/dns-json"})
-                    conn.sock.settimeout(remaining())
+                    # getresponse detaches conn.sock for Connection: close,
+                    # while the response file still owns the underlying socket.
+                    sock = conn.sock
+                    sock.settimeout(remaining())
                     with conn.getresponse() as response:
                         if response.status != 200:
                             raise ValueError("dns_failed")
+                        sock.settimeout(remaining())
                         body = response.read(65537)
+                        remaining()  # Discard a late body even if the read succeeded.
                         if len(body) > 65536 or response.length:
                             raise ValueError("dns_failed")
                         if response.will_close:
