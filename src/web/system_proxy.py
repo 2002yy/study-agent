@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import os
+import queue
 import ssl
 import sys
 import threading
@@ -148,3 +149,31 @@ class ResolverTunnel:
             raise
         finally:
             self._lock.release()
+
+
+class ResolverPool:
+    """Bound simultaneous DoH reads without queuing every host behind one TLS socket."""
+
+    def __init__(self) -> None:
+        # Match a four-page research batch. Connections are opened on demand;
+        # LIFO reuses the warm tunnel for serial lookups.
+        self._idle: queue.LifoQueue[ResolverTunnel] = queue.LifoQueue(maxsize=4)
+        for _ in range(self._idle.maxsize):
+            self._idle.put_nowait(ResolverTunnel())
+
+    def read(self, url: str, proxy: tuple[str, int], timeout: float) -> bytes:
+        if timeout <= 0:
+            raise TimeoutError
+        until = time.monotonic() + timeout
+        try:
+            tunnel = self._idle.get(timeout=timeout)
+        except queue.Empty as exc:
+            raise TimeoutError from exc
+        try:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            return tunnel.read(url, proxy, remaining)
+        finally:
+            self._idle.task_done()
+            self._idle.put_nowait(tunnel)

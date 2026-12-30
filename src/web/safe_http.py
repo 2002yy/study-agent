@@ -56,7 +56,7 @@ def _raise_safe(reason: str) -> NoReturn:
 
 _DOH_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _DOH_CACHE_MAX = 128
-_RESOLVER_TUNNEL = system_proxy.ResolverTunnel()
+_RESOLVER_TUNNEL = system_proxy.ResolverPool()
 _DNS_STATS = {"queries": 0, "cache_hits": 0, "doh_failures": 0, "seconds": 0.0}
 
 
