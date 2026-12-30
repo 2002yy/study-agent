@@ -16,7 +16,9 @@ from dotenv import load_dotenv
 
 from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
-from src.llm_context import ResearchDraft, compress_working_context, research_messages, restore_passages
+from src.llm_context import (
+    ResearchDraft, compress_working_context, research_messages, restore_passages, shorten_search_previews,
+)
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
 from src.llm_vision import has_image_parts, request_prompt_upper, visual_tool_message
@@ -530,7 +532,8 @@ def _decision_hint(available: float, cost: float, limits: list[int]) -> str:
         "Research budget is tight. " + estimate
         + "If material claims are supported, return RESEARCH_COMPLETE: now (RESEARCH_READY: "
         "with the grounded draft during draft review). Otherwise verify the most material "
-        "gap, switch sources or report a blocker. Avoid repeated full reads."
+        "gap, switch sources or report a blocker. Prefer one useful read over a batch of searches "
+        "you may have no turn to inspect. Avoid repeated full reads."
     )
 
 
@@ -1290,9 +1293,23 @@ def run_tool_loop(
                                 max_tokens=tokens, attempts=1,
                             )
 
-                        # Optional excerpts cannot deny an otherwise affordable turn.
-                        if wire_messages is not without_passages and decision_cost(prompt_chars, 512) > available:
-                            wire_messages = without_passages
+                        # Size the next judgment against the entire priced payload.
+                        # Spend disposable preview space before sacrificing original
+                        # passages. Never borrow from the answer reservation.
+                        if autonomous and evidence and not media_messages and decision_cost(prompt_chars, 4096) > available:
+                            for limit in (120, 48, 0):
+                                smaller = shorten_search_previews(wire_messages, limit)
+                                size = _request_prompt_upper(
+                                    {**request_shape, "messages": smaller}, provider_profile=provider_profile,
+                                )
+                                if size < prompt_chars:
+                                    wire_messages = smaller
+                                    request_shape["messages"] = smaller
+                                    prompt_chars = size
+                                if decision_cost(prompt_chars, 2048) <= available:
+                                    break
+                        if passages and not media_messages and decision_cost(prompt_chars, 512) > available:
+                            wire_messages = shorten_search_previews(without_passages, 0) if autonomous else without_passages
                             request_shape["messages"] = wire_messages
                             prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
                         if evidence and not media_messages:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from src.web.research.facet_coverage import COMMUNITY_CATEGORIES, DOMAIN_COMMUNITY_KEYS, source_need
 from src.web.research.read_adequacy import READ_USABLE
@@ -28,6 +29,59 @@ _QUOTE = re.compile(r"指导价|报价|售价|定价|价格表|起售|\b(?:msrp|
 
 def _community(domain: str) -> bool:
     return any(domain == host or domain.endswith("." + host) for host in _COMMUNITY)
+
+
+_GOV = re.compile(r"(?:^|\.)(?:gov|gov\.cn|gov\.uk|gov\.au|go\.jp|gouv\.fr)$")
+_REPRINT = re.compile(r"转载|转自|据.{1,15}报道|reprinted|republished|syndicated", re.I)
+_ISSUER = re.compile(r"发文机关\s*[|：:]\s*([^|\r\n]{2,80})")
+_SOURCE = re.compile(r"来源\s*[：:]\s*([^\s|]{0,100})")
+_NOTICE = re.compile(r"公告|公报|通告|召回通知|press release|release notes|advisory", re.I)
+_USER_PAGE = re.compile(r"/(?:community|koubei|forums?|discussion[s]?|comments?|bbs|posts?)(?:/|$)", re.I)
+
+
+def publisher_lead(url: str, title: str, snippet: str, terms: set[str]) -> tuple[int, str]:
+    """Rank directions only. An issuer's community post is still user content."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".")
+    if not re.fullmatch(r"[a-z0-9.-]{1,100}", host) or not terms:
+        return 0, ""
+    if _community(host) or _USER_PAGE.search(parsed.path) or host.split(".")[0] in {"club", "bbs", "forum"}:
+        return 0, "community"
+    text = (title + " " + snippet[:600]).lower()
+    # Government Q&A pages often credit the issuing agency in their own
+    # source field. A quoted regulation does not make the Q&A an announcement.
+    government = _GOV.search(host)
+    issuer = _ISSUER.search(text) if government else None
+    credits = _SOURCE.findall(text)
+    if _REPRINT.search(text) or (credits and (not issuer or any(
+        credit != issuer[1].strip() for credit in credits
+    ))):
+        return 0, "reprint"
+    words = set(re.findall(r"[a-z0-9]+", text))
+    if not any(term in words if term.isascii() else term in text for term in terms):
+        return 0, ""
+    if government:
+        return 4, "government notice" if _NOTICE.search(title) else "government"
+    # A match between the host and publisher name is a reason to inspect
+    # authorship, not a trust grant. Do not match a brand in an arbitrary subdomain.
+    labels = host.split(".")
+    if len(labels) < 2:
+        return 0, ""
+    root = labels[-3] if len(labels) >= 3 and labels[-2] in {"com", "co", "org"} else labels[-2]
+    tokens = set(re.findall(r"[a-z0-9-]+", title.lower()))
+    # A byline or site's own name in an article title does not identify a
+    # manufacturer. Require an organization named in the question or a
+    # publisher page with matching host and page structure.
+    named = len(root) >= 3 and root in terms
+    publisher = len(root) >= 3 and root in tokens
+    notice = re.search(r"/(?:press|releases?|announcements?)/", parsed.path, re.I)
+    product = re.search(r"/(?:products?|models?|specifications|pricing|support)/", parsed.path, re.I)
+    home = re.fullmatch(r"([a-z0-9-]+) (?:global home|official site|official website)", title.lower())
+    if (named and _NOTICE.search(text)) or ((named or publisher) and notice):
+        return 3, "issuer announcement"
+    if named or (publisher and product) or (home and len(root) >= 2 and home[1].endswith(root)):
+        return 2, "publisher/product"
+    return 0, ""
 
 
 def prioritize_sources(

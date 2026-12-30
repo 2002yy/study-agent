@@ -112,18 +112,8 @@ def restore_passages(
     return wire
 
 
-def research_messages(
-    transcript: list[dict[str, Any]], state_indexes: Sequence[int],
-    projected: dict[tuple[str, str], str],
-    *, snippet_budget: int | None = None,
-) -> list[dict[str, Any]]:
-    """Trim redundant input, preserving the tool protocol and original trace."""
-    from src.web.answer_evidence import normalize_evidence_text
-
-    stale = set(state_indexes[:-1])
-    messages = [dict(row) for i, row in enumerate(transcript) if i not in stale]
-    # Tool IDs need only match within their assistant turn. Some clients
-    # start counting at one for each new response.
+def _tool_rows(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str | None]]:
+    # Tool IDs are scoped to one assistant turn.
     names: dict[str, str] = {}
     tools = []
     for row in messages:
@@ -136,10 +126,51 @@ def research_messages(
             }
         elif row.get("role") == "tool":
             tools.append((row, names.get(str(row.get("tool_call_id")))))
+    return tools
+
+
+def shorten_search_previews(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Reduce only discovery snippets on a disposable copy. Preserve links, reads and explicit recalls."""
+    wire = [dict(row) for row in messages]
+    for row, name in _tool_rows(wire):
+        if name != "web_search":
+            continue
+        try:
+            result = json.loads(row["content"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+            continue
+        changed = False
+        for item in result["results"]:
+            text = item.get("snippet") if isinstance(item, dict) else None
+            if isinstance(text, str) and len(text) > limit:
+                if limit:
+                    item["snippet"] = text[:limit] + "…"
+                else:
+                    item.pop("snippet")
+                changed = True
+        if changed:
+            row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    return wire
+
+
+def research_messages(
+    transcript: list[dict[str, Any]], state_indexes: Sequence[int],
+    projected: dict[tuple[str, str], str],
+    *, snippet_budget: int | None = None,
+) -> list[dict[str, Any]]:
+    """Trim redundant input, preserving the tool protocol and original trace."""
+    from src.web.answer_evidence import normalize_evidence_text
+
+    stale = set(state_indexes[:-1])
+    messages = [dict(row) for i, row in enumerate(transcript) if i not in stale]
+    tools = _tool_rows(messages)
     seen: set[tuple[str, str, str]] = set()
     find_pages: set[str] = set()
     prefixes: dict[tuple[str, str], str] = {}
     searches = []
+    previews: set[tuple[str, str]] = set()
     snippet_chars = 0
     for row, name in reversed(tools):
         if name not in ("web_search", "web_read", "research_recall", "research_find"):
@@ -170,6 +201,15 @@ def research_messages(
                 result.pop("ranked_urls")
             if urls:
                 result.pop("merge_traces", None)
+            for item in candidates:
+                if not isinstance(item, dict):
+                    continue
+                link, snippet = item.get("url"), item.get("snippet")
+                if not (isinstance(link, str) and link and isinstance(snippet, str) and snippet):
+                    continue
+                if (link, snippet) in previews:
+                    item.pop("snippet")
+                previews.add((link, snippet))
             if snippet_budget is not None:
                 searches.append((row, result))
                 snippet_chars += sum(
@@ -334,6 +374,7 @@ def compress_working_context(
 
 
 __all__ = [
+    "shorten_search_previews",
     "ResearchDraft",
     "research_messages",
     "restore_passages",

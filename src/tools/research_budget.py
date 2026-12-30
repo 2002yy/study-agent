@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
+from src.tools.research_decisions import DecisionChecks
 from src.tools.research_find import find_passages
 from src.tools.research_passages import PassageIndex
 from src.tools.research_structured import StructuredArchive
@@ -156,10 +157,11 @@ class AutonomousToolBudget:
         self._source_counter = 0
         self._reads_by_id: dict[str, dict[str, Any]] = {}
         self._passages = PassageIndex(question)
+        self._checks = DecisionChecks(question)
         self._recalled: dict[str, int] = {}
         self._read_counter = 0
         self._coverage = ResearchCoverage()
-        self._catalog = ResearchCatalog()
+        self._catalog = ResearchCatalog(question)
         self._structured = StructuredArchive()
         self.visual = VisualWorkspace()
         self._video_timeline = VideoTimeline()
@@ -324,6 +326,8 @@ class AutonomousToolBudget:
                 "content": content,
             }
             self._passages.observe(self._reads_by_id[read_id], str(result.get("published_at") or ""))
+            if not result.get("cross_task") and result.get("answer_eligible") is not False:
+                self._checks.observe(read_id, content)
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
             entry["latest_read_id"] = read_id
@@ -553,13 +557,15 @@ class AutonomousToolBudget:
                 if current and name != "research_visual_note":
                     self._video_timeline.record(name, result)
                 if name == "web_search":
-                    self._catalog.record(name, arguments, result)
+                    self._catalog.record(name, arguments, result, current=current)
                     key = self._query_key(arguments)
                     if current and key and self._search_completed(result):
                         self._search_queries.add(key)
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
-                    self._catalog.record(name, arguments, {**result, "read_usable": False})
+                    self._catalog.record(name, arguments, {
+                        **result, "read_usable": False, "cross_task": not current or bool(result.get("cross_task")),
+                    })
                 elif current and name.startswith("github_"):
                     call["result"] = self._structured.record(name, arguments, result)
 
@@ -573,15 +579,17 @@ class AutonomousToolBudget:
             and not result.get("error")
         )
 
-    def catalog_summary(self) -> str:
+    def catalog_summary(self, *, suggest_read: bool = False) -> str:
         with self._lock:
             visual = self.visual.progress()
+            leads = self._catalog.reading_hint() if suggest_read else ""
             return (
                 f"Local catalog: {len(self._catalog.searches)} search outcomes, "
                 f"{len(self._catalog.candidates)} candidate URLs, "
                 f"{len(self._catalog.read_attempts)} read records, "
                 f"{len(self._structured.records)} structured results. "
                 "Use research_catalog or research_result to inspect older entries."
+                + ("\n" + leads if leads else "")
                 + ("\n" + visual if visual else "")
             )
 
@@ -728,7 +736,7 @@ class AutonomousToolBudget:
 
     def passage_hints(self) -> str:
         with self._lock:
-            return self._passages.hint()
+            return "\n".join(filter(None, (self._checks.hint(), self._passages.hint())))
 
     def cached_passages(self) -> dict[tuple[str, str], tuple[int, str]]:
         with self._lock:
