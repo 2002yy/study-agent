@@ -128,10 +128,17 @@ def clean_article_text(text: str, max_chars: int = 5000) -> str:
 
 
 def decode_html_payload(payload: bytes, content_type: str) -> str:
-    match = re.search(r"charset=([\w\-]+)", content_type or "", re.I)
+    match = re.search(r"""charset\s*=\s*["']?([\w-]+)""", content_type or "", re.I)
     encodings: list[str] = []
     if match:
         encodings.append(match.group(1))
+    elif "html" in (content_type or "").lower() and not payload.startswith(b"\xef\xbb\xbf"):
+        # A GB-encoded page often declares its encoding only in the head.
+        # Lossy UTF-8 would keep ASCII markup while discarding the article.
+        head = re.split(rb"</head\s*>|<body\b", payload[:4096], maxsplit=1, flags=re.I)[0]
+        meta = re.search(rb"""<meta\b[^>]*?\bcharset\s*=\s*["']?([\w-]+)""", head, re.I)
+        if meta and meta.group(1).lower() in {b"gb2312", b"gbk", b"gb18030"}:
+            encodings.append("gb18030")
 
     encodings.extend(["utf-8", "gb18030", "gbk"])
 

@@ -9,7 +9,9 @@ import src.web.safe_http as sh
 
 
 @pytest.fixture(autouse=True)
-def _clear_doh_cache():
+def _clear_doh_cache(monkeypatch):
+    # Never use a developer's Windows proxy for these urlopen fixtures.
+    monkeypatch.setattr(sh.system_proxy, "_WINDOWS", False)
     sh.reset_dns_stats()
     yield
     sh.reset_dns_stats()
