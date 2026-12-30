@@ -51,6 +51,27 @@ def test_a_missing_final_url_is_a_failure_not_the_requested_url(monkeypatch):
     assert "content" not in result
 
 
+def test_zhihu_uses_public_heading_only_even_if_relay_supplies_account_title(monkeypatch):
+    import json
+
+    value = {
+        "url": "https://www.zhihu.com/question/123",
+        "title": "(7 封私信 / 3 条消息) 投稿标题 - 知乎",
+        "text": "公开正文" * 50,
+    }
+    monkeypatch.setattr(browse_read, "_execute", lambda *a, **kw: ({"value": value}, ""))
+    for host in ("www.zhihu.com", "zhihu.com", "zhuanlan.zhihu.com"):
+        value["url"] = f"https://{host}/question/123"
+        for heading in ("", "公开标题"):
+            value["publicHeading"] = heading
+            result = read_browse(value["url"])
+            assert result["ok"] and result["content"] == value["text"]
+            assert result["title"] == heading
+            assert "私信" not in json.dumps(result, ensure_ascii=False)
+    value.pop("publicHeading")
+    assert read_browse(value["url"])["title"] == ""
+
+
 def test_a_login_wall_with_no_body_is_reported(monkeypatch):
     monkeypatch.setattr(browse_read, "_execute", lambda *args, **kwargs: ({
         "value": {"url": "https://example.com/", "title": "Sign in", "login": True,

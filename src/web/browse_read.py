@@ -142,8 +142,14 @@ const output = await page.evaluate((limit) => {
     links.push({title: label.slice(0, 200), url: a.href});
     if (links.length >= 60) break;
   }
+  // Zhihu decorates the tab title with the signed-in user's unread counts.
+  // Only export a public post heading, even when it has not rendered yet.
+  const zhihu = /(^|\.)zhihu\.com\.?$/i.test(location.hostname);
   const result = {
-    title: document.title || '',
+    title: zhihu ? '' : document.title || '',
+    publicHeading: zhihu
+      ? (document.querySelector('h1.QuestionHeader-title, h1.Post-Title')?.innerText || '').trim().slice(0, 300)
+      : '',
     url: location.href,
     login,
     // Collapse indentation before the cap, or the limit is spent on spaces.
@@ -361,13 +367,16 @@ def _payload(
         return _failure(final, "browse_login_wall", "the page requires a login")
     if len(text) < 80:
         return _failure(final, "browse_no_content", "the page had no usable body")
+    # Older browser responses may still contain the decorated tab title.
+    host = (urlsplit(final).hostname or "").rstrip(".")
+    title_key = "publicHeading" if host == "zhihu.com" or host.endswith(".zhihu.com") else "title"
     payload: dict[str, Any] = {
         "ok": True,
         "kind": "web_page",
         "url": final,
         "method": "browse",
         "content": text,
-        "title": str(value.get("title") or ""),
+        "title": str(value.get(title_key) or ""),
         "chars": len(text),
         "author": str(value.get("author") or "")[:120],
         "published_at": str(value.get("published_at") or "")[:80],
