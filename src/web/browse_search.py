@@ -254,6 +254,22 @@ def _execute(
         _BROWSER_SLOT.release()
 
 
+def _requires_handoff(value: object, suffix: str) -> bool:
+    # Browse echoes the page's boolean even when there was no challenge.
+    # Ignore only a matching negative line. A separate warning still wins.
+    negative = isinstance(value, dict) and value.get("challenge") is False
+    for line in suffix.splitlines():
+        line = line.strip()
+        if negative and line in {
+            "Challenge: false",
+            "Challenge: false (an interactive one needs handoff(); never solve or retry-loop it)",
+        }:
+            continue
+        if re.match(r"(?:bot challenge|challenge|handoff|human action required)\b", line, re.I):
+            return True
+    return False
+
+
 def _execute_admitted(
     script: str, url: str, timeout: float, *, selector: str = "",
     origins: tuple[str, ...] = (), wait_for: str = "",
@@ -355,8 +371,7 @@ def _execute_admitted(
             value, boundary = json.JSONDecoder().raw_decode(messages)
         except ValueError:
             return None, "browse:invalid_response"
-        if re.search(r"(?im)^\s*(?:bot challenge|challenge|handoff|human action required)\b",
-                     messages[boundary:]):
+        if _requires_handoff(value, messages[boundary:]):
             return None, "browse:human_action_required"
         if isinstance(value, dict):
             return {"value": value}, ""
