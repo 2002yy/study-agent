@@ -1,0 +1,76 @@
+"""Local arithmetic on explicit assumptions. Never establishes a price or tax rule."""
+from __future__ import annotations
+
+import re
+from fractions import Fraction
+from typing import Any, Sequence
+
+_FIELDS = ("target", "price", "fees_low", "fees_high", "tax_pct", "included_vat_pct")
+RESEARCH_TOTAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "research_total",
+        "description": (
+            "Check a budget before rounding. Decimal strings in yuan. Add fees range to price. "
+            "Optional paired rates in percent add price*tax_pct/(100+included_vat_pct). "
+            "Otherwise include applicable tax in fees. Assumptions only."
+        ),
+        "parameters": {
+            "type": "object", "properties": {key: {"type": "string"} for key in _FIELDS},
+            "required": list(_FIELDS[:4]), "additionalProperties": False,
+        },
+    },
+}
+
+
+def _display(amount: Fraction) -> str:
+    # Half-up to fen for display. The range classification uses exact rationals.
+    cents = int(abs(amount) * 100 + Fraction(1, 2))
+    return f"{'-' if amount < 0 else ''}{cents // 100}.{cents % 100:02}"
+
+
+def research_total(args: dict[str, Any]) -> dict[str, Any]:
+    invalid = {"ok": False, "error": "Use nonnegative decimal strings (up to 2 places), "
+               "ordered fees, positive target and both or neither rate (0..100)."}
+    if not isinstance(args, dict) or set(args) not in (set(_FIELDS[:4]), set(_FIELDS)):
+        return invalid
+    if any(not isinstance(v, str) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", v)
+           for v in args.values()):
+        return invalid
+    target, price, low, high, tax, vat = (Fraction(args.get(k, "0")) for k in _FIELDS)
+    if not target or low > high or max(tax, vat) > 100:
+        return invalid
+    extra = price * tax / (100 + vat)
+    left, right = price + extra + low, price + extra + high
+    return {
+        "ok": True, "kind": "research_total", "answer_eligible": False,
+        "added_tax": _display(extra),
+        "totals": [_display(left), _display(right)],
+        "total_minus_target": [_display(left - target), _display(right - target)],
+        "comparison": "above" if left > target else "within" if right <= target else "straddles",
+    }
+
+
+def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
+    """Recompute bounded numeric notes. Do not copy arbitrary tool text to the writer."""
+    notes = []
+    for call in reversed(calls):
+        if call.get("name") != "research_total" or call.get("cross_task"):
+            continue
+        result = call.get("result")
+        if not isinstance(result, dict) or result.get("ok") is not True or result.get("cross_task"):
+            continue
+        args = call.get("arguments") or {}
+        checked = research_total(args)
+        if not checked["ok"]:
+            continue
+        note = (
+            f"目标{args['target']}，车价{args['price']}，另加税{checked['added_tax']}，"
+            f"其他费用{args['fees_low']}~{args['fees_high']}，合计{'~'.join(checked['totals'])}，"
+            f"总额减目标{'~'.join(checked['total_minus_target'])}（{checked['comparison']}）"
+        )
+        if note not in notes:
+            notes.append(note)
+        if len(notes) == 3:
+            break
+    return "仅供复核的假设试算（元，非证据，需核对口径与适用性）：" + "；".join(notes) if notes else ""

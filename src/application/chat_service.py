@@ -721,10 +721,14 @@ class ChatService:
         self, command: ChatCommand, web_tools: WebToolTrace, skill_instruction: str,
     ) -> str:
         from src.web.research.research_interaction import steering_answer_instruction
-        from src.tools.research_decisions import answer_guidance
+        from src.tools.research_decisions import answer_guidance, drive_away
+        from src.tools.research_total import calculation_notes
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
-        decision = answer_guidance(web_tools.query or getattr(command, "user_input", "")) if web_tools.calls else ""
+        question = web_tools.query or getattr(command, "user_input", "")
+        decision = answer_guidance(question) if web_tools.calls else ""
+        if decision and drive_away(question):
+            decision += calculation_notes(web_tools.calls)
         stop_instruction = ""
         reason = {
             "deadline": "已到研究时限",

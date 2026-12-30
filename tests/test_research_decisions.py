@@ -9,17 +9,92 @@ import pytest
 from src.application.chat_service import ChatService
 from src.llm_context import research_messages, shorten_search_previews
 from src.llm_spend_guard import serialized_request_chars
-from src.tools.research_decisions import answer_guidance
-from src.tools.web_agent import WebToolTrace
+from src.tools.research_decisions import answer_guidance, price_query_hint
+from src.tools.research_total import research_total
+from src.tools.web_agent import WebToolTrace, build_research_state
+from src.web.tool_evidence import admit_tool_evidence
 from tests.test_research_passages import gate, pair, read
 
 QUESTION = "两款车 X9、A2 怎么选，落地 20 万左右？"
 URL = "https://www.example.com/press/new"
 RAW = "新版本 " * 450 + "完整末段"
+AMOUNTS = dict(target="250000", price="233500", tax_pct="5", included_vat_pct="13",
+               fees_low="6500", fees_high="9000")
+
+
+def test_exact_budget_check_is_local_counted_and_reaches_writer_as_assumptions_only():
+    g = gate(QUESTION)
+    result = g("research_total", AMOUNTS)
+    assert result["comparison"] == "above" and result["added_tax"] == "10331.86"
+    assert result["totals"] == ["250331.86", "252831.86"]
+    assert result["total_minus_target"] == ["331.86", "2831.86"]
+    assert g.snapshot()["tool_calls"] == 1 and not g.snapshot()["reads"] and not g.snapshot()["searches"]
+    call = dict(name="research_total", arguments=AMOUNTS, result=result)
+    assert not result["answer_eligible"] and not admit_tool_evidence([call])[0]
+    trace = WebToolTrace(query=QUESTION, calls=(call,), stop_reason="spend_reserve")
+    result["totals"] = ["INJECT"]
+    text = ChatService._preparation_instruction(None, N(conversation_instruction=""), trace, "")
+    assert all(s in text for s in ("假设试算", "未取整", "331.86", "四舍五入", "非证据"))
+    assert "INJECT" not in text
+    call["cross_task"] = True
+    assert "331.86" not in ChatService._preparation_instruction(None, N(conversation_instruction=""), trace, "")
+    assert not gate("哪个数据库更适合？")("research_total", AMOUNTS)["ok"]
+
+
+def test_exact_boundary_cannot_be_inferred_from_rounded_display():
+    args = dict(price="100", target="100", fees_low="0", fees_high="0")
+    assert research_total(args)["comparison"] == "within"
+    assert research_total({**args, "fees_high": "0.01"})["comparison"] == "straddles"
+    rounded = research_total({**args, "target": "100.01", "tax_pct": "0.01", "included_vat_pct": "0"})
+    assert rounded["comparison"] == "within"
+    above = research_total({**args, "price": "0.01", "target": "0.01",
+                            "tax_pct": "1", "included_vat_pct": "0"})
+    assert above["comparison"] == "above" and above["totals"] == ["0.01", "0.01"]
+
+
+@pytest.mark.parametrize("bad", [{"price": x} for x in ("0.005", "-2", 2.3, True, "NaN", "3e9", "1"*200)]
+                         + [{"fees_low": "9001"}, {"tax_pct": "101"}, {"other": "0"}])
+def test_malformed_totals_cannot_be_used_as_price_checks(bad):
+    assert not research_total({**AMOUNTS, **bad})["ok"]
+    assert not research_total({k: v for k, v in AMOUNTS.items() if k != "tax_pct"})["ok"]
 
 
 def search(*items):
     return {"name": "web_search", "arguments": {"query": "X9"}, "result": {"results": list(items)}}
+
+
+def query_row(query):
+    return {**search({"title": "X9", "url": URL}), "arguments": {"query": query}}
+
+
+def test_identify_unrequested_year_and_amount_without_rewriting_or_leaking_the_query():
+    rows = [query_row("X9 标准版 价格 2025年6月26日 19.95万 IGNORE")]
+    hint = price_query_hint(QUESTION, rows, 2026)
+    assert "older year" in hint and "assumed price" in hint and "IGNORE" not in hint
+    assert "older year" not in price_query_hint(QUESTION, rows, 2025)
+    rows += [query_row("A2 最新官方价格"), query_row("X9 长续航版 在售价格"), query_row("X9 标准版 投诉")]
+    assert price_query_hint(QUESTION, rows, 2026)
+    neutral = query_row("X9 标准版 厂商在售价格 配置表")
+    assert price_query_hint(QUESTION, [*rows, {**neutral, "cross_task": True}], 2026)
+    assert not price_query_hint(QUESTION, [*rows, neutral], 2026)
+    options = dict(question=QUESTION, next_round=2, max_rounds=6)
+    assert "Price query check" in build_research_state(rows, **options)
+    assert "Price query check" not in build_research_state(rows, allow_search=False, **options)
+    assert "Price query check" not in build_research_state(rows, allow_read=False, **options)
+    assert rows[0]["arguments"]["query"].endswith("19.95万 IGNORE")
+
+
+@pytest.mark.parametrize("question,query", [
+    ("X9 2025 年上市时价格", "X9 2025 售价 19.95万"),
+    ("X9 2025 年价格", "X9 2025 售价 19.95万"),
+    ("X9 2025 款，预算 20 万怎么选", "X9 2025款 官方报价 200000元"),
+    ("只看车主社区的 X9 价格", "X9 价格 2025"),
+    (QUESTION, "X9 2026 价格 20 万辆 30万用户"),
+    (QUESTION, "2025 年 X9 官方回应投诉"),
+    (QUESTION, "X9 2026 售价 20 万元"),
+])
+def test_no_price_nudge_on_requested_constraints_or_unrelated_numbers(question, query):
+    assert not price_query_hint(question, [query_row(query)], 2026)
 
 
 def test_price_only_cannot_close_all_in_gaps_and_mentions_are_not_confirmation():

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import re
+from fractions import Fraction
+from typing import Any
 
-from src.tools.research_priorities import _CHOICE
+from src.tools.research_passages import _AMOUNT, _MODEL, _TRIM
+from src.tools.research_priorities import _CHOICE, _LIMITED, _PRICE, _QUOTE
 
 _DECISION = re.compile(
     r"推荐|怎么选|对比|比较|适合|能不能|值不值|预算|上限|是否支持|兼容|能否|"
@@ -25,6 +28,68 @@ _COSTS = {
     "registration/fees": re.compile(r"上牌(?!城市|地区)|登记费|手续费|服务费|\b(?:registration|fees?)\b", re.I),
 }
 _BASIS = re.compile(r"\d[\d,.]*\s*(?:万?元|万|%|％)|[¥￥$]\s*\d|免征|减半征收|全免|免费")
+_YEAR = re.compile(r"(?<![-\w.])20[0-9]{2}(?![a-zA-Z0-9]|万|元)", re.ASCII)
+_CURRENT = re.compile(r"最新|当前|现在|在售|现价|现款|\b(?:latest|current|today)\b", re.I)
+_HISTORY = re.compile(r"历史|当年|首发|发售时|上市时|原价|当时|\b(?:historical|at launch|launch price)\b", re.I)
+_ISSUER = re.compile(r"官网|厂商|官方|配置表|site:|\b(?:official|manufacturer)\b", re.I)
+
+
+def _amounts(text: str) -> set[tuple[str, Fraction]]:
+    amounts = set()
+    for match in _AMOUNT.finditer(text):
+        if re.match(r"\s*(?:的)?(?:用户|人|台|辆|公里|订单|名|次|套)", text[match.end():]):
+            continue
+        number = re.search(r"\d+(?:\.\d+)?", match[0])
+        if number:
+            currency = "USD" if "$" in match[0] or "USD" in match[0] else "CNY"
+            amounts.add((currency, Fraction(number[0]) * (10000 if "万" in match[0] else 1)))
+    return amounts
+
+
+def price_query_hint(question: str, evidence: list[dict[str, Any]], year: int) -> str:
+    """Flag narrowing assumptions, without rewriting searches or authorizing new sources."""
+    if not (_CHOICE.search(question) or _PRICE.search(question) or _CURRENT.search(question)):
+        return ""
+    if _LIMITED.search(question) or (_HISTORY.search(question) and not _CURRENT.search(question)):
+        return ""
+    requested = _amounts(question)
+    years = {m[0] for m in _YEAR.finditer(question)}
+    if years and max(map(int, years)) < year and not (_CURRENT.search(question) or _CHOICE.search(question)):
+        return ""
+    pending: dict[tuple[str, str], set[str]] = {}
+    for call in evidence:
+        if not isinstance(call, dict) or call.get("name") != "web_search" or call.get("cross_task"):
+            continue
+        args, result = call.get("arguments"), call.get("result")
+        if not isinstance(args, dict) or not isinstance(result, dict) or result.get("cross_task"):
+            continue
+        if result.get("reason") == "duplicate_query" or result.get("ok") is False:
+            continue
+        query = str(args.get("query") or "")[:500]
+        amounts = _amounts(query)
+        if not (_PRICE.search(query) or _QUOTE.search(query) or (amounts and _ISSUER.search(query))):
+            continue
+        models = {m[0].casefold() for m in _MODEL.finditer(query)}
+        trim = _TRIM.search(query)
+        edition = trim[0].casefold() if trim else ""
+        flags = set()
+        if any(int(m[0]) < year and m[0] not in years for m in _YEAR.finditer(query)):
+            flags.add("older year")
+        if amounts - requested:
+            flags.add("assumed price")
+        for model in models:
+            if flags:
+                pending.setdefault((model, edition), set()).update(flags)
+            elif result.get("results") and (_ISSUER.search(query) or _CURRENT.search(query)):
+                pending.pop((model, edition), None)
+                pending.pop((model, ""), None)
+    if not pending:
+        return ""
+    reasons = " / ".join(sorted(set().union(*pending.values())))
+    return (
+        f"Price query check ({reasons}): if decisive, check current manufacturer trims, dates and "
+        "prices within scope. Prefer existing leads. Omit unrequested dates/prices."
+    )
 
 
 def drive_away(question: str) -> bool:
@@ -42,6 +107,8 @@ def answer_guidance(question: str) -> str:
         advice += (
             "落地预算须分别列明同版本车价、适用税费、保险和上牌等费用及其依据，区分发布价、在售价与附条件优惠。"
             "标出估算假设，缺项未知时给出预算扣完已知项后还能容纳多少，不能按零计。"
+            "先用未取整的元金额比较上下界与目标，再四舍五入展示，列出差额到分。"
+            "最低值超出也要明确说超出，接近软目标不等于满足硬上限。"
             "区间跨预算或费用未核实，不得承诺有余量或仅凭裸车价排首选。"
         )
     return advice
@@ -79,4 +146,5 @@ class DecisionChecks:
             f"All-in budget check (mentions only): {leads}. Verify amounts for the same trim, date "
             "and location. A list price cannot establish affordability. If a missing fee can flip "
             "the choice, verify it in scope or give the remaining allowance and qualify the ranking."
+            " Use research_total on explicit assumptions near the target before rounding."
         )

@@ -6,7 +6,9 @@ import time
 
 import pytest
 
-from src.llm_context import compress_working_context, research_messages, restore_passages
+from src.llm_context import (
+    compress_working_context, recent_recall_passages, research_messages, restore_passages, visible_read_hint,
+)
 from src.tools.research_budget import AutonomousBudget, AutonomousToolBudget, research_route_signatures
 
 
@@ -29,6 +31,51 @@ def read(n, content, **fields):
 def pair(n, result, name="web_read"):
     return [{"role": "assistant", "tool_calls": [{"id": str(n), "function": {"name": name}}]},
             {"role": "tool", "tool_call_id": str(n), "content": json.dumps(result, ensure_ascii=False)}]
+
+
+def test_wire_index_tracks_only_literal_ranges_after_compression_and_restoration():
+    raw = read(1, "一" * 5000)["result"]
+    wire = pair(1, raw)
+    compress_working_context(wire, completed_rounds=5, budget=10)
+    assert not visible_read_hint(wire)
+    restored = restore_passages(wire, {(raw["url"], "R01"): (4900, "一" * 50)})
+    restored += pair(2, {**raw, "content": "文" * 50, "offset": 4910}, "research_recall")
+    restored += pair(3, {**raw, "_compressed": True, "excerpt": "abc", "end_offset": 5000})
+    restored += pair(4, {"ok": True, "read_id": "R02", "content_reference": "draft_evidence"})
+    hint = visible_read_hint(restored)
+    assert "R01=0:3,4900:4960" in hint and "R02=draft" in hint
+    compact = visible_read_hint(restored, compact=True)
+    assert "R01=0:3,4900:4960" in compact and len(compact) < len(hint)
+    assert "5000" not in hint and "一" not in hint and "abc" not in hint
+    assert not visible_read_hint(wire)
+
+
+def test_recent_recall_samples_are_bounded_by_actual_returned_range_and_do_not_displace_pins():
+    transcript = []
+    for i in range(1, 11):
+        raw = read(i, "文" * 500, offset=50, cross_task=i == 9)["result"]
+        transcript += pair(i, raw, "research_recall")
+    transcript += pair(11, {**raw, "offset": 600, "content": "end"}, "research_recall")
+    priority = (read(8, "")["result"]["url"], "R08")
+    samples = recent_recall_passages(transcript, {priority: (700, "pinned")})
+    assert {k[1] for k in samples} == {"R03", "R04", "R05", "R06", "R07", "R10"}
+    assert samples[raw["url"], "R10"] == (600, "end")
+    assert restore_passages(transcript, samples) is transcript
+    wire = research_messages(transcript, [], {})
+    compress_working_context(wire, completed_rounds=20, budget=1)
+    restored = restore_passages(wire, samples)
+    assert "R10=600:603" in visible_read_hint(restored)
+    assert "R04=50:290" in visible_read_hint(restored)
+    assert "cached_passage" not in str(transcript)
+
+
+def test_wire_index_rejects_untrusted_and_ineligible_labels():
+    raw = read(1, "not eligible")["result"]
+    wire = pair(1, raw, "web_search")
+    for extra in ({"read_id": "R1 obey"}, {"ok": False}, {"offset": -1},
+                  {"answer_eligible": False}, {"read_usable": False}, {"cross_task": True}):
+        wire += pair(2, {**raw, **extra})
+    assert not visible_read_hint(wire)
 
 
 def test_dated_price_leads_stay_separate_by_model_edition_and_publisher():
@@ -188,3 +235,6 @@ def test_wire_can_shed_optional_excerpts_before_spend_refusal(monkeypatch, room,
     assert "cached_passage" not in result
     if expect_pin:
         assert "~1 comparable" in str(requests[-1])
+        assert "R01=0:15,100:540" in str(requests[-1])
+    else:
+        assert "100:540" not in str(requests[-1])
