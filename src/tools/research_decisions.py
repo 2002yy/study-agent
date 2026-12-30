@@ -19,9 +19,12 @@ _VEHICLE = re.compile(
 )
 _COSTS = {
     "tax": re.compile(r"购置税|免税|税率|销售税|\b(?:sales tax|registration tax|VAT)\b", re.I),
-    "insurance": re.compile(r"保险费?|保费|交强险|车险|\binsurance\b", re.I),
-    "registration/fees": re.compile(r"上牌|登记费|手续费|服务费|\b(?:registration|fees?)\b", re.I),
+    "insurance": re.compile(
+        r"(?:保险费?|保费|交强险|车险)(?!计算|理赔|实际赔付|杠|丝)|\binsurance\b(?! calculator)", re.I,
+    ),
+    "registration/fees": re.compile(r"上牌(?!城市|地区)|登记费|手续费|服务费|\b(?:registration|fees?)\b", re.I),
 }
+_BASIS = re.compile(r"\d[\d,.]*\s*(?:万?元|万|%|％)|[¥￥$]\s*\d|免征|减半征收|全免|免费")
 
 
 def drive_away(question: str) -> bool:
@@ -50,17 +53,28 @@ class DecisionChecks:
     def __init__(self, question: str) -> None:
         self.vehicle = drive_away(question)
         self.references: dict[str, str] = {}
+        self.with_basis: set[str] = set()
 
     def observe(self, read_id: str, body: str) -> None:
         if self.vehicle and re.fullmatch(r"R[0-9]+", read_id):
             for name, pattern in _COSTS.items():
-                if pattern.search(body):
-                    self.references[name] = read_id
+                for match in pattern.finditer(body):
+                    nearby = re.split(r"[。！？；|\n]", body[match.end():match.end() + 40], maxsplit=1)[0]
+                    if _BASIS.search(nearby):
+                        self.references[name] = read_id
+                        self.with_basis.add(name)
+                        break
+                    if name not in self.with_basis:
+                        self.references[name] = read_id
 
     def hint(self) -> str:
         if not self.vehicle:
             return ""
-        leads = ", ".join(f"{name}={self.references.get(name, 'unseen')}" for name in _COSTS)
+        leads = ", ".join(
+            f"{name}={self.references.get(name, 'unseen')}"
+            + (" (no amount found)" if name in self.references and name not in self.with_basis else "")
+            for name in _COSTS
+        )
         return (
             f"All-in budget check (mentions only): {leads}. Verify amounts for the same trim, date "
             "and location. A list price cannot establish affordability. If a missing fee can flip "

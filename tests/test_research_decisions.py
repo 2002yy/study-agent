@@ -35,6 +35,16 @@ def test_price_only_cannot_close_all_in_gaps_and_mentions_are_not_confirmation()
     hints = g.passage_hints()
     assert "tax=R04" in hints and "registration/fees=R04" in hints
     assert "insurance=unseen" in hints and "mentions only" in hints and "remaining allowance" in hints
+    assert "tax=R04 (no amount found)" in hints
+    g.seed_from_calls([read(5, "购置税减半征收。保险费约6000元。"), read(6, "保险费另计。")])
+    assert "tax=R05, insurance=R05," in g.passage_hints()
+
+
+def test_navigation_and_claim_payouts_are_not_cost_estimates():
+    g = gate(QUESTION)
+    g.seed_from_calls([read(1, "上牌城市 | 购车城市 | 车险计算 车贷计算 保险实际赔付 保险杠 800元")])
+    assert "insurance=unseen" in g.passage_hints()
+    assert "registration/fees=unseen" in g.passage_hints()
 
 
 def test_answer_checks_reach_chat_even_on_budget_stop_without_injecting_user_material():
