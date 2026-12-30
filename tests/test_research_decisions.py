@@ -131,6 +131,32 @@ def test_catalog_snippet_exact_paging_without_network_read_or_new_evidence():
     assert g("research_catalog", args)["status"] == "budget_exhausted"
 
 
+@pytest.mark.parametrize("prior_task", [False, True])
+def test_canonical_alias_exposes_current_exact_pair_and_preserves_older_pages(prior_task):
+    g = gate(QUESTION)
+    old_url = URL + "?utm_source=old"
+    g.seed_catalog([search({"url": old_url, "title": "Old", "snippet": "old preview"})],
+                   same_question=not prior_task)
+    previous = g("research_catalog", {"view": "snippet", "query": old_url, "limit": 3})
+    g.seed_catalog([search({"url": URL, "title": "Example X9 release notes", "snippet": "new preview here"})],
+                   same_question=True)
+    page = g("research_catalog", {"view": "candidates"})
+    assert page["total"] == 1
+    row = page["items"][0]
+    assert row["url"] == URL and row["title"] == "Example X9 release notes"
+    assert row["snippet_chars"] == len("new preview here")
+    assert row["candidate_id"] in g.catalog_summary(suggest_read=True)
+    current = g("research_catalog", {"view": "snippet", "query": row["candidate_id"]})
+    assert current["snippet"] == "new preview here" and current["url"] == URL
+    if prior_task:
+        assert not previous["ok"]
+        assert not g("research_catalog", {"view": "snippet", "query": old_url})["ok"]
+    else:
+        rest = g("research_catalog", {"view": "snippet", "query": previous["candidate_id"],
+                                      "offset": previous["next_offset"]})
+        assert previous["snippet"] + rest["snippet"] == "old preview" and rest["url"] == old_url
+
+
 def test_new_search_cannot_splice_a_different_snippet_into_an_open_page():
     g = gate(QUESTION)
     args = {"view": "snippet", "query": URL, "limit": 4}

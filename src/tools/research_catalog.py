@@ -146,6 +146,12 @@ class ResearchCatalog:
                 identity = "C" + digest.hexdigest()[:16]
                 self._snippets[identity] = (url, snippet)
                 self._latest[url] = identity
+                # Move the catalog pointer as one unit. Exact-URL lookups and
+                # already issued IDs still resolve to their own saved text.
+                title = _text(item.get("title") or item.get("text"), 300)
+                if title or candidate["url"] != url:
+                    candidate["title"] = title
+                candidate["url"] = url
             if candidate["url"] != url:
                 return
             if url in self._latest:
