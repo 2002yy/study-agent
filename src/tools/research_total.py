@@ -11,8 +11,8 @@ RESEARCH_TOTAL_TOOL = {
     "function": {
         "name": "research_total",
         "description": (
-            "Check a budget before rounding. Decimal strings in yuan. Add fees range to price. "
-            "Optional paired rates in percent add price*tax_pct/(100+included_vat_pct). "
+            "Compare price + fees range to target before rounding. Yuan, decimal strings (max 2 places). "
+            "Optional paired rates (%) add price*tax_pct/(100+included_vat_pct). "
             "Otherwise include applicable tax in fees. Assumptions only."
         ),
         "parameters": {
@@ -58,7 +58,7 @@ def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
     """Recompute bounded numeric notes. Do not copy arbitrary tool text to the writer."""
     notes = []
     for call in reversed(calls):
-        if call.get("name") != "research_total" or call.get("cross_task"):
+        if not isinstance(call, dict) or call.get("name") != "research_total" or call.get("cross_task"):
             continue
         result = call.get("result")
         if not isinstance(result, dict) or result.get("ok") is not True or result.get("cross_task"):
@@ -67,9 +67,12 @@ def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
         checked = research_total(args)
         if not checked["ok"]:
             continue
-        tax = f"另加税{checked['added_tax']}" if "tax_pct" in args else "税额未单列，核实费用是否含税"
+        tax = (
+            f"基础价含{args['included_vat_pct']}%增值税，按不含税价的{args['tax_pct']}%另加税{checked['added_tax']}"
+            if "tax_pct" in args else "税额未单列，核实费用是否含税"
+        )
         note = (
-            f"目标{args['target']}，车价{args['price']}，{tax}，"
+            f"目标{args['target']}，基础价{args['price']}，{tax}，"
             f"其他费用{args['fees_low']}~{args['fees_high']}，合计{'~'.join(checked['totals'])}，"
             f"总额减目标{'~'.join(checked['total_minus_target'])}（{checked['comparison']}）"
         )
@@ -77,4 +80,4 @@ def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
             notes.append(note)
         if len(notes) == 3:
             break
-    return "仅供复核的假设试算（元，非证据，需核对口径与适用性）：" + "；".join(notes) if notes else ""
+    return "仅供复核的假设试算（元，非证据。核实各项来源，按未取整值比较，金额显示到分）：" + "；".join(notes) if notes else ""

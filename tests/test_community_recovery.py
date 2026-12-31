@@ -58,6 +58,7 @@ def test_model_can_switch_after_three_hits_fail_and_read_native_replies(monkeypa
             call("web_read", url=hit["url"])
         state = state_provider(calls, 2)
         assert "0 distinct usable" in state and "3 candidates" in state
+        assert "read_failed:" in state and "timeout" in state
         assert "zhihu" in state and "browser engine: google, bing, brave" in state
         assert "duckduckgo" not in state
         assert seen == ["broad"]

@@ -38,7 +38,56 @@ def test_exact_budget_check_is_local_counted_and_reaches_writer_as_assumptions_o
     assert "INJECT" not in text
     call["cross_task"] = True
     assert "331.86" not in ChatService._preparation_instruction(None, N(conversation_instruction=""), trace, "")
-    assert not gate("哪个数据库更适合？")("research_total", AMOUNTS)["ok"]
+
+
+@pytest.mark.parametrize("question", ["X9 和 A2 办齐要多少，20 万够不够？", "请核对设备报价单。"])
+def test_total_passes_through_the_research_loop_without_vehicle_keywords(monkeypatch, question):
+    from src.llm_client import run_tool_loop
+    from src.tools.persistent_web_agent import AUTONOMOUS_RESEARCH_FLAG, PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+    from tests.test_llm_tool_loop_continuation import _Client, _install, _text_only, _tool_call
+
+    monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
+    args = dict(target="200000", price="195000", fees_low=4000, fees_high=6000)
+    client = _Client([
+        _tool_call("web_read", json.dumps({"url": URL})),
+        _tool_call("research_total", json.dumps(args)),
+        _text_only("按报价及费用区间，可能超出目标。" + URL),
+    ])
+    _install(monkeypatch, client)
+    gateway = N(read=lambda url, **kw: {"ok": True, "url": url, "content": "基础报价 195000 元。"})
+    agent = PersistentWebToolAgent(gateway=gateway, research_service=FakeService(), run_loop=run_tool_loop)
+    trace = agent.resolve(question, research_intent=True)
+    assert not trace.error and trace.stop_reason == "completed" and client.calls == 3
+    assert [c["name"] for c in trace.admitted_calls()] == ["web_read"]
+    assert trace.tool_calls == 2 and "straddles" in str(client.requests[-1]["messages"])
+    text = ChatService._preparation_instruction(None, N(conversation_instruction=""), trace, "")
+    assert all(s in text for s in ("基础价195000", "199000.00~201000.00", "straddles", "非证据"))
+    assert "车价" not in text and "保险" not in text and "上牌" not in text
+
+
+def test_writer_keeps_rate_assumptions_separate_and_rejects_failed_or_foreign_totals():
+    from src.tools.research_total import calculation_notes
+
+    def call(**changes):
+        args = {**AMOUNTS, **changes}
+        return dict(name="research_total", arguments=args, result=research_total(args))
+
+    first = call(price="100", included_vat_pct="0", tax_pct="5")
+    same_tax = call(price="100", included_vat_pct="10", tax_pct="5.5")
+    notes = calculation_notes([first, same_tax, first])
+    assert notes.count("另加税5.00") == 2 and "含10%增值税" in notes and "5.5%" in notes
+    for flags in ({"ok": False}, {"cross_task": True}):
+        assert not calculation_notes([{**first, "result": {**first["result"], **flags}}])
+
+
+def test_local_totals_respect_the_shared_tool_limit_outside_vehicle_questions():
+    g = gate("核对设备报价")
+    for _ in range(g.snapshot()["max_tool_calls"]):
+        assert g("research_total", AMOUNTS)["ok"]
+    refused = g("research_total", AMOUNTS)
+    assert refused["reason"] == "tool_quota" and not refused["ok"]
+    assert g.snapshot()["reads"] == g.snapshot()["searches"] == 0
 
 
 @pytest.mark.parametrize("price,low,high,comparison", [

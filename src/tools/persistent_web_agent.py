@@ -37,7 +37,6 @@ from src.tools.research_budget import (
     research_route_signatures,
 )
 from src.tools.research_catalog import RESEARCH_CATALOG_TOOL
-from src.tools.research_decisions import drive_away
 from src.tools.research_total import RESEARCH_TOTAL_TOOL
 from src.llm_context import ResearchDraft
 from src.tools.research_deferred_reads import DeferredReads, deferred_tools
@@ -1589,7 +1588,7 @@ class PersistentWebToolAgent(WebToolAgent):
             *WEB_TOOLS, _PR_REVIEW_CONTEXT_TOOL, _RESEARCH_RECALL_TOOL,
             _RESEARCH_TASKS_TOOL, RESEARCH_COVERAGE_TOOL, RESEARCH_CATALOG_TOOL,
             RESEARCH_FIND_TOOL, RESEARCH_RESULT_TOOL, VIDEO_TIMELINE_TOOL,
-            *([RESEARCH_TOTAL_TOOL] if drive_away(user_input) else []),
+            RESEARCH_TOTAL_TOOL,
             *([VIDEO_FRAMES_TOOL, VISUAL_NOTE_TOOL] if gate.visual.enabled else []),
             *([LOCAL_VISION_TOOL] if gate.local_vision.config is not None else []),
         ]
