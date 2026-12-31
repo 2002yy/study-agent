@@ -35,7 +35,10 @@ RESEARCH_CATALOG_TOOL = {
             "type": "object",
             "properties": {
                 "view": {"type": "string", "enum": ["searches", "candidates", "reads", "platforms", "snippet"]},
-                "query": {"type": "string", "description": "Metadata substring or exact snippet selector."},
+                "query": {"type": "string", "description": (
+                    "Metadata substring. Candidates also search saved previews and return snippet_match_offset "
+                    "for view=snippet (query=exact candidate_id or URL, offset in characters)."
+                )},
                 "status": {"type": "string", "description": "Filter status, e.g. unread, usable, failed."},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {
@@ -354,6 +357,18 @@ class ResearchCatalog:
                 {**item, "status": statuses.get(key, "unread")}
                 for key, item in self.candidates.items()
             ]
+            if term := _text(arguments.get("query")):
+                # Match only the current preview behind this exact ID. Return a
+                # pointer, never a second copy of the snippet or a read.
+                pattern = re.compile(re.escape(term), re.I)
+                matches = []
+                for row in rows:
+                    preview = self._snippets.get(row.get("candidate_id", ""))
+                    if preview and (hit := pattern.search(preview[1])):
+                        matches.append({**row, "snippet_match_offset": hit.start()})
+                    elif term.casefold() in str(row).casefold():
+                        matches.append(row)
+                return page_rows(matches, {**arguments, "query": ""}, room=room)
         else:
             return {"ok": False, "error": "view must be searches, candidates, reads, platforms or snippet"}
         return page_rows(rows, arguments, room=room)

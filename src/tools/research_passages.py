@@ -20,7 +20,10 @@ _TRIM = re.compile(
     r"(?:后驱|前驱|两驱|四驱)?(?:标准|长续航|基础|入门|高配|旗舰|性能|豪华|专业|Pro|Max)版"
     r"|\b(?:standard|pro|max|premium|base)\b", re.I,
 )
-_PRICE_WORD = re.compile(r"起售|指导价|售价|定价|报价|价格|\b(?:price|msrp|costs?)\b", re.I)
+_PRICE_WORD = re.compile(
+    r"(?:起售(?:价)?|指导价|售价|定价|报价|价格|\b(?:price|msrp|costs?)\b)\s*(?:为|是|仅|约|从|is|from)?\s*$",
+    re.I,
+)
 _RANGE = re.compile(r"\s*[-–—~～至到]\s*")
 _DATE = re.compile(r"20\d{2}(?:[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?)?")
 _AI = re.compile(r"(?:由|为|使用)\s*AI\s*生成|AI[- ]generated", re.I)
@@ -84,10 +87,15 @@ class PassageIndex:
             before, after = region[:price.start()], region[price.end():]
             if _RANGE.match(after) or re.search(r"\d\s*[-–—~～至到]\s*$", before):
                 continue
-            if re.match(r"\s*(?:的)?(?:用户|人|台|辆|公里|订单|名|次|套)", after):
+            if re.match(r"\s*(?:的)?(?:用户|人|台|辆|公里|订单|名|次|套|权益|优惠|补贴|礼金|折扣)", after):
                 continue
             edition = _TRIM.search(before)
-            if not edition and not _PRICE_WORD.search(before) and not re.match(r"\s*[:：]?\s*$", before):
+            # A trim in the headline does not make a later saving its price.
+            # Require a direct label or an adjacent amount, then keep looking
+            # at later model mentions when this one is ambiguous.
+            label = before[edition.end():] if edition else before
+            label = label.rstrip(" \t\r\n:：(（")
+            if label.strip() and not _PRICE_WORD.search(label):
                 continue
             if model not in best or edition:
                 amount = "".join(price[0].split()).replace("万元", "万")
