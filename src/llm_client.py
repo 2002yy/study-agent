@@ -531,8 +531,8 @@ def _decision_hint(available: float, cost: float, limits: list[int]) -> str:
         return estimate + "Choose whether to check a gap, change sources or finish."
     return (
         "Research budget is tight. " + estimate
-        + "If material claims are supported, return RESEARCH_COMPLETE: now (RESEARCH_READY: "
-        "with the grounded draft during draft review). Otherwise verify the most material "
+        + "If material claims are supported, finish now with concise findings and sources. "
+        "Otherwise verify the most material "
         "gap, switch sources or report a blocker. Prefer one useful read over a batch of searches "
         "you may have no turn to inspect. Avoid repeated full reads."
     )
@@ -1483,6 +1483,11 @@ def run_tool_loop(
             if stop_state is not None:
                 stop_state["completion_gap"] = "The visual provider refused the image-bearing request; the frames were not admitted as observations."
             mark_stop("access_blocked", "visual_input_refused")
+            return evidence
+        if autonomous and getattr(message, "refusal", None):
+            if stop_state is not None:
+                stop_state["completion_gap"] = "The provider refused the research request."
+            mark_stop("access_blocked", "research_request_refused")
             return evidence
         if media_messages and on_media_delivered is not None:
             on_media_delivered()

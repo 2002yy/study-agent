@@ -299,11 +299,10 @@ _AUTONOMOUS_SYSTEM_PROMPT = """You decide the next action. Respect user scope, a
   tools directly, or propose RESEARCH_NEXT: with the claim and untried route. If a quota
   runs out, use other permitted routes. If none remain, return RESEARCH_BLOCKED: access_blocked
   or RESEARCH_BLOCKED: routes_exhausted with the actual blocker and unresolved question.
-- When sufficient (including a supported negative finding), propose RESEARCH_COMPLETE:
-  with a short coverage statement. In draft mode test the answer against the current writer
-  evidence. Investigate missing premises or contradictions within budget. When satisfied
-  return RESEARCH_READY: with the supported draft, reasoning, real source URLs, version
-  limits and remaining uncertainty. Never present a partial result as complete.
+- When sufficient (including a supported negative finding), stop calling tools and give
+  the writer concise conclusions, supporting URLs, version limits and uncertainty in the
+  user's language. No completion marker is required. If a premise is missing or disputed,
+  investigate within budget. Never present a partial result as complete.
 """
 
 
@@ -554,8 +553,12 @@ def _research_messages(
         ) if value is not None
     ]
     ceilings = "Emergency ceilings (not targets): " + ", ".join(limits) + ".\n" if limits else ""
+    planner = _TOOL_SYSTEM_PROMPT.removesuffix(
+        " If no tool is needed, reply exactly NO_TOOL_NEEDED. "
+        "When research is sufficient, reply exactly TOOL_RESEARCH_COMPLETE."
+    )
     system_prompt = (
-        f"{_TOOL_SYSTEM_PROMPT.replace('When research is sufficient, reply exactly TOOL_RESEARCH_COMPLETE.', '')}\n"
+        f"{planner}\n"
         f"{_AUTONOMOUS_SYSTEM_PROMPT}\n"
         f"{platform_map_instruction(compact=True)}\n"
         f"Research mode: {'deep' if deep else 'standard'}.\n"
@@ -619,8 +622,6 @@ class _AutonomousExecution:
     failed_reads: int = 0
     round_call_count: int = 0
     synthesis_started: bool = False
-    synthesis_prompted: bool = False
-    synthesis_paths: frozenset[tuple[str, str, str]] | None = None
     deep: bool = False
     sent_supplements: tuple[str, ...] = ()
     supplement_rounds: dict[str, dict[str, int]] = field(default_factory=dict)
@@ -721,8 +722,18 @@ class _AutonomousExecution:
         if not gap:
             gap = research_completion_gap(all_evidence, final_text, finish_reason)
         draft = final_text.strip()
-        if draft.startswith("RESEARCH_BLOCKED:") and finish_reason.lower() != "length":
-            reason_text = draft[len("RESEARCH_BLOCKED:"):].strip()
+        # Old prompts may still emit a control header. Only the leading
+        # token counts, never a marker quoted in the body of an answer.
+        header = re.match(r"RESEARCH_(READY|COMPLETE|NEXT|BLOCKED)(?:[ \t]*[:：]|\s|$)", draft, re.I)
+        signal = header[1].upper() if header else ""
+        body = draft[header.end():].strip() if header else draft
+        finish = finish_reason.strip().lower()
+        if finish == "content_filter":
+            self.stop["blocked_completion_reason"] = "access_blocked"
+            self.stop["completion_gap"] = "The provider filtered the research reply."
+            return None
+        if signal == "BLOCKED" and finish != "length":
+            reason_text = body
             reason = next(
                 (code for code in ("access_blocked", "routes_exhausted") if reason_text.startswith(code)),
                 "unfinished_gap",
@@ -734,15 +745,14 @@ class _AutonomousExecution:
             self.stop.setdefault("blocked_completion_reason", reason)
             self.stop["completion_gap"] = reason_text[:2000]
             return None
-        if draft.startswith("RESEARCH_NEXT:") and finish_reason.lower() != "length":
+        if signal == "NEXT" and finish != "length":
             gap = (
                 "You identified a concrete research gap and next route: "
-                + draft[len("RESEARCH_NEXT:"):].strip()[:1000]
+                + body[:1000]
                 + "\nCall the relevant permitted tool now, or name the actual blocker."
             )
-        proposed_completion = draft.startswith("RESEARCH_COMPLETE:")
-        ready = draft.startswith("RESEARCH_READY:")
-        declared_sufficient = proposed_completion or ready or draft == "TOOL_RESEARCH_COMPLETE"
+        legacy_stop = draft == "TOOL_RESEARCH_COMPLETE"
+        declared_sufficient = signal in {"COMPLETE", "READY"} or legacy_stop
         # A legacy free-text reply may acknowledge a gap after all candidate
         # links have been read. Let the model choose another route.
         if (
@@ -756,7 +766,9 @@ class _AutonomousExecution:
                 "if the remaining gap cannot be investigated, use RESEARCH_BLOCKED with why."
             )
         coverage = self.gate.coverage_snapshot()
-        if declared_sufficient or (coverage and not gap):
+        if not gap and self.stop.get("blocked_completion_reason"):
+            return None
+        if not gap:
             # Check references against the existing admission boundary, never
             # against search snippets or an untrusted model-supplied identity.
             admitted, _ = admit_tool_evidence(
@@ -765,7 +777,7 @@ class _AutonomousExecution:
             )
             gaps = self.gate.coverage_gaps(admitted_reference_keys(admitted))
             actionable = [item for item in gaps if item["status"] != "blocked"]
-            if actionable and not gap:
+            if actionable:
                 advice_kind = "coverage"
                 gap = (
                     "Your coverage ledger still has unresolved material questions. "
@@ -773,55 +785,44 @@ class _AutonomousExecution:
                     "record a concrete blocker/scope justification. Do not invent evidence.\n"
                     + coverage_summary(actionable, max_chars=2500)
                 )
-            elif gaps and not gap:
+            elif gaps:
                 self.stop["blocked_completion_reason"] = "routes_exhausted"
                 self.stop["completion_gap"] = coverage_summary(gaps, max_chars=2000)
                 return None
-            if (proposed_completion or ready or coverage) and not admitted and not gap:
+            elif not admitted:
                 gap = (
                     "No admitted source body supports the proposed answer. "
                     "Find and read the material evidence, or report the concrete blocker."
                 )
-        paths = research_route_signatures(all_evidence)
-        if not gap and (proposed_completion or ready or coverage or self.synthesis_started):
-            if not self.synthesis_started:
+        if not gap:
+            if signal == "COMPLETE" and body and finish == "stop" and not self.synthesis_started:
+                # A legacy coverage summary still gets one writer review.
                 self.synthesis_started = True
-                self.synthesis_paths = paths
                 self.stop["synthesis_started"] = True
                 advice_kind = "draft_start"
-                # The original model, tools, deadline and paid scope remain
-                # active. No recursive run or new allowance is created.
                 gap = (
-                    "Before publication, act as the answer writer. Draft the actual "
-                    "answer's key conclusions and test whether each follows from "
-                    "the sources you read. Recall earlier bodies if needed. If drafting "
-                    "reveals a missing premise, version issue or contradiction, use the "
-                    "tools now and keep investigating. Otherwise return RESEARCH_READY: "
-                    "with a substantive evidence-backed draft in the user\'s language, "
-                    "with actual source URLs and important qualifications."
+                    "Before publication, act as the answer writer. Test your conclusions "
+                    "against the sources you read. If a premise is missing or disputed, "
+                    "use tools to investigate. Otherwise give a concise supported draft "
+                    "in the user's language with source URLs and qualifications."
                 )
-            elif ready and draft[len("RESEARCH_READY:"):].strip():
-                self.stop["synthesis_ready"] = True
-                body = draft[len("RESEARCH_READY:"):].strip()
-                self.stop["synthesis_draft"] = body
-                self.stop["synthesis_outline"] = body[:3000]
-            elif paths != self.synthesis_paths or not self.synthesis_prompted:
-                self.synthesis_paths = paths
-                self.synthesis_prompted = True
-                advice_kind = "draft_finish"
-                gap = (
-                    "Finish the draft review: return RESEARCH_READY: with supported "
-                    "conclusions and qualifications, or use tools for the remaining gap. "
-                    "If investigation is blocked, report RESEARCH_BLOCKED."
-                )
-            else:
-                self.stop["blocked_completion_reason"] = "unfinished_gap"
-                self.stop["completion_gap"] = "Draft review did not produce a supported completion or a new route."
-                return None
-        if not gap:
-            if declared_sufficient and not self.stop.get("blocked_completion_reason"):
+            elif legacy_stop and finish == "stop" and not self.synthesis_started:
                 self.stop["model_declared_sufficient"] = True
-            return None
+                return None
+            else:
+                # The final writer receives notes, never new evidence. No
+                # extra model turn just to restate a completion header.
+                control = body.upper().startswith(("RESEARCH_", "TOOL_RESEARCH_", "NO_TOOL_NEEDED"))
+                if finish != "stop" or not body or control or signal == "COMPLETE":
+                    self.stop["blocked_completion_reason"] = "unfinished_gap"
+                    self.stop["completion_gap"] = "Research ended without a complete answer draft."
+                    return None
+                self.synthesis_started = True
+                self.stop.update(
+                    synthesis_started=True, synthesis_ready=True, model_declared_sufficient=True,
+                    synthesis_draft=body, synthesis_outline=body[:3000],
+                )
+                return None
         self.stop["completion_gap"] = gap
         if model_exhausted:
             self.stop["blocked_completion_reason"] = "model_call_budget"
@@ -829,7 +830,7 @@ class _AutonomousExecution:
         if usage["remaining_seconds"] <= 5:
             self.stop["blocked_completion_reason"] = "deadline"
             return None
-        if exhausted("tool_calls") and advice_kind not in {"draft_start", "draft_finish"}:
+        if exhausted("tool_calls") and advice_kind != "draft_start":
             self.stop["blocked_completion_reason"] = "tool_quota"
             return None
 
@@ -840,7 +841,7 @@ class _AutonomousExecution:
              tuple(sorted(str(ref) for ref in item.get("evidence_refs", []))))
             for item in coverage
         ))
-        advice_key = (paths, ledger_key, advice_kind, self.synthesis_started)
+        advice_key = (research_route_signatures(all_evidence), ledger_key, advice_kind, self.synthesis_started)
         if self.last_advice_key == advice_key:
             self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
             return None
@@ -994,7 +995,7 @@ class _AutonomousExecution:
             "result explicitly, including any changed boundaries or indices, or identify "
             "its specific evidence gap. Check when a stated limit applies, what triggers "
             "it and what can exceed it. Keep conditional results conditional. "
-            "Only when sufficient return RESEARCH_READY: with a substantive draft.\n\n"
+            "When sufficient, return the supported draft directly.\n\n"
             + (trace.context_block(
                 for_model=True, occupied=occupied, projected=projected, reserve_cny=reserve_cny,
             ) or "(No admitted source body yet.)")
