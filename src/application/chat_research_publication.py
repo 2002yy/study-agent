@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 # attempt budget). Generation still runs because its output is now delivered as
 # a labelled draft instead of being discarded. Measured: the default answer call
 # spends 1330-2083 hidden reasoning tokens (16-41s), so the blocked branch runs
-# with thinking disabled. PARTIAL/PASS keep the production default.
+# with thinking disabled. A spend reserve alone does not block publication.
 THINKING_DISABLED_EXTRA_BODY: dict[str, dict[str, str]] = {
     "thinking": {"type": "disabled"}
 }
@@ -73,6 +73,13 @@ def _answer_generation_extra_body(prepared: Any) -> dict[str, dict[str, str]] | 
         return THINKING_DISABLED_EXTRA_BODY
     if _answer_bounded_policy_enabled():
         return THINKING_DISABLED_EXTRA_BODY
+    tools = (getattr(prepared, "rag", None) or {}).get("web_tools") or {}
+    if (
+        tools.get("stop_reason") == "spend_reserve"
+        and prepared.route.get("model_profile") == "flash"
+        and _configured_llm_provider() == "deepseek"
+    ):
+        return {"thinking": {"type": "enabled"}}
     return None
 
 

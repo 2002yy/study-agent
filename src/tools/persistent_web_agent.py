@@ -941,7 +941,15 @@ class _AutonomousExecution:
                 "reads would not help. Never treat snippets as read evidence."
             )
         local_find = any(row.get("name") == "research_find" for row in recent_calls if isinstance(row, dict))
-        if local_find and not new_paths:
+        if recent_calls and all(
+            isinstance(row, dict) and row.get("name") == "research_recall" for row in recent_calls
+        ):
+            warning += (
+                " The writer gets evidence from stored reads separately. No need to reload each page. "
+                "Recall again only for a specific missing passage that could change the answer. "
+                "If the evidence suffices, finish with findings and sources now."
+            )
+        elif local_find and not new_paths:
             warning += (
                 " No new matches from local lookup. Reuse the visible results or use next_offset "
                 "only if more matches are needed. If the missing fact requires a new source, "

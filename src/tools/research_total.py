@@ -34,6 +34,9 @@ def research_total(args: dict[str, Any]) -> dict[str, Any]:
                "ordered fees, positive target and both or neither rate (0..100)."}
     if not isinstance(args, dict) or set(args) not in (set(_FIELDS[:4]), set(_FIELDS)):
         return invalid
+    # Providers can emit whole yuan as JSON integers despite the string
+    # schema. Never coerce floats, booleans or unbounded integers.
+    args = {k: str(v) if type(v) is int and 0 <= v < 10**10 else v for k, v in args.items()}
     if any(not isinstance(v, str) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", v)
            for v in args.values()):
         return invalid
@@ -64,8 +67,9 @@ def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
         checked = research_total(args)
         if not checked["ok"]:
             continue
+        tax = f"另加税{checked['added_tax']}" if "tax_pct" in args else "税额未单列，核实费用是否含税"
         note = (
-            f"目标{args['target']}，车价{args['price']}，另加税{checked['added_tax']}，"
+            f"目标{args['target']}，车价{args['price']}，{tax}，"
             f"其他费用{args['fees_low']}~{args['fees_high']}，合计{'~'.join(checked['totals'])}，"
             f"总额减目标{'~'.join(checked['total_minus_target'])}（{checked['comparison']}）"
         )

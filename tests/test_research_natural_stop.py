@@ -43,6 +43,25 @@ def test_one_grounded_reply_needs_no_reformatting_turn(monkeypatch, prefix, revi
     assert NOTE not in trace.context_block() and "Latency was 20 ms." in trace.context_block()
 
 
+def test_recall_advice_does_not_block_a_targeted_recheck_or_force_another_turn(monkeypatch):
+    from tests.support.autonomous import FakeRunLoop, autonomous_agent
+
+    loop = FakeRunLoop()
+    autonomous_agent(loop).resolve("Research benchmark latency", research_intent=True)
+    state = loop.kwargs[0]["state_provider"]
+    recall = dict(name="research_recall", result=dict(ok=True, read_id="R01", offset=0, end_offset=12))
+    assert "No need to reload" in state([recall], 2)
+    assert "No need to reload" not in state([recall, dict(name="web_search", result={})], 3)
+    trace, stop = run(
+        monkeypatch,
+        _tool_call("research_recall", '{"read_id":"R01","offset":0}'),
+        _tool_call("research_recall", '{"read_id":"R01","offset":4}'),
+        _text_only(NOTE),
+    )
+    assert trace.model_calls == 4 and stop["synthesis_ready"]
+    assert [c["result"]["offset"] for c in trace.calls if c["name"] == "research_recall"] == [0, 4]
+
+
 def test_complete_coverage_can_finish_in_the_current_turn(monkeypatch):
     trace, stop = run(monkeypatch, _coverage_call(_claim("latency", "supported", ["R01"])), _text_only(NOTE))
     assert stop["synthesis_ready"] and trace.model_calls == 3
