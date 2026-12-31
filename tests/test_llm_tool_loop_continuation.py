@@ -323,14 +323,18 @@ def test_standard_research_read_budget_is_wider() -> None:
     assert STANDARD_BUDGET.max_queries == 12
 
 
-@pytest.mark.parametrize("scenario", ["find_original", "model_quota", "search_quota", "declines_hint"])
-def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sources(monkeypatch, scenario):
+@pytest.mark.parametrize("scenario", ["find_original", "model_quota", "search_quota", "qualified_stop"])
+def test_model_decides_whether_to_follow_a_firsthand_gap(monkeypatch, scenario):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
     vendor = "https://example.org/product"
     original = "https://github.com/example/project/issues/42"
-    first_stop = "官方文档只有功能介绍，我没有找到实测数据。"
+    first_stop = "官方文档只有功能介绍，我没有找到实测数据。不能判断性能瓶颈。" + vendor
+    if scenario == "find_original":
+        first_stop = "RESEARCH_NEXT: 找项目原帖里的实测记录"
+    elif scenario == "search_quota":
+        first_stop = "RESEARCH_BLOCKED: search_quota prevents locating an original report"
     responses = [
         _tool_call(arguments='{"query":"Godot Jolt 破碎掉帧"}'),
         _tool_call("web_read", f'{{"url":"{vendor}"}}'),
@@ -342,24 +346,24 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
             _tool_call("web_read", f'{{"url":"{original}"}}'),
             _text_only("这份原帖的实测指向碰撞体创建。"),
         ])
-    elif scenario == "declines_hint":
-        responses.append(_text_only(first_stop))
     elif scenario == "model_quota":
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "3")
-    else:
+    elif scenario == "search_quota":
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
-        responses.append(_text_only("RESEARCH_BLOCKED: search_quota prevents locating an original report"))
     client = _Client(responses)
     _install(monkeypatch, client)
 
     class Gateway:
         def search_detailed(self, query, **kwargs):
-            return {"status": "ok", "results": [{"title": "Documentation", "url": vendor}]}
+            results = [{"title": "Documentation", "url": vendor}]
+            if scenario == "qualified_stop":
+                results.append({"title": "Overview", "url": "https://example.org/overview"})
+            return {"status": "ok", "results": results}
 
         def search_site(self, query, *, site_key, **kwargs):
             assert site_key == "github"
             assert any(
-                "first-hand evidence gap" in msg["content"]
+                "找项目原帖里的实测记录" in msg["content"]
                 for msg in client.requests[-1]["messages"]
                 if msg["role"] == "user"
             )
@@ -384,14 +388,16 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
         assert "碰撞体创建" in trace.final_text
         assert original in trace.context_block()
     else:
-        assert client.calls == (3 if scenario == "model_quota" else 4)
-        if scenario != "search_quota":
-            assert trace.final_text == first_stop
+        assert client.calls == 3
         assert original not in trace.context_block()
-        if scenario == "model_quota":
-            assert trace.stop_reason == "model_call_budget"
-        elif scenario == "search_quota":
+        stop = service.traces[-1][1]["continuity"]["research_stop"]
+        if scenario == "search_quota":
             assert trace.stop_reason == "search_quota"
+            assert not stop["model_declared_sufficient"] and not stop["synthesis_ready"]
+        else:
+            assert trace.stop_reason == "completed" and not trace.continuity_gap
+            assert stop["model_declared_sufficient"] and stop["synthesis_ready"]
+            assert trace.synthesis_review["draft"] == first_stop
 
 
 def test_research_can_follow_many_new_routes_after_unsuccessful_attempts(monkeypatch):

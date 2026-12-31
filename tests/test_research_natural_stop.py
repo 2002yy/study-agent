@@ -68,6 +68,15 @@ def test_complete_coverage_can_finish_in_the_current_turn(monkeypatch):
     assert trace.research_coverage[0]["status"] == "supported"
 
 
+@pytest.mark.parametrize("prefix", ["", "RESEARCH_READY：", "RESEARCH_READY\n"])
+def test_supported_negative_and_explicit_unknown_are_not_requests_to_search(monkeypatch, prefix):
+    draft = NOTE + " This exceeds the 10 ms target. No reliable source for the cause."
+    trace, stop = run(monkeypatch, _text_only(prefix + draft))
+    assert trace.stop_reason == "completed" and trace.model_calls == 2
+    assert stop["model_declared_sufficient"] and stop["synthesis_ready"]
+    assert trace.synthesis_review["draft"] == draft and not trace.continuity_gap
+
+
 def test_natural_stop_with_an_open_question_can_resume_and_finish(monkeypatch):
     trace, stop = run(
         monkeypatch,
