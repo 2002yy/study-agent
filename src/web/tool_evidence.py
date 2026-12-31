@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 from src.news.url_normalizer import canonicalize_url
-from src.web.research.read_adequacy import is_verification_shell
+from src.web.research.read_adequacy import is_not_found_shell, is_verification_shell
 
 
 def _public_url(value: object) -> str:
@@ -148,11 +148,13 @@ def _trusted_call_pairs(
                 continue
             if not isinstance(content, str) or not content.strip():
                 continue
-            if is_verification_shell(content):
-                # Older checkpoints may have marked this waiting page usable.
+            if is_verification_shell(content) or is_not_found_shell(result):
+                # Older checkpoints may have marked this shell usable.
                 # Neither its body nor its outgoing links establish evidence.
                 continue
             projected["url"] = url
+            if result.get("read_usable") is False:
+                projected["answer_eligible"] = False
             trusted.append((index, call))
             # An unusable page can contain login/challenge/navigation links.
             # These are not leads from an actual readable source.
@@ -619,8 +621,10 @@ def admit_tool_evidence(
             reason = "read_failed"
         elif not str(result.get("content") or result.get("readme") or "").strip():
             reason = "empty_content"
-        elif result.get("answer_eligible") is False:
+        elif result.get("answer_eligible") is False or result.get("read_usable") is False:
             reason = "not_answer_eligible"
+        elif is_not_found_shell(result):
+            reason = "not_found_shell"
         elif is_verification_shell(str(result.get("content") or result.get("readme") or "")):
             reason = "verification_shell"
         elif result.get("requested_url") and str(

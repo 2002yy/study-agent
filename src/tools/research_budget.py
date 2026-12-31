@@ -101,17 +101,29 @@ def _answer_spend_reserve_cny(deep: bool) -> float:
         except (TypeError, ValueError):
             pass
     try:
-        from src.llm_spend_guard import reservation_cny
+        from src.llm_spend_guard import remaining_budget_cny, reservation_cny
         from src.performance_budget import chat_max_tokens
 
+        output = chat_max_tokens("deep" if deep else "standard")
         dynamic = reservation_cny(
             prompt_chars=60_000,
-            max_tokens=chat_max_tokens("deep" if deep else "standard"),
+            max_tokens=output,
             attempts=1,
         )
-        return max(0.01, dynamic * 1.25)
+        reserve = max(0.01, dynamic * 1.25)
     except Exception:  # noqa: BLE001 - no pricing configured
         return 0.30 if deep else 0.10
+    if (os.getenv("LLM_PROVIDER_PROFILE", "").strip().lower() == "deepseek"
+            and not _env_flag("RESEARCH_ANSWER_BOUNDED_POLICY", False)):
+        # Reasoning shares the writer's output window. Only raise the default
+        # when the run can still spend at least half its balance on research.
+        remaining = remaining_budget_cny()
+        if remaining is not None and remaining > 2 * reserve:
+            thinking = reservation_cny(
+                prompt_chars=60_000, max_tokens=output + chat_max_tokens("deep"), attempts=1,
+            )
+            reserve = max(reserve, min(remaining / 2, thinking * 1.25))
+    return reserve
 
 class AutonomousToolBudget:
     """Wrap the existing tools with search/read/wall/tool limits.
@@ -840,7 +852,7 @@ class AutonomousToolBudget:
                 if needle:
                     max_chars = min(max_chars, 800)
                 elif rid in self._recalled:
-                    start = self._passages.focus(rid, self._recalled[rid])
+                    start = self._passages.pins.get(rid, self._recalled[rid])
                     max_chars = min(max_chars, 500)
             end = min(len(body), start + max_chars)
             if room is not None:
@@ -859,7 +871,9 @@ class AutonomousToolBudget:
                     end = low
                 if end == start and start < len(body):
                     return {"ok": False, "status": "budget_exhausted", "reason": "recall_context"}
-            self._recalled[rid] = start
+            # Advance an unqualified follow-up while there is unseen text.
+            # Once at the end, revisit a pin or the last window on request.
+            self._recalled[rid] = end if end < len(body) else self._passages.focus(rid, start)
             if arguments.get("keep") is True and not chosen["cross_task"]:
                 self._passages.pin(rid, start)
             return {

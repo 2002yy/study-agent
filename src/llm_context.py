@@ -330,6 +330,25 @@ def research_messages(
             elif any(base <= start and text.startswith(body, start - base) for base, text in later):
                 reference = "later_tool_result"
             else:
+                # Keep the newest requested range intact. An older recall can
+                # give up matching edges without splicing unrelated passages.
+                # The trace and its original paging cursor remain untouched.
+                if name == "research_recall" and later:
+                    end = start + len(body)
+                    for base, text in later:
+                        left, right = max(start, base), min(end, base + len(text))
+                        if left >= right or body[left - start:right - start] != text[left - base:right - base]:
+                            continue
+                        if left == start:
+                            body, start = body[right - start:], right
+                        elif right == end:
+                            body, end = body[:left - start], left
+                    if body != result["content"]:
+                        result.update(offset=start, end_offset=end, content=body)
+                        if not body:
+                            result.pop("content")
+                            result["content_reference"] = "later_tool_result"
+                        row["content"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
                 later.append((start, body))
                 continue
             result.pop("content")

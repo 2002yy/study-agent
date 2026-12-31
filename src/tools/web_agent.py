@@ -878,7 +878,11 @@ class WebToolTrace:
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
-            return list(self.evidence_calls)
+            # Historical checkpoints can predate error-page filtering.
+            return [
+                call for call in self.evidence_calls
+                if call.get("name") != "web_read" or classify_read_outcome(call.get("result")) == READ_USABLE
+            ]
         return evidence_tool_calls(
             list(self.calls), require_discovery=self.require_discovery
         )
