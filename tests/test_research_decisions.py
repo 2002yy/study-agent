@@ -229,6 +229,24 @@ def test_drive_away_tax_lead_distinguishes_self_credit_from_external_attribution
     assert "city.tax.gov.cn" not in hint(issuer, question="仅参考社区，" + QUESTION)
 
 
+def test_candidate_keyword_finds_unread_preview_without_copying_it_or_promoting_it():
+    g = gate(QUESTION)
+    text = "ß" + "背景" * 600 + "代工方另有说明"
+    g.seed_catalog([search({"url": URL, "snippet": text})], same_question=True)
+    args = {"view": "candidates", "status": "unread", "query": "代工"}
+    found = g("research_catalog", args)
+    assert found["total"] == 1 and "另有说明" not in str(found)
+    item = found["items"][0]
+    assert item["snippet_match_offset"] == text.index("代工")
+    assert not g("research_catalog", {**args, "status": "usable"})["items"]
+    g.seed_catalog([search({"url": URL, "snippet": "revised"})], same_question=True)
+    assert not g("research_catalog", args)["items"]
+    part = g("research_catalog", {"view": "snippet", "query": item["candidate_id"],
+                                  "offset": item["snippet_match_offset"]})
+    assert part["snippet"] == "代工方另有说明" and part["answer_eligible"] is False
+    assert g.snapshot()["reads"] == g.snapshot()["searches"] == 0 and not g.cached_passages()
+
+
 def test_catalog_snippet_exact_paging_without_network_read_or_new_evidence():
     g = gate(QUESTION)
     g.seed_catalog([search({"url": URL, "title": "X9", "snippet": RAW})], same_question=True)
@@ -292,12 +310,13 @@ def test_new_search_cannot_splice_a_different_snippet_into_an_open_page():
 def test_only_current_public_search_previews_can_expand(scope):
     g = gate(QUESTION)
     url = "http://127.0.0.1/secret" if scope == "private" else URL
-    call = search({"url": url, "title": "Example X9", "snippet": RAW, "cross_task": scope == "item"})
+    call = search({"url": url, "title": "Example X9", "snippet": RAW + "hiddenphrase", "cross_task": scope == "item"})
     call["cross_task"] = scope == "row"
     call["result"]["cross_task"] = scope == "result"
     g.seed_catalog([call], same_question=scope != "prior")
     assert "Unread leads" not in g.catalog_summary(suggest_read=True)
     assert not g("research_catalog", {"view": "snippet", "query": url})["ok"]
+    assert not g("research_catalog", {"view": "candidates", "query": "hiddenphrase"})["items"]
 
 
 def test_repeated_preview_is_sent_once_changes_survive_and_explicit_expansion_is_preserved():

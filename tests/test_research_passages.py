@@ -99,6 +99,17 @@ def test_dated_price_leads_stay_separate_by_model_edition_and_publisher():
     assert not gate().cached_passages()
 
 
+def test_headline_saving_does_not_hide_the_later_trim_price():
+    g = gate()
+    body = ("X9新增标准版+GT版，限时权益最高省8.5万 " + "介绍" * 250
+            + "X9家族焕新，新增标准版（23.35万元）和GT版（38.99万元）。")
+    g.seed_from_calls([read(1, body)])
+    hint = g.passage_hints()
+    assert f"R01@{body.rindex('X9')} 23.35万 标准版" in hint and "8.5万" not in hint
+    start, excerpt = next(iter(g.cached_passages().values()))
+    assert excerpt == body[start:start + 440] and "23.35万元" in excerpt
+
+
 def test_two_urls_from_one_host_do_not_establish_independent_confirmation():
     g = gate()
     older = read(1, "X9 标准版 19.95万元")
@@ -114,6 +125,7 @@ def test_two_urls_from_one_host_do_not_establish_independent_confirmation():
     "X9 上市吸引 30万用户。", "X9 价格 19万到39万，五款车。", "X9 售价区间 19.95-31.95万元。",
     "Z99 标准版售价 19万元。", "X9 还有其他版本，Z33 标准版售价 19万元。",
     "X9 官方资料、配置、价格表、投诉编号。", "X90 售价 18万元。",
+    "X9 标准版限时最高省8.5万元", "X9 标准版 6万元权益", "X9 指导价下调2万",
 ])
 def test_no_false_model_price_from_unrelated_numbers_or_labels(text):
     g = gate()
