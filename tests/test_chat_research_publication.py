@@ -45,6 +45,28 @@ def test_pass_generation_preserves_default_policy_and_wide_turn_ceiling(monkeypa
     assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
 
 
+def test_reserve_default_is_specific_to_flash_research_and_preserves_operator_choice(monkeypatch):
+    prepared = SimpleNamespace(
+        answer_validation={"evidence_rows": [{"id": "e"}]},
+        rag={"web_tools": {"stop_reason": "spend_reserve"}},
+        route={"model_profile": "flash"},
+    )
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
+    assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "off")
+    assert _answer_generation_extra_body(prepared) is None
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY")
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "openai")
+    assert _answer_generation_extra_body(prepared) is None
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    prepared.rag["web_tools"]["stop_reason"] = "completed"
+    assert _answer_generation_extra_body(prepared) is None
+    prepared.rag["web_tools"]["stop_reason"] = "spend_reserve"
+    prepared.answer_validation = None
+    assert _answer_generation_extra_body(prepared) is None
+
+
 def test_page_excerpts_find_relevant_body_without_claiming_it_is_verified():
     body = "INTRODUCTION " * 40 + "The verified release date is 2026-11-17."
     spans = _question_excerpts(body, "verified release date")

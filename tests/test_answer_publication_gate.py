@@ -920,6 +920,30 @@ def test_substantive_answer_keeps_production_thinking_default(tmp_path) -> None:
     assert generation[0].get("extra_body") is None
 
 
+@pytest.mark.parametrize("policy_service", [False, True])
+def test_last_reserved_research_answer_keeps_room_for_text(tmp_path, monkeypatch, policy_service):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
+    sent = []
+
+    def chat_fn(*args, **kwargs):
+        sent.append(kwargs["task_name"])
+        bounded = kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+        kwargs["on_completion"]("stop" if bounded else "length")
+        return CANDIDATE if bounded else ""
+
+    factory = _offline_policy_service if policy_service else _service
+    service, repository = factory(tmp_path, chat_fn)
+    prepared = service.start_turn(_command(rows=[_row()], policy_service=policy_service))
+    prepared.rag["web_tools"]["stop_reason"] = "spend_reserve"
+    assert service.generate(prepared) == CANDIDATE
+    assert sent == ["single_chat"]
+    turn = _turn(repository, prepared.turn.id)
+    assert turn.assistant_message == CANDIDATE
+    assert turn.route_snapshot["generation"]["finish_reason"] == "stop"
+
+
 def test_bounded_policy_flag_applies_thinking_off_to_gate_pass_answers(
     tmp_path, monkeypatch
 ) -> None:
