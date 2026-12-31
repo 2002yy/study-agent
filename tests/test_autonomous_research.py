@@ -179,7 +179,7 @@ def test_budget_blocks_only_the_exhausted_kind():
     assert gate("web_read", {"url": "https://b.example"})["ok"] is True
     assert gate("web_read", {"url": "https://c.example"})["reason"] == "read_quota"
     assert executed == ["web_search", "web_read", "web_read"]
-    assert "searches 1/1" in gate.usage_line()
+    assert gate.snapshot()["searches"] == gate.snapshot()["max_searches"] == 1
 
 
 def test_wall_clock_blocks_every_tool():
@@ -202,7 +202,7 @@ def test_wall_clock_blocks_every_tool():
     assert gate("web_read", {"url": "https://a.example"})["reason"] == "wall_time"
 
 
-def test_state_provider_reports_budget_without_page_body(monkeypatch):
+def test_state_provider_keeps_evidence_without_budget_countdowns(monkeypatch):
     monkeypatch.setenv(AUTONOMOUS_RESEARCH_FLAG, "1")
     loop = FakeRunLoop()
     _agent(loop).resolve("research topic", research_intent=True)
@@ -224,7 +224,9 @@ def test_state_provider_reports_budget_without_page_body(monkeypatch):
     )
 
     assert "[research_state]" in block
-    assert "searches 0" in block and "/None" not in block
+    assert "read_ok: docs.example.org" in block
+    for label in ("budget: tools", "remaining:", "model calls", "searches 0"):
+        assert label not in block
     assert "SECRET BODY" not in block
 
 

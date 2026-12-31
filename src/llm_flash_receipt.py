@@ -34,7 +34,6 @@ class FlashReceipt:
 
     def __init__(self) -> None:
         self.commit: Callable[[str, int], None] | None = None
-        self.observed_micros: int | None = None
         self._response_id = ""
         self._usage: Any = None
         self._finished = False
@@ -71,7 +70,6 @@ class FlashReceipt:
             return
         try:
             commit(self._response_id, cost)
-            self.observed_micros = cost
         except Exception:
             # A lost observation leaves its full hold. Do not discard a valid
             # answer, or issue a second paid request to recover usage.

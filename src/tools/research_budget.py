@@ -1186,19 +1186,6 @@ class AutonomousToolBudget:
                     self._reads_in_flight.discard(read_key)
 
 
-    def usage_line(self) -> str:
-        snap = self.snapshot()
-
-        def count(key: str) -> str:
-            limit = snap[f"max_{key}"]
-            return str(snap[key]) if limit is None else f"{snap[key]}/{limit}"
-
-        return (
-            f"budget: tools {count('tool_calls')}, searches {count('searches')}, "
-            f"reads {count('reads')}, remaining {snap['remaining_seconds']}s"
-        )
-
-
 #: The retrieval window and the writing window are different budgets. A 16k
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than
 #: the retrieval loop and never counts against `max_seconds`.

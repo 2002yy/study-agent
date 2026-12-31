@@ -217,8 +217,8 @@ def test_flash_research_fits_the_ledger_and_preserves_final_answer_reserve(monke
     assert stop["reason"] == "spend_reserve"
 
 
-@pytest.mark.parametrize("remaining,expected", [(0.5, False), (0.26, True), (0.205, False)])
-def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, remaining, expected):
+@pytest.mark.parametrize("remaining", [.50, .26, .22, .205])
+def test_budget_is_enforced_without_adding_planner_messages(monkeypatch, remaining):
     from src.llm_client import _request_prompt_upper
     from src.llm_spend_guard import reservation_cny
     from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
@@ -226,54 +226,28 @@ def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, re
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
     monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
     monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
-    client = _Client([_tool_call(), _text_only("RESEARCH_COMPLETE: supported")])
+    client = _Client([_tool_call(arguments='{"query":"source %d"}' % i) for i in range(3)]
+                     + [_text_only("RESEARCH_COMPLETE: supported")])
     _install(monkeypatch, client)
     monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: remaining if client.calls else .5)
     stop = {}
+    question = "落地预算 25 万元，含税费和保险。"
     run_tool_loop(
-        [{"role": "user", "content": "research"}],
+        [{"role": "user", "content": question}],
         tools=_tools(), execute_tool=lambda *_: {"status": "ok", "results": []},
-        task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0,
+        task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0, max_rounds=5,
     )
     assert "budget is tight" not in str(client.requests[0])
     if remaining == .205:
         assert client.calls == 1 and stop["reason"] == "spend_reserve"
         return
-    req = client.requests[1]
-    assert ("budget is tight" in str(req["messages"])) is expected
-    shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
-    size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
-    assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
-
-
-def test_decision_hints_use_recent_peak_until_a_missing_receipt(monkeypatch):
-    from src.llm_client import _request_prompt_upper
-    from src.llm_spend_guard import reservation_cny
-    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
-
-    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
-    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
-    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
-    client = _Client([_tool_call(arguments='{"query":"source %d"}' % i) for i in range(5)] + [_text_only()])
-    _install(monkeypatch, client)
-    costs = iter([9000, 5000, 3000, 4000, None, 2000])
-    monkeypatch.setattr("src.llm_flash_receipt.FlashReceipt.complete",
-                        lambda self, _: setattr(self, "observed_micros", next(costs)))
-    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .26)
-    run_tool_loop(
-        [{"role": "user", "content": "research"}],
-        tools=_tools(), execute_tool=lambda *_: {"ok": True}, max_rounds=10,
-        task_name="autonomous_research", spend_reserve_cny=.20, timeout=1.0,
-    )
-    notes = [str(req["messages"][-1]) for req in client.requests]
-    assert "budget is tight" in notes[1] and "recent usage" not in notes[1]
-    assert all("CNY 0.009000" in note for note in notes[2:4])
-    assert "CNY 0.005000" in notes[4] and "budget is tight" not in notes[4]
-    assert "recent usage" not in notes[5] and "budget is tight" in notes[5]
-    for req in client.requests:
+    assert client.calls == 4
+    for req in client.requests[1:]:
+        assert req["messages"][-1]["role"] == "tool"
+        assert [m["content"] for m in req["messages"] if m["role"] == "user"] == [question]
         shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
         size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
-        assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= .06
+        assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
 
 
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
