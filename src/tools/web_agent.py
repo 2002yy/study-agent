@@ -1000,6 +1000,7 @@ class WebToolTrace:
     def context_block(
         self, *, for_model: bool = False, occupied: object = "", following: tuple[object, ...] = (),
         projected: dict[tuple[str, str], str] | None = None, reserve_cny: float = 0.0,
+        thinking_writer: bool = False,
     ) -> str:
         if projected is not None:
             projected.clear()
@@ -1019,7 +1020,10 @@ class WebToolTrace:
             from src.context_material import input_room
             from src.env_config import optional_limit
 
-            room = input_room(occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny)
+            room = input_room(
+                occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny,
+                thinking_writer=thinking_writer,
+            )
             if room is not None:
                 configured = optional_limit("WEB_TOOL_CONTEXT_MAX_CHARS", minimum=5000)
                 limit = min(configured or room, room)

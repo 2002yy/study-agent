@@ -451,6 +451,8 @@ class ExternalDataPolicyChatService(ChatService):
             web_context = self._preparation_web_context(
                 manual_web_context if decision.web_allowed else "", web_tools,
                 following=(selected_attachment_material, *pending),
+                route=route, rag=rag, answer_validation=answer_validation,
+                instructions=(role_prompt, effective_instruction),
             )
             rag["web_context"] = _web_context_provenance(
                 manual_web_context if decision.web_allowed else "",

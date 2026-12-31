@@ -515,29 +515,6 @@ def _prompt_chars(messages: list[dict]) -> int:
     return len(json.dumps(messages, ensure_ascii=True, sort_keys=True, default=str))
 
 
-def _decision_hint(available: float, cost: float, limits: list[int]) -> str:
-    """A planning estimate only. The send still needs its own reservation."""
-    if cost <= 0 or available <= 0:
-        return ""
-    count = min([int(available / cost), *limits])
-    if count < 1:
-        estimate = "Only a shorter decision fits at this input size after answer reserve. "
-    else:
-        estimate = (
-            f"Estimate including now: ~{count} comparable decision(s) at this input size "
-            "and 4096 output tokens each, after answer reserve. Actual costs vary. "
-        )
-    if count > 1:
-        return estimate + "Choose whether to check a gap, change sources or finish."
-    return (
-        "Research budget is tight. " + estimate
-        + "If material claims are supported, finish now with concise findings and sources. "
-        "Otherwise verify the most material "
-        "gap, switch sources or report a blocker. Prefer one useful read over a batch of searches "
-        "you may have no turn to inspect. Avoid repeated full reads."
-    )
-
-
 def _request_prompt_upper(payload: dict[str, Any], *, provider_profile: str | None) -> int:
     """Resolve provider-specific media accounting only for real image messages."""
     if not has_image_parts(payload.get("messages")):
@@ -1368,24 +1345,17 @@ def run_tool_loop(
                                 limits.append(max_model_calls - total_model_calls())
                             if max_rounds is not None:
                                 limits.append(max_rounds - _round)
-                            estimate = _decision_hint(
-                                available, decision_cost(prompt_chars, 4096), limits,
-                            )
-                            visible = visible_read_hint(wire_messages)
-                            options = [(estimate + "\n" + visible).strip()]
-                            if visible and estimate:
-                                if decision_cost(prompt_chars, 4096) > available:
-                                    options.append("Only a shorter decision fits. " + visible_read_hint(
-                                        wire_messages, compact=True,
-                                    ))
-                                options.extend((estimate, visible))
-                            for note in options:
+                            # The ledger owns spending. Only send useful read locations.
+                            for compact in (False, True):
+                                note = visible_read_hint(wire_messages, compact=compact)
+                                if not note:
+                                    break
                                 hint = {"role": "user", "content": note}
                                 hinted = _request_prompt_upper(
                                     {**request_shape, "messages": [*wire_messages, hint]},
                                     provider_profile=provider_profile,
                                 )
-                                if note and decision_cost(hinted, hint_floor) <= available:
+                                if decision_cost(hinted, hint_floor) <= available:
                                     wire_messages.append(hint)
                                     prompt_chars = hinted
                                     break

@@ -188,17 +188,6 @@ def test_recall_cannot_expand_an_exhausted_context_or_pin_unseen_tail():
     assert not g.cached_passages()
 
 
-
-def test_budget_estimate_respects_model_round_and_cost_limits():
-    from src.llm_client import _decision_hint
-
-    assert "~3 comparable" in _decision_hint(1.0, 0.3, [])
-    assert "~2 comparable" in _decision_hint(1.0, 0.1, [4, 2])
-    assert "~1 comparable" in _decision_hint(1.0, 0.1, [1, 4])
-    assert "shorter decision" in _decision_hint(0.08, 0.1, [])
-    assert not _decision_hint(1.0, 0, [])
-
-
 @pytest.mark.parametrize("room,expect_pin", [(0.015, False), (0.20, True)])
 def test_wire_can_shed_optional_excerpts_before_spend_refusal(monkeypatch, room, expect_pin):
     from types import SimpleNamespace as N
@@ -234,7 +223,7 @@ def test_wire_can_shed_optional_excerpts_before_spend_refusal(monkeypatch, room,
     assert ("cached_passage" in str(requests[-1])) is expect_pin
     assert "cached_passage" not in result
     if expect_pin:
-        assert "~1 comparable" in str(requests[-1])
+        assert "comparable decision" not in str(requests[-1])
         assert "R01=0:15,100:540" in str(requests[-1])
     else:
         assert "100:540" not in str(requests[-1])
