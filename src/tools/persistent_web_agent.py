@@ -25,8 +25,6 @@ from src.tools.web_agent import (
     _parallel_host_limit,
     _parallel_resource_key,
     build_research_state,
-    admitted_evidence_gap,
-    firsthand_completion_gap,
     research_completion_gap,
 )
 from src.tools.research_budget import (
@@ -295,14 +293,16 @@ _AUTONOMOUS_SYSTEM_PROMPT = """You decide the next action. Respect user scope an
   gaps and next routes. Update with real read IDs or admitted URLs. References alone prove
   nothing. Skip formal ledgers for simple answers. research_tasks is an optional checklist.
 - Before finishing, compare the original request with coverage, including any omitted asks.
-  Give each material part a supported result or explicit gap. For an actionable gap call
-  tools directly, or propose RESEARCH_NEXT: with the claim and untried route. If a quota
+  Give each material part a supported result or explicit gap. Unread links alone need
+  no action. If another source could change the answer, call a tool or propose
+  RESEARCH_NEXT: with the claim and untried route. If a quota
   runs out, use other permitted routes. If none remain, return RESEARCH_BLOCKED: access_blocked
   or RESEARCH_BLOCKED: routes_exhausted with the actual blocker and unresolved question.
 - When sufficient (including a supported negative finding), stop calling tools and give
   the writer concise conclusions, supporting URLs, version limits and uncertainty in the
   user's language. No completion marker is required. If a premise is missing or disputed,
-  investigate it or explain the gap. Never present a partial result as complete.
+  explain what remains unknown and how it affects the conclusion. Distinguish lack of
+  evidence from evidence of absence. Never present a partial result as complete.
 """
 
 
@@ -613,7 +613,6 @@ class _AutonomousExecution:
     user_urls: Sequence[str]
     checkpoint_resume: list[dict[str, Any]]
     stop: dict[str, Any]
-    firsthand_prompted: bool = False
     last_advice_key: tuple[Any, ...] | None = None
     last_round_paths: frozenset[tuple[str, str, str]] = frozenset()
     repeated_rounds: int = 0
@@ -683,42 +682,8 @@ class _AutonomousExecution:
             self.budget.max_rounds is not None
             and int(self.stop.get("model_calls", 0)) >= self.budget.max_rounds
         )
-        gap = None
         advice_kind = "retrieval"
-        if not self.firsthand_prompted:
-            gap = firsthand_completion_gap(
-                self.user_input, all_evidence, final_text, finish_reason,
-            )
-            if gap:
-                reason = ""
-                if model_exhausted:
-                    reason = "model_call_budget"
-                elif exhausted("tool_calls"):
-                    reason = "tool_quota"
-                elif usage["remaining_seconds"] <= 5:
-                    reason = "deadline"
-                if reason:
-                    self.stop["blocked_completion_reason"] = reason
-                    self.stop["completion_gap"] = gap
-                    # If a specific route is unavailable, the general check
-                    # can still propose a different permitted action.
-                    gap = None
-                else:
-                    self.firsthand_prompted = True
-                    if exhausted("searches"):
-                        gap += (
-                            "\nSearch quota reached. Use already known source URLs, recall "
-                            "or other permitted source tools if useful; otherwise report "
-                            "RESEARCH_BLOCKED: search_quota with the unresolved claim."
-                        )
-                    if exhausted("reads"):
-                        gap += (
-                            "\nRead quota reached. Use stored bodies via recall or other "
-                            "permitted source tools if useful; otherwise report "
-                            "RESEARCH_BLOCKED: read_quota with the unresolved claim."
-                        )
-        if not gap:
-            gap = research_completion_gap(all_evidence, final_text, finish_reason)
+        gap = research_completion_gap(all_evidence, final_text, finish_reason)
         draft = final_text.strip()
         # Old prompts may still emit a control header. Only the leading
         # token counts, never a marker quoted in the body of an answer.
@@ -740,7 +705,7 @@ class _AutonomousExecution:
                 reason = "search_quota"
             elif reason_text.startswith("read_quota") and exhausted("reads"):
                 reason = "read_quota"
-            self.stop.setdefault("blocked_completion_reason", reason)
+            self.stop["blocked_completion_reason"] = reason
             self.stop["completion_gap"] = reason_text[:2000]
             return None
         if signal == "NEXT" and finish != "length":
@@ -750,22 +715,8 @@ class _AutonomousExecution:
                 + "\nCall the relevant permitted tool now, or name the actual blocker."
             )
         legacy_stop = draft == "TOOL_RESEARCH_COMPLETE"
-        declared_sufficient = signal in {"COMPLETE", "READY"} or legacy_stop
-        # A legacy free-text reply may acknowledge a gap after all candidate
-        # links have been read. Let the model choose another route.
-        if (
-            not gap and not declared_sufficient
-            and not self.stop.get("blocked_completion_reason") and admitted_evidence_gap(draft)
-        ):
-            gap = (
-                "Your draft acknowledges missing information. If it affects the user's "
-                "question, choose a materially different permitted route and call a tool. "
-                "If the negative finding already answers the question, use RESEARCH_COMPLETE; "
-                "if the remaining gap cannot be investigated, use RESEARCH_BLOCKED with why."
-            )
-        coverage = self.gate.coverage_snapshot()
-        if not gap and self.stop.get("blocked_completion_reason"):
-            return None
+        # A qualified conclusion is a valid stop. Only an explicit next
+        # action or an unmet evidence contract can require another step.
         if not gap:
             # Check references against the existing admission boundary, never
             # against search snippets or an untrusted model-supplied identity.
@@ -832,6 +783,7 @@ class _AutonomousExecution:
             self.stop["blocked_completion_reason"] = "tool_quota"
             return None
 
+        coverage = self.gate.coverage_snapshot()
         # A new route or a changed coverage decision earns another review.
         # Rephrasing the same draft does not. Phase transitions are distinct.
         ledger_key = tuple(sorted(
@@ -841,10 +793,9 @@ class _AutonomousExecution:
         ))
         advice_key = (research_route_signatures(all_evidence), ledger_key, advice_kind, self.synthesis_started)
         if self.last_advice_key == advice_key:
-            self.stop.setdefault("blocked_completion_reason", "unfinished_gap")
+            self.stop["blocked_completion_reason"] = "unfinished_gap"
             return None
         self.last_advice_key = advice_key
-        self.stop.pop("blocked_completion_reason", None)
         return gap
 
     def should_cancel(self) -> bool:

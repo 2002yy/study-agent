@@ -29,7 +29,7 @@ from src.web.research.read_adequacy import (
 from src.web.research_recovery import recovery_summary
 from src.web.research.facet_coverage import COMMUNITY_CATEGORIES, DOMAIN_COMMUNITY_KEYS
 from src.web.site_pool import (
-    SITES, enabled_browser_engines, enabled_platforms, platform_key_for_query,
+    SITES, enabled_browser_engines, enabled_platforms,
     platform_map_instruction, select_sites,
 )
 from src.web.tool_evidence import (
@@ -324,42 +324,10 @@ def build_research_state(
     return "\n".join(lines)[: max(0, int(max_chars))]
 
 
-_COMPLETION_MISSING_SIGNALS = (
-    "没有找到",
-    "未找到",
-    "无法找到",
-    "找不到",
-    "没有可用",
-    "资料不足",
-    "信息不足",
-    "缺乏资料",
-    "not found",
-    "could not find",
-    "couldn't find",
-    "unable to find",
-    "no information",
-    "insufficient evidence",
-    "no reliable source",
-)
-
-
-def admitted_evidence_gap(final_text: str) -> bool:
-    """Compatibility signal for older models that do not use the stop protocol."""
-    return any(signal in final_text.casefold() for signal in _COMPLETION_MISSING_SIGNALS)
-
-
 _FIRSTHAND_CUES = re.compile(
     r"实测|实战|原帖|原始讨论|实际(?:使用|体验|表现|项目)|真实(?:项目|案例|用户|使用)|亲测|一手(?:证据|经验|来源)"
     r"|\b(?:first[- ]hand|real[- ]world|measured|field reports?|user experiences?"
     r"|original (?:posts?|threads?)|reproducible (?:benchmarks?|cases?))\b",
-    re.I,
-)
-_FIRSTHAND_MISSING = re.compile(
-    r"未找到|没(?:有)?找到|找不到|未(?:能)?核实|无法(?:找到|核实|确认)|缺(?:乏|少)"
-    r"|(?:不|未|没(?:有)?)提供|没有(?:可用的?|独立的?|直接的?)?(?:实测|亲测|一手|真实(?:项目|案例))"
-    r"|\b(?:not found|could not find|couldn't find|unable to (?:find|verify)"
-    r"|(?:no|insufficient) (?:reliable |independent |usable )?(?:first[- ]hand|real[- ]world|measured|evidence)"
-    r"|lack(?:s|ing)? (?:evidence|first[- ]hand))\b",
     re.I,
 )
 _OFFICIAL_ONLY = re.compile(
@@ -442,71 +410,16 @@ def _route_feedback(
     return lines
 
 
-def firsthand_completion_gap(
-    question: str, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
-) -> str | None:
-    """One advisory for an admitted evidence gap, never a source-count rule."""
-    if finish_reason.strip().lower() == "length" or not _FIRSTHAND_CUES.search(question):
-        return None
-    if _OFFICIAL_ONLY.search(question):
-        return None
-    if not any(
-        _FIRSTHAND_CUES.search(clause) and _FIRSTHAND_MISSING.search(clause)
-        for clause in re.split(r"[。；;！!？?\n]|\.\s", final_text[:2000])
-    ):
-        return None
-    if not any(outcome == READ_USABLE for _, _, outcome, _, _ in _analyze_research_trace(evidence).reads):
-        return None
-
-    for call in evidence:
-        if not isinstance(call, dict) or call.get("name") != "web_search":
-            continue
-        arguments = call.get("arguments")
-        result = call.get("result")
-        if isinstance(arguments, dict) and (
-            str(arguments.get("site_key") or "").strip() in _COMMUNITY_SEARCH_KEYS
-            or platform_key_for_query(str(arguments.get("query") or "").strip()) in _COMMUNITY_SEARCH_KEYS
-        ):
-            return None
-        if isinstance(result, dict):
-            outcomes = result.get("site_outcomes")
-            if isinstance(outcomes, list) and any(
-                isinstance(row, dict) and str(row.get("site") or "") in _COMMUNITY_SEARCH_KEYS
-                for row in outcomes
-            ):
-                return None
-
-    return (
-        "Your draft identifies a first-hand evidence gap that the current reads did not fill. "
-        "If allowed by the user's source restrictions, read an existing original candidate "
-        "or spend one search on a relevant site_key from the platform map, preferring an actual "
-        "site search (N/N/login) over more generic search. Read the original report before "
-        "citing it; if login or verification blocks access, say so without bypassing it. "
-        "If no permitted route is appropriate, finish with the specific gap."
-    )
-
-
 def research_completion_gap(
     evidence: list[dict[str, Any]],
     final_text: str,
     finish_reason: str,
 ) -> str | None:
-    """Return a concrete continuation when a text-only stop is premature.
+    """Check observable retrieval failures, never infer intent from wording.
 
-    This is not a minimum-source rule and it does not judge answer quality. It
-    only continues when the turn shows an *observable* unmet action:
-
-    * no tool ran at all,
-    * every search returned zero results,
-    * every read failed or returned no usable body,
-    * candidates were found but no page body was read,
-    * the model says information is missing while candidates remain unread.
-
-    A short but readable document is evidence: only a failed read, an empty
-    body, a JS shell, an anti-bot page or an explicit refusal continues the
-    turn. With at least one usable read, a text-only answer is accepted:
-    evidence volume is never a completion target. The message names specific
-    next actions so a retry cannot blindly repeat the same failed call.
+    Missing measurements or a qualified negative can be the answer. Once a
+    usable source exists, the model decides whether to pursue other leads.
+    The caller separately checks source admission and explicit coverage.
     """
 
     text = str(final_text or "").strip()
@@ -583,10 +496,6 @@ def research_completion_gap(
     read_attempts = len(trace.reads)
     unread = trace.unread()
     unread_lines = "\n".join(f"- {title}: {url}" for title, url in unread[:4])
-    missing_claim = any(
-        signal in text.casefold() for signal in _COMPLETION_MISSING_SIGNALS
-    )
-
     if not usable_reads and unusable_reads and not unread:
         shapes = ", ".join(sorted({reason for _, reason in unusable_reads}))
         return (
@@ -638,14 +547,6 @@ def research_completion_gap(
             "the topic does not exist. Retry with different keywords, another "
             "language, or a platform site_key from the platform map, then read "
             "a candidate. Do not finish from an empty search."
-        )
-    if missing_claim and unread:
-        return (
-            "Your summary says the information is missing, but these "
-            "candidates were never read:\n"
-            f"{unread_lines}\n"
-            "Read them before concluding. If they also fail, say specifically "
-            "which source and which access problem blocked the answer."
         )
     return None
 
