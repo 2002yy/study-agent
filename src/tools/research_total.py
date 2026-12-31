@@ -56,7 +56,13 @@ def research_total(args: dict[str, Any]) -> dict[str, Any]:
 
 def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
     """Recompute bounded numeric notes. Do not copy arbitrary tool text to the writer."""
-    notes = []
+    def interval(low: object, high: object) -> str:
+        return str(low) if str(low) == str(high) else f"{low}~{high}"
+
+    heading = "仅供复核的假设试算（元，非证据。核实各项来源，按未取整值比较，金额显示到分）："
+    overflow = "；还有较早试算未展示，勿据此假定已覆盖所有方案。"
+    room = 600 - len(heading) - len(overflow)
+    notes: list[str] = []
     for call in reversed(calls):
         if not isinstance(call, dict) or call.get("name") != "research_total" or call.get("cross_task"):
             continue
@@ -68,16 +74,18 @@ def calculation_notes(calls: Sequence[dict[str, Any]]) -> str:
         if not checked["ok"]:
             continue
         tax = (
-            f"基础价含{args['included_vat_pct']}%增值税，按不含税价的{args['tax_pct']}%另加税{checked['added_tax']}"
-            if "tax_pct" in args else "税额未单列，核实费用是否含税"
+            f"含{args['included_vat_pct']}%增值税，按未税价×{args['tax_pct']}%另加税{checked['added_tax']}"
+            if "tax_pct" in args else "税额未单列"
         )
         note = (
             f"目标{args['target']}，基础价{args['price']}，{tax}，"
-            f"其他费用{args['fees_low']}~{args['fees_high']}，合计{'~'.join(checked['totals'])}，"
-            f"总额减目标{'~'.join(checked['total_minus_target'])}（{checked['comparison']}）"
+            f"费用{interval(args['fees_low'], args['fees_high'])}，合计{interval(*checked['totals'])}，"
+            f"总额减目标{interval(*checked['total_minus_target'])}（{checked['comparison']}）"
         )
-        if note not in notes:
-            notes.append(note)
-        if len(notes) == 3:
-            break
-    return "仅供复核的假设试算（元，非证据。核实各项来源，按未取整值比较，金额显示到分）：" + "；".join(notes) if notes else ""
+        if note in notes:
+            continue
+        room -= len(note) + 1
+        if room < 0:
+            return heading + "；".join(notes) + overflow
+        notes.append(note)
+    return heading + "；".join(notes) if notes else ""

@@ -686,11 +686,14 @@ class ChatService:
         # identical whole block, including URLs, read IDs and evidence labels.
         # Use the same publication decision before the prepared messages exist.
         thinking = False
-        if web_tools.stop_reason == "spend_reserve" and answer_validation:
+        if (answer_validation and (route or {}).get("model_profile") == "flash"
+                and _configured_llm_provider() == "deepseek"):
             body = _answer_generation_extra_body(SimpleNamespace(
                 route=route or {}, rag=rag, answer_validation=answer_validation,
             ))
-            thinking = body == {"thinking": {"type": "enabled"}}
+            # Flash also reasons by default on a natural stop. Budget for
+            # reasoning and prose before filling the request with excerpts.
+            thinking = body is None or body == {"thinking": {"type": "enabled"}}
         live = web_tools.context_block(
             for_model=True, following=following, thinking_writer=thinking,
             occupied=(authorized_context, *instructions) if thinking else authorized_context,
@@ -1925,26 +1928,14 @@ class ChatService:
 
         for row in rows:
             add(row.url, row.title)
-        if rows_only:
+        if rows_only or rows:
             return sources[:8]
+        # used_sources is projected from admitted evidence. The raw tool log
+        # can also contain discoveries, failed requests and rejected reads.
         tools = ((prepared.rag or {}).get("web_tools") or {}) if isinstance(prepared.rag, dict) else {}
         for item in tools.get("used_sources") or ():
             if isinstance(item, dict):
                 add(item.get("url"), item.get("title"))
-        for call in tools.get("calls") or ():
-            if not isinstance(call, dict):
-                continue
-            result = call.get("result")
-            if not isinstance(result, dict):
-                continue
-            arguments = call.get("arguments")
-            arguments = arguments if isinstance(arguments, dict) else {}
-            add(
-                result.get("url")
-                or result.get("html_url")
-                or arguments.get("url"),
-                result.get("title") or result.get("name"),
-            )
         return sources[:8]
 
     def _persist_gate_candidate(
