@@ -246,6 +246,36 @@ def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, re
     assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
 
 
+def test_decision_hints_use_recent_peak_until_a_missing_receipt(monkeypatch):
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    client = _Client([_tool_call(arguments='{"query":"source %d"}' % i) for i in range(5)] + [_text_only()])
+    _install(monkeypatch, client)
+    costs = iter([9000, 5000, 3000, 4000, None, 2000])
+    monkeypatch.setattr("src.llm_flash_receipt.FlashReceipt.complete",
+                        lambda self, _: setattr(self, "observed_micros", next(costs)))
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .26)
+    run_tool_loop(
+        [{"role": "user", "content": "research"}],
+        tools=_tools(), execute_tool=lambda *_: {"ok": True}, max_rounds=10,
+        task_name="autonomous_research", spend_reserve_cny=.20, timeout=1.0,
+    )
+    notes = [str(req["messages"][-1]) for req in client.requests]
+    assert "budget is tight" in notes[1] and "recent usage" not in notes[1]
+    assert all("CNY 0.009000" in note for note in notes[2:4])
+    assert "CNY 0.005000" in notes[4] and "budget is tight" not in notes[4]
+    assert "recent usage" not in notes[5] and "budget is tight" in notes[5]
+    for req in client.requests:
+        shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
+        size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+        assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= .06
+
+
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
     client = _Client([_tool_call(), _text_only()])
     _install(monkeypatch, client)

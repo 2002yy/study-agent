@@ -5,11 +5,12 @@ import os
 import re
 import json
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, AsyncIterator, Callable, Iterator, Literal
 
 from dotenv import load_dotenv
@@ -515,20 +516,31 @@ def _prompt_chars(messages: list[dict]) -> int:
     return len(json.dumps(messages, ensure_ascii=True, sort_keys=True, default=str))
 
 
-def _decision_hint(available: float, cost: float, limits: list[int]) -> str:
+def _decision_hint(available: float, cost: float, limits: list[int], *, recent_micros: int = 0) -> str:
     """A planning estimate only. The send still needs its own reservation."""
     if cost <= 0 or available <= 0:
         return ""
-    count = min([int(available / cost), *limits])
+    room, hold = Decimal(str(available)), Decimal(str(cost))
+    count = int(room // hold)
+    if recent_micros > 0 and count:
+        # Each step must still fit a full hold before its usage becomes known.
+        count = 1 + int((room - hold) * 1_000_000 // recent_micros)
+    count = min([count, *limits])
     if count < 1:
         estimate = "Only a shorter decision fits at this input size after answer reserve. "
+    elif recent_micros > 0:
+        estimate = (
+            f"Estimate including now: ~{count} comparable decision(s) after answer reserve "
+            f"at recent usage (CNY {recent_micros / 1_000_000:.6f}). "
+            "Longer inputs or cache misses can reduce this. Unused budget goes to the answer. "
+        )
     else:
         estimate = (
             f"Estimate including now: ~{count} comparable decision(s) at this input size "
             "and 4096 output tokens each, after answer reserve. Actual costs vary. "
         )
     if count > 1:
-        return estimate + "Choose whether to check a gap, change sources or finish."
+        return estimate + "Check a material gap, change sources or finish when supported."
     return (
         "Research budget is tight. " + estimate
         + "If material claims are supported, finish now with concise findings and sources. "
@@ -1160,6 +1172,7 @@ def run_tool_loop(
     transcript = list(messages)
     evidence: list[dict[str, Any]] = []
     state_indexes: list[int] = []
+    recent_costs: deque[int] = deque(maxlen=3)
     max_parallel = max(1, int(max_parallel_tools))
     from itertools import count
     from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS, flash_output_tokens
@@ -1370,6 +1383,7 @@ def run_tool_loop(
                                 limits.append(max_rounds - _round)
                             estimate = _decision_hint(
                                 available, decision_cost(prompt_chars, 4096), limits,
+                                recent_micros=max(recent_costs) if len(recent_costs) >= 2 and not context else 0,
                             )
                             visible = visible_read_hint(wire_messages)
                             options = [(estimate + "\n" + visible).strip()]
@@ -1460,6 +1474,10 @@ def run_tool_loop(
             response = request_client.chat.completions.create(**request_kwargs)
             receipt.observe(response)
             receipt.complete(request_client)
+            if receipt.observed_micros and not media_messages and not context:
+                recent_costs.append(receipt.observed_micros)
+            else:
+                recent_costs.clear()
             record_usage(
                 getattr(response, "usage", None),
                 task_name=task_name or "",

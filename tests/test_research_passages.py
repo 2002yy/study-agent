@@ -197,6 +197,11 @@ def test_budget_estimate_respects_model_round_and_cost_limits():
     assert "~1 comparable" in _decision_hint(1.0, 0.1, [1, 4])
     assert "shorter decision" in _decision_hint(0.08, 0.1, [])
     assert not _decision_hint(1.0, 0, [])
+    assert "~3 comparable" in _decision_hint(.3, .1, [])
+    assert "~4 comparable" in _decision_hint(.13, .1, [], recent_micros=10000)
+    assert "~3 comparable" in _decision_hint(.129999, .1, [], recent_micros=10000)
+    assert "~2 comparable" in _decision_hint(.13, .1, [2], recent_micros=10000)
+    assert "shorter decision" in _decision_hint(.099999, .1, [], recent_micros=10000)
 
 
 @pytest.mark.parametrize("room,expect_pin", [(0.015, False), (0.20, True)])

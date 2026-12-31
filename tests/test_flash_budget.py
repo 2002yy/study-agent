@@ -82,6 +82,7 @@ def test_completed_hold_can_be_reused_once_and_survives_restart(db):
     receipt.observe(result())
     receipt.complete(CLIENT)
     receipt.complete(CLIENT)
+    assert receipt.observed_micros == 122
     hold("next")
     assert guard.experiment_spend() == dict(
         gross_reserved_micros=12000, reserved_micros=6122, remaining_micros=3878,
@@ -107,6 +108,7 @@ def test_no_credit_with_incomplete_or_inconsistent_response(db, changes):
     receipt = hold()
     receipt.observe(result(**changes))
     receipt.complete(CLIENT)
+    assert receipt.observed_micros is None
     assert guard.experiment_spend()["reserved_micros"] == 6000
 
 
@@ -116,6 +118,7 @@ def test_unverified_client_keeps_hold(db, client):
     receipt = hold()
     receipt.observe(result())
     receipt.complete(client)
+    assert receipt.observed_micros is None
     assert guard.experiment_spend()["reserved_micros"] == 6000
 
 
@@ -179,6 +182,7 @@ def test_failed_observation_write_keeps_full_hold(db, monkeypatch):
     monkeypatch.setattr(SpendSettlementRepository, "_settle_once", unavailable)
     receipt.observe(result())
     receipt.complete(CLIENT)
+    assert receipt.observed_micros is None
     assert guard.experiment_spend()["reserved_micros"] == 6000
     assert guard.spent_cny() == pytest.approx(.006)
 

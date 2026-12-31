@@ -11,6 +11,7 @@ import asyncio
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, Literal
 
 from src.application.research_deadline import (
@@ -678,10 +679,22 @@ class ChatService:
     @staticmethod
     def _preparation_web_context(
         authorized_context: str, web_tools: WebToolTrace, *, following: tuple[object, ...] = (),
+        route: dict[str, Any] | None = None, rag: dict[str, Any] | None = None,
+        answer_validation: dict[str, Any] | None = None, instructions: tuple[str, ...] = (),
     ) -> str:
         # A selected run can be read again on a follow-up. Only collapse an
         # identical whole block, including URLs, read IDs and evidence labels.
-        live = web_tools.context_block(for_model=True, occupied=authorized_context, following=following)
+        # Use the same publication decision before the prepared messages exist.
+        thinking = False
+        if web_tools.stop_reason == "spend_reserve" and answer_validation:
+            body = _answer_generation_extra_body(SimpleNamespace(
+                route=route or {}, rag=rag, answer_validation=answer_validation,
+            ))
+            thinking = body == {"thinking": {"type": "enabled"}}
+        live = web_tools.context_block(
+            for_model=True, following=following, thinking_writer=thinking,
+            occupied=(authorized_context, *instructions) if thinking else authorized_context,
+        )
         if not authorized_context.strip():
             return live
         if not live.strip() or authorized_context == live:
@@ -1245,6 +1258,8 @@ class ChatService:
             pending = (draft, prior)
             web_context = self._preparation_web_context(
                 command.web_context, web_tools, following=(selected_attachment_material, *pending),
+                route=route, rag=rag, answer_validation=answer_validation,
+                instructions=(role_prompt, effective_instruction),
             )
             _, disclosed = self._preparation_disclosure(rag, web_context, pedagogy_plan)
             restore = self._append_preparation_context(

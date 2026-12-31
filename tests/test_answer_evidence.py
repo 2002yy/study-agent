@@ -219,6 +219,43 @@ def test_flash_model_projection_expands_while_saved_preview_and_explicit_limit_r
     assert trace.context_block(for_model=True) == ""
     assert trace.context_block()
 
+def test_thinking_writer_shares_spare_balance_with_evidence_and_keeps_originals(monkeypatch):
+    from src.application.chat_service import ChatService
+    from src.llm_spend_guard import serialized_request_chars
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.delenv("WEB_TOOL_CONTEXT_MAX_CHARS", raising=False)
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .40)
+    urls = ["https://docs.example/a", "https://docs.example/b"]
+    rows = tuple(_read(url, _page(url[-1], paragraphs=900, key="alpha " + url[-1])) for url in urls)
+    trace = WebToolTrace(evidence_calls=rows, query="alpha", stop_reason="spend_reserve")
+    instructions = ("role" * 2500, "instructions" * 500)
+    plan = {"allowed_attempts": 1, "evidence_rows": [{}]}
+
+    def prepare(validation):
+        return ChatService._preparation_web_context(
+            "", trace, instructions=instructions, route={"model_profile": "flash"},
+            rag={"web_tools": {"stop_reason": trace.stop_reason}}, answer_validation=validation,
+        )
+
+    ordinary = trace.context_block(for_model=True)
+    block = prepare(plan)
+    occupied = serialized_request_chars((("", *instructions), trace.query)) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert serialized_request_chars(block) <= (200000 - occupied) // 2 < serialized_request_chars(ordinary)
+    assert all(url in block and "alpha " + url[-1] in block for url in urls)
+    assert prepare(None) == prepare({"allowed_attempts": 0}) == ordinary
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "1")
+    assert prepare(plan) == ordinary
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: None)
+    assert prepare(plan) == trace.context_block(for_model=True)
+    assert all("第899段" in row["result"]["content"] for row in rows)
+
+
 def test_flash_draft_shares_the_balance_with_prompt_tools_and_final_answer(monkeypatch):
     from src.llm_spend_guard import reservation_cny, serialized_request_chars
     from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
