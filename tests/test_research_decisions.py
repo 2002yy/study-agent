@@ -41,6 +41,30 @@ def test_exact_budget_check_is_local_counted_and_reaches_writer_as_assumptions_o
     assert not gate("哪个数据库更适合？")("research_total", AMOUNTS)["ok"]
 
 
+@pytest.mark.parametrize("price,low,high,comparison", [
+    ("233500", "15000", 20000, "straddles"),
+    ("239800", 15000, 20000, "above"),
+    ("256500", 19000, 19000, "above"),
+])
+def test_mixed_whole_yuan_inputs_preserve_exact_cost_assumptions(price, low, high, comparison):
+    from src.tools.research_total import calculation_notes
+
+    args = dict(target="250000", price=price, fees_low=low, fees_high=high)
+    result = gate(QUESTION)("research_total", args)
+    assert result == research_total({k: str(v) for k, v in args.items()})
+    assert result["comparison"] == comparison and result["answer_eligible"] is False
+    notes = calculation_notes([dict(name="research_total", arguments=args, result=result)])
+    assert "税额未单列" in notes and "另加税0" not in notes and "非证据" in notes
+    assert "同口径差额" in answer_guidance(QUESTION)
+
+
+def test_total_includes_every_fee_in_the_range_and_the_overrun():
+    result = research_total({**AMOUNTS, "price": 249800, "fees_low": 7500, "fees_high": 7500})
+    assert result["added_tax"] == "11053.10"
+    assert result["totals"] == ["268353.10"] * 2
+    assert result["total_minus_target"] == ["18353.10"] * 2
+
+
 def test_exact_boundary_cannot_be_inferred_from_rounded_display():
     args = dict(price="100", target="100", fees_low="0", fees_high="0")
     assert research_total(args)["comparison"] == "within"
@@ -52,7 +76,7 @@ def test_exact_boundary_cannot_be_inferred_from_rounded_display():
     assert above["comparison"] == "above" and above["totals"] == ["0.01", "0.01"]
 
 
-@pytest.mark.parametrize("bad", [{"price": x} for x in ("0.005", "-2", 2.3, True, "NaN", "3e9", "1"*200)]
+@pytest.mark.parametrize("bad", [{"price": x} for x in ("0.005", "-2", -1, 10**10, 2.3, True, "NaN", "3e9", "1"*200)]
                          + [{"fees_low": "9001"}, {"tax_pct": "101"}, {"other": "0"}])
 def test_malformed_totals_cannot_be_used_as_price_checks(bad):
     assert not research_total({**AMOUNTS, **bad})["ok"]

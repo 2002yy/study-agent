@@ -17,8 +17,7 @@ if TYPE_CHECKING:
 # attempt budget). Generation still runs because its output is now delivered as
 # a labelled draft instead of being discarded. Measured: the default answer call
 # spends 1330-2083 hidden reasoning tokens (16-41s), so the blocked branch runs
-# with thinking disabled. A writer using the last reserved funds can also
-# exhaust its entire output window on reasoning before emitting any text.
+# with thinking disabled. A spend reserve alone does not block publication.
 THINKING_DISABLED_EXTRA_BODY: dict[str, dict[str, str]] = {
     "thinking": {"type": "disabled"}
 }
@@ -72,26 +71,25 @@ def _answer_generation_extra_body(prepared: Any) -> dict[str, dict[str, str]] | 
         return None
     if _answer_attempt_budget(prepared) < 1 or not _evidence_rows_present(prepared):
         return THINKING_DISABLED_EXTRA_BODY
+    if _answer_bounded_policy_enabled():
+        return THINKING_DISABLED_EXTRA_BODY
     tools = (getattr(prepared, "rag", None) or {}).get("web_tools") or {}
-    reserved_answer = (
+    if (
         tools.get("stop_reason") == "spend_reserve"
         and prepared.route.get("model_profile") == "flash"
         and _configured_llm_provider() == "deepseek"
-    )
-    if _answer_bounded_policy_enabled(default=reserved_answer):
-        return THINKING_DISABLED_EXTRA_BODY
+    ):
+        return {"thinking": {"type": "enabled"}}
     return None
 
 
-def _answer_bounded_policy_enabled(*, default: bool = False) -> bool:
-    """Respect explicit on/off overrides. Only the writer has an automatic default."""
+def _answer_bounded_policy_enabled() -> bool:
+    """§40c diagnostic switch; unset/unknown keeps the production policy."""
 
     import os
 
     raw = (os.getenv("RESEARCH_ANSWER_BOUNDED_POLICY") or "").strip().lower()
-    if raw in {"0", "false", "off", "no"}:
-        return False
-    return default or raw in {"1", "true", "on", "yes"}
+    return raw in {"1", "true", "on", "yes"}
 
 
 def _strict_research_publication_enabled() -> bool:

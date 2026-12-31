@@ -283,6 +283,24 @@ def test_default_simple_research_publishes_markdown_without_binder(
     assert evidence_refs[0]["selection_reason"] == "research_read_cited_unverified"
 
 
+def test_unmapped_citations_keep_text_without_assigning_numbers_to_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
+    original = "第一项[citation:13][citation:1]。第二项[citation:2]。"
+    service, repository = _service(tmp_path, lambda *a, **kw: original)
+    prepared = service.start_turn(_command(rows=[_row()]))
+    prepared.rag["web_tools"]["calls"] = [
+        {"name": "web_read", "result": {"url": "https://failed.example/", "ok": False}}
+    ]
+    reply = service.generate(prepared)
+    turn = _turn(repository, prepared.turn.id)
+    assert reply.startswith(DRAFT_HEADING) and "第一项" in reply and "第二项" in reply
+    assert "citation:" not in reply and "3 处" in reply and "failed.example" not in reply
+    assert "https://official.example/release" in reply.split("本轮实际读取的来源")[1]
+    assert _delivery(turn)["reason_code"] == "unresolved_citation"
+    assert turn.rag_snapshot["answer_gate_candidate"]["text"] == original
+    assert not turn.rag_snapshot.get("research_evidence_refs")
+
+
 def test_simple_research_removes_an_unread_citation_and_publishes(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
     tasks: list[str] = []
@@ -921,7 +939,7 @@ def test_substantive_answer_keeps_production_thinking_default(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("policy_service", [False, True])
-def test_last_reserved_research_answer_keeps_room_for_text(tmp_path, monkeypatch, policy_service):
+def test_reserved_research_answer_keeps_thinking_without_a_retry(tmp_path, monkeypatch, policy_service):
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
     monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
     monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
@@ -929,9 +947,9 @@ def test_last_reserved_research_answer_keeps_room_for_text(tmp_path, monkeypatch
 
     def chat_fn(*args, **kwargs):
         sent.append(kwargs["task_name"])
-        bounded = kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
-        kwargs["on_completion"]("stop" if bounded else "length")
-        return CANDIDATE if bounded else ""
+        assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+        kwargs["on_completion"]("stop")
+        return CANDIDATE
 
     factory = _offline_policy_service if policy_service else _service
     service, repository = factory(tmp_path, chat_fn)

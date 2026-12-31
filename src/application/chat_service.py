@@ -1390,7 +1390,7 @@ class ChatService:
             "content": (
                 "引用范围：本次只读取了下列页面，回答中的每个链接都必须来自这份列表，"
                 "不得添加列表之外的 URL，也不得凭记忆引用未见过的页面。"
-                "主要外部事实请用[来源](完整URL)标明依据；可正常转述，不必逐字引用。"
+                "主要外部事实请用[来源](完整URL)标明依据，照抄下列网址，不用数字占位符。可正常转述，不必逐字引用。"
                 "逐项回应原问题，直接给出所求结果；若问变化后的区间、索引或边界，"
                 "请写出新值和端点含义，不要只给中间过程。"
                 "说明限制生效的条件、时点和例外，不能将有条件的行为写成无条件保证。"
@@ -1882,7 +1882,8 @@ class ChatService:
     _GATE_CANDIDATE_LIMIT = 120_000
 
     def _delivery_sources(
-        self, prepared: PreparedChatTurn, rows: tuple[AnswerClaimBindingRow, ...] = ()
+        self, prepared: PreparedChatTurn, rows: tuple[AnswerClaimBindingRow, ...] = (),
+        *, rows_only: bool = False,
     ) -> list[dict[str, str]]:
         """Public pages this turn actually read, for a degraded delivery.
 
@@ -1910,6 +1911,8 @@ class ChatService:
 
         for row in rows:
             add(row.url, row.title)
+        if rows_only:
+            return sources[:8]
         tools = ((prepared.rag or {}).get("web_tools") or {}) if isinstance(prepared.rag, dict) else {}
         for item in tools.get("used_sources") or ():
             if isinstance(item, dict):
@@ -1976,7 +1979,7 @@ class ChatService:
         the degraded surface, so the audit stays tied to the generated text.
         """
 
-        sources = self._delivery_sources(prepared, rows)
+        sources = self._delivery_sources(prepared, rows, rows_only=reason_code == "unresolved_citation")
         text, delivery = compose_degraded_delivery(
             candidate,
             reason_code=reason_code,
@@ -2113,6 +2116,7 @@ class ChatService:
             citation_scope,
             links_in_answer,
             normalize_link,
+            strip_citation_placeholders,
             strip_outside_links,
         )
 
@@ -2199,6 +2203,16 @@ class ChatService:
                     snapshot_answer=answer,
                 )
         if not _strict_research_publication_enabled():
+            # Bare provider numbers have no stable mapping to read IDs. Never
+            # infer support from their position in the sorted URL list.
+            cleaned, placeholders = strip_citation_placeholders(answer)
+            if placeholders:
+                return self._degraded_gate_result(
+                    prepared, cleaned, reason_code="unresolved_citation", rows=rows,
+                    audit_phases={PHASE_ANSWER_GENERATION: generation_phase},
+                    snapshot_answer=candidate,
+                    extra_note=f"已移除 {placeholders} 处无法对应原文的编号。所列已读页面仅供复核。",
+                )
             # Do not split or rewrite Markdown: headings, list numbering and
             # table structure are part of the user's answer, not claims for a
             # second model to classify. Preserve source provenance without

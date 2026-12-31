@@ -53,9 +53,11 @@ def test_reserve_default_is_specific_to_flash_research_and_preserves_operator_ch
     )
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
     monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
-    assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
+    assert _answer_generation_extra_body(prepared) == {"thinking": {"type": "enabled"}}
     monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "off")
-    assert _answer_generation_extra_body(prepared) is None
+    assert _answer_generation_extra_body(prepared) == {"thinking": {"type": "enabled"}}
+    monkeypatch.setenv("RESEARCH_ANSWER_BOUNDED_POLICY", "on")
+    assert _answer_generation_extra_body(prepared) == THINKING_DISABLED_EXTRA_BODY
     monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY")
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "openai")
     assert _answer_generation_extra_body(prepared) is None

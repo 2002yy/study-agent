@@ -86,6 +86,27 @@ def links_in_answer(answer: str) -> list[str]:
     return [match.group(0) for match in _URL.finditer(str(answer or ""))]
 
 
+def strip_citation_placeholders(answer: str) -> tuple[str, int]:
+    """Remove standalone provider citation markers, never Markdown links or code."""
+    if "[citation:" not in answer.lower():
+        return answer, 0
+    # Leave code examples alone. The number is not an index into the evidence.
+    pattern = (
+        r"(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`)"
+        r"|(?<![!\\])\[citation:[ \t]*[0-9]+\](?!\(|\[(?!citation:))"
+    )
+    count = 0
+
+    def clean(match: re.Match[str]) -> str:
+        nonlocal count
+        if match[1]:
+            return match[0]
+        count += 1
+        return " "
+
+    return re.sub(pattern, clean, answer, flags=re.I), count
+
+
 def strip_outside_links(
     answer: str, evidence_urls: Iterable[str]
 ) -> tuple[str, list[str]]:
@@ -217,5 +238,6 @@ __all__ = [
     "normalize_link",
     "outside_evidence_links",
     "read_status_from_calls",
+    "strip_citation_placeholders",
     "strip_outside_links",
 ]

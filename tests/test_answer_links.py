@@ -5,8 +5,18 @@ from __future__ import annotations
 from src.domain.answer_links import (
     classify_outside_links,
     outside_evidence_links,
+    strip_citation_placeholders,
     strip_outside_links,
 )
+
+
+def test_only_bare_provider_numbers_are_unresolved():
+    markdown = (
+        "[citation:1](https://example.com) [citation:2][ref] `[citation:3]`\n"
+        "```text\n`a` [citation:4]\n```\n~~~\n[citation:5]\n~~~\n"
+    )
+    assert strip_citation_placeholders(markdown) == (markdown, 0)
+    assert strip_citation_placeholders(markdown + "A[citation:6][Citation: 7]B") == (markdown + "A  B", 2)
 
 
 def test_a_link_to_an_unread_page_is_outside_the_evidence():

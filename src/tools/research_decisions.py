@@ -109,7 +109,7 @@ def drive_away(question: str) -> bool:
 def answer_guidance(question: str) -> str:
     origin = (
         "分别核对设计、生产或代工、零部件供应和总成组装。自研不能排除外部代工，"
-        "供应商名单不能确定某台产品的批次。没有同版本原文依据就明确未知，勿断言排除。"
+        "供应商名单不能确定某台产品的批次。没有同版本原文依据就明确未知，标题和结论也不得排除某家代工方。"
         if _ORIGIN.search(question) else ""
     )
     if not (drive_away(question) or _DECISION.search(question) or _CHOICE.search(question)):
@@ -125,6 +125,7 @@ def answer_guidance(question: str) -> str:
             "先用未取整的元金额比较上下界与目标，再四舍五入展示，列出差额到分。"
             "最低值超出也要明确说超出，接近软目标不等于满足硬上限。"
             "区间跨预算或费用未核实，不得承诺有余量或仅凭裸车价排首选。"
+            "结论须与逐项试算一致，称某款是唯一选择前核对所有候选的同口径差额。"
         )
     return advice + origin
 
