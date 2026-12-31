@@ -445,8 +445,8 @@ def test_read_evidence_eligibility(monkeypatch, url, title, body, question, usab
         assert trace.to_dict()["used_sources"] == []
 
 
-@pytest.mark.parametrize("query,enabled", [("两款车 X9、A2 落地 20 万怎么选", True), ("Research durable runs", False)])
-def test_planner_offers_local_budget_check_only_for_drive_away_questions(monkeypatch, query, enabled):
+@pytest.mark.parametrize("query", ["两款车 X9、A2 落地 20 万怎么选", "X9 和 A2 办齐要多少？", "Research durable runs"])
+def test_planner_offers_optional_local_totals_without_topic_detection(monkeypatch, query):
     monkeypatch.setenv("WEB_AUTONOMOUS_RESEARCH", "1")
     tools_seen = set()
 
@@ -457,7 +457,7 @@ def test_planner_offers_local_budget_check_only_for_drive_away_questions(monkeyp
 
     agent = PersistentWebToolAgent(gateway=FakeGateway(), run_loop=run_loop, research_service=FakeService())
     agent.resolve(query, research_intent=True)
-    assert "web_read" in tools_seen and ("research_total" in tools_seen) is enabled
+    assert {"web_read", "research_total"} <= tools_seen
 
 
 def test_autonomous_task_ledger_is_a_local_whole_list_update(monkeypatch):

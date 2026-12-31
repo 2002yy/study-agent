@@ -734,14 +734,13 @@ class ChatService:
         self, command: ChatCommand, web_tools: WebToolTrace, skill_instruction: str,
     ) -> str:
         from src.web.research.research_interaction import steering_answer_instruction
-        from src.tools.research_decisions import answer_guidance, drive_away
+        from src.tools.research_decisions import answer_guidance
         from src.tools.research_total import calculation_notes
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
         question = web_tools.query or getattr(command, "user_input", "")
         decision = answer_guidance(question) if web_tools.calls else ""
-        if decision and drive_away(question):
-            decision += calculation_notes(web_tools.calls)
+        calculations = calculation_notes(web_tools.calls)
         stop_instruction = ""
         reason = {
             "deadline": "已到研究时限",
@@ -789,7 +788,7 @@ class ChatService:
                 "点齿轮是根据画面推测的，采样看不出具体按键。”不要套用示例里的事实。"
             )
         return "\n\n".join(
-            part for part in (effective, skill_instruction, visual_instruction, decision, stop_instruction) if part
+            part for part in (effective, skill_instruction, visual_instruction, decision, calculations, stop_instruction) if part
         )
 
     @staticmethod

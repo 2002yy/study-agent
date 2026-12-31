@@ -1007,7 +1007,7 @@ class AutonomousToolBudget:
                     "budget": self.snapshot(),
                 }
             if name == "research_total":
-                return research_total(arguments) if self._checks.vehicle else {"ok": False, "error": "not_enabled"}
+                return research_total(arguments)
             if name == "research_recall":
                 return self._recall(arguments)
             if name == "research_coverage":
