@@ -403,6 +403,12 @@ def _snapshot_search_results(
 
 
 _READ_ERROR_CODE_BY_REASON = {
+    "security_refused:dns_timeout": "dns_timeout",
+    "security_refused:dns_failed": "dns_failed",
+    "security_refused:dns_empty": "dns_empty",
+    "security_refused:dns_invalid": "dns_invalid",
+    "security_refused:deadline_exhausted": "timeout",
+    "security_refused:unsafe_target": "blocked",
     "unsafe_or_empty_url": "invalid_url",
     "empty_cache_entry": "fetch_failed",
     "unsafe_redirect_target": "blocked",

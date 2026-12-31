@@ -16,7 +16,7 @@ def _clear_cache():
 
 
 def _allow(monkeypatch):
-    monkeypatch.setattr(af, "_is_fetchable_article_url", lambda url: True)
+    monkeypatch.setattr(af, "_is_fetchable_article_url", lambda url, *, deadline=None: True)
 
 
 def test_security_refusal_is_fail_closed(monkeypatch):
@@ -36,7 +36,7 @@ def test_security_refusal_is_fail_closed(monkeypatch):
 
 
 def test_nonpublic_final_redirect_never_reaches_reader_fallback(monkeypatch):
-    monkeypatch.setattr(af, "_check_dns_target_safe", lambda host: host == "example.org")
+    monkeypatch.setattr(af, "_check_dns_target_safe", lambda host, *, deadline=None: host == "example.org")
     monkeypatch.setattr(
         af,
         "safe_fetch_result",

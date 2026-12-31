@@ -75,6 +75,16 @@ def test_clean_article_text_drops_too_short_text():
     assert _clean_article_text("太短") == ""
 
 
+def test_html_meta_charset_recovers_chinese_body_without_overriding_http_or_body_text():
+    for declaration in ('<meta charset="gbk">',
+                        '<META http-equiv="Content-Type" content="text/html; charset=GB2312">'):
+        page = f"<head>{declaration}</head><body>投诉编号和故障描述</body>"
+        assert _decode_html_payload(page.encode("gb18030"), "text/html") == page
+        assert _decode_html_payload(page.encode(), 'text/html; charset="utf-8"') == page
+    quote = '<body>正文引用 <meta charset="gbk"> 标签</body>'
+    assert _decode_html_payload(quote.encode(), "text/html") == quote
+
+
 def test_decode_html_payload_supports_declared_charset_and_fallback():
     gbk_payload = "中文内容".encode("gb18030")
     assert _decode_html_payload(gbk_payload, "text/html; charset=gbk") == "中文内容"
@@ -369,7 +379,7 @@ def test_news_article_coverage_summary_warns_when_no_article_text():
 def test_is_fetchable_article_url_blocks_local_and_private_hosts(monkeypatch):
     monkeypatch.setattr(
         "src.news.article_fetcher._check_dns_target_safe",
-        lambda host: host == "example.com",
+        lambda host, *, deadline=None: host == "example.com",
     )
     assert not _is_fetchable_article_url("http://127.0.0.1/a")
     assert not _is_fetchable_article_url("http://172.20.1.5/a")

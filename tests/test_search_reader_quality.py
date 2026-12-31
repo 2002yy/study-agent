@@ -23,7 +23,7 @@ def test_english_answer_page_is_not_discarded_for_a_chinese_query():
 def test_transient_http_failure_is_not_cached_as_an_empty_page(monkeypatch):
     url = "https://example.com/story"
     monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda _url: True)
+    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda _url, *, deadline=None: True)
     responses = iter([
         ("", url, "", "http_503"),
         ("", url, "text/html", ""),
