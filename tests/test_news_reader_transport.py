@@ -124,7 +124,7 @@ def test_author_propagates_through_fetch_cache_and_gateway(monkeypatch):
     monkeypatch.setattr(
         article_fetcher,
         "_is_fetchable_article_url",
-        lambda _url: True,
+        lambda _url, *, deadline=None: True,
     )
     monkeypatch.setattr(
         article_fetcher,

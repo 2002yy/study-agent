@@ -85,7 +85,7 @@ def test_structured_article_reader_uses_cached_method(monkeypatch):
     monkeypatch.setattr(
         article_fetcher,
         "_check_dns_target_safe",
-        lambda host: host == "example.com",
+        lambda host, *, deadline=None: host == "example.com",
     )
     monkeypatch.setattr(article_fetcher, "_ARTICLE_CACHE", {})
     article_fetcher._ARTICLE_CACHE["https://example.com/a"] = (

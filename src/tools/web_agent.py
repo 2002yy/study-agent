@@ -12,6 +12,7 @@ from src.env_config import env_int as _env_int
 from src.env_config import env_flag as _env_flag
 from src.llm_client import ModelProfile, run_tool_loop
 from src.news.url_normalizer import canonicalize_url, document_identity
+from src.tools.research_decisions import price_query_hint
 from src.tools.research_priorities import prioritize_sources
 from src.web.answer_evidence import assemble_answer_evidence
 from src.web.query_normalizer import normalize_web_query
@@ -28,7 +29,7 @@ from src.web.research.read_adequacy import (
 from src.web.research_recovery import recovery_summary
 from src.web.research.facet_coverage import COMMUNITY_CATEGORIES, DOMAIN_COMMUNITY_KEYS
 from src.web.site_pool import (
-    SITES, enabled_browser_engines, enabled_platforms, platform_key_for_query,
+    SITES, enabled_browser_engines, enabled_platforms,
     platform_map_instruction, select_sites,
 )
 from src.web.tool_evidence import (
@@ -83,7 +84,7 @@ def _read_outcome_reason(result: dict[str, Any], outcome: str) -> str:
 class _ResearchTrace:
     searches: list[tuple[str, int]] = field(default_factory=list)
     duplicate_queries: int = 0
-    recalled: list[str] = field(default_factory=list)
+    recalled: list[tuple[str, int, int]] = field(default_factory=list)
     search_busy: list[str] = field(default_factory=list)
     candidates: dict[str, tuple[str, str]] = field(default_factory=dict)
     snippets: dict[str, str] = field(default_factory=dict)
@@ -99,6 +100,22 @@ class _ResearchTrace:
         return [row for key, row in self.candidates.items() if key not in self.attempted]
 
 
+def _recall_history(ranges: list[tuple[str, int, int]]) -> str:
+    """Total overlap against the union, including nested and shifted repeats."""
+    ends: dict[str, int] = {}
+    repeated = 0
+    for rid, start, end in sorted(ranges):
+        last = ends.get(rid, 0)
+        repeated += max(0, min(end, last) - start)
+        ends[rid] = max(last, end)
+    recent = list(dict.fromkeys(reversed(ranges)))[:12]
+    labels = ", ".join(f"{rid}[{a}:{b}]" for rid, a, b in recent)
+    return (
+        f"Already recalled (history, end exclusive): {labels}. {repeated} chars repeated. "
+        "Reuse visible text. For missing facts use research_find, next_offset or a targeted recheck."
+    )
+
+
 def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
     """Shared facts only; progress display and completion own their policies."""
     trace = _ResearchTrace()
@@ -110,12 +127,14 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
         result = entry.get("result") or {}
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if name == "research_recall" and result.get("ok") and not result.get("cross_task"):
+        if (name == "research_recall" and result.get("ok") and not result.get("cross_task")
+                and not entry.get("cross_task") and result.get("answer_eligible") is not False
+                and result.get("read_usable") is not False):
             read_id = str(result.get("read_id") or "")
             start, end = result.get("offset"), result.get("end_offset")
             if (re.fullmatch(r"R[0-9]+", read_id) and type(start) is int
                     and type(end) is int and 0 <= start < end):
-                trace.recalled.append(f"{read_id}[{start}:{end}]")
+                trace.recalled.append((read_id, start, end))
         elif name == "web_search":
             if result.get("reason") == "duplicate_query":
                 # No new retrieval. Keep the last real candidates and site.
@@ -164,6 +183,8 @@ def _analyze_research_trace(evidence: list[dict[str, Any]]) -> _ResearchTrace:
             trace.attempted.add(key)
             if arguments.get("url"):
                 trace.attempted.add(_state_url_key(str(arguments["url"])))
+            if entry.get("cross_task"):
+                result = {**result, "cross_task": True}
             trace.reads.append((key, _state_domain(url), outcome, reason, result))
     return trace
 
@@ -222,11 +243,15 @@ def build_research_state(
     lines.append(_STATE_UNTRUSTED_NOTE)
     if question:
         priority = (
-            prioritize_sources(question, trace.reads, unread)
+            prioritize_sources(question, trace.reads, unread, trace.searches)
             if allow_read and (allow_search or unread) and not _OFFICIAL_ONLY.search(question) else ""
         )
         if priority:
             lines.append(priority)
+        if allow_search and allow_read and trace.searches:
+            year = int(normalize_web_query(question).as_of_date[:4])
+            if bias := price_query_hint(question, evidence, year):
+                lines.append(bias)
         lines.extend(_route_feedback(trace, question, allow_search, allow_read, bool(priority)))
         if trace.duplicate_queries:
             lines.append(
@@ -234,12 +259,7 @@ def build_research_state(
                 "below or check research_catalog(view='searches') before changing route."
             )
         if trace.recalled:
-            recent = list(dict.fromkeys(reversed(trace.recalled)))[:5]
-            lines.append(
-                "Already recalled (end exclusive): " + ", ".join(recent)
-                + ". Reuse visible text. Use research_find for a missing detail, "
-                "or next_offset for unseen text. Recall again only if needed after compression."
-            )
+            lines.append(_recall_history(trace.recalled))
     if read_ok:
         lines.append(
             "read_ok: "
@@ -304,42 +324,10 @@ def build_research_state(
     return "\n".join(lines)[: max(0, int(max_chars))]
 
 
-_COMPLETION_MISSING_SIGNALS = (
-    "没有找到",
-    "未找到",
-    "无法找到",
-    "找不到",
-    "没有可用",
-    "资料不足",
-    "信息不足",
-    "缺乏资料",
-    "not found",
-    "could not find",
-    "couldn't find",
-    "unable to find",
-    "no information",
-    "insufficient evidence",
-    "no reliable source",
-)
-
-
-def admitted_evidence_gap(final_text: str) -> bool:
-    """Compatibility signal for older models that do not use the stop protocol."""
-    return any(signal in final_text.casefold() for signal in _COMPLETION_MISSING_SIGNALS)
-
-
 _FIRSTHAND_CUES = re.compile(
     r"实测|实战|原帖|原始讨论|实际(?:使用|体验|表现|项目)|真实(?:项目|案例|用户|使用)|亲测|一手(?:证据|经验|来源)"
     r"|\b(?:first[- ]hand|real[- ]world|measured|field reports?|user experiences?"
     r"|original (?:posts?|threads?)|reproducible (?:benchmarks?|cases?))\b",
-    re.I,
-)
-_FIRSTHAND_MISSING = re.compile(
-    r"未找到|没(?:有)?找到|找不到|未(?:能)?核实|无法(?:找到|核实|确认)|缺(?:乏|少)"
-    r"|(?:不|未|没(?:有)?)提供|没有(?:可用的?|独立的?|直接的?)?(?:实测|亲测|一手|真实(?:项目|案例))"
-    r"|\b(?:not found|could not find|couldn't find|unable to (?:find|verify)"
-    r"|(?:no|insufficient) (?:reliable |independent |usable )?(?:first[- ]hand|real[- ]world|measured|evidence)"
-    r"|lack(?:s|ing)? (?:evidence|first[- ]hand))\b",
     re.I,
 )
 _OFFICIAL_ONLY = re.compile(
@@ -422,71 +410,16 @@ def _route_feedback(
     return lines
 
 
-def firsthand_completion_gap(
-    question: str, evidence: list[dict[str, Any]], final_text: str, finish_reason: str,
-) -> str | None:
-    """One advisory for an admitted evidence gap, never a source-count rule."""
-    if finish_reason.strip().lower() == "length" or not _FIRSTHAND_CUES.search(question):
-        return None
-    if _OFFICIAL_ONLY.search(question):
-        return None
-    if not any(
-        _FIRSTHAND_CUES.search(clause) and _FIRSTHAND_MISSING.search(clause)
-        for clause in re.split(r"[。；;！!？?\n]|\.\s", final_text[:2000])
-    ):
-        return None
-    if not any(outcome == READ_USABLE for _, _, outcome, _, _ in _analyze_research_trace(evidence).reads):
-        return None
-
-    for call in evidence:
-        if not isinstance(call, dict) or call.get("name") != "web_search":
-            continue
-        arguments = call.get("arguments")
-        result = call.get("result")
-        if isinstance(arguments, dict) and (
-            str(arguments.get("site_key") or "").strip() in _COMMUNITY_SEARCH_KEYS
-            or platform_key_for_query(str(arguments.get("query") or "").strip()) in _COMMUNITY_SEARCH_KEYS
-        ):
-            return None
-        if isinstance(result, dict):
-            outcomes = result.get("site_outcomes")
-            if isinstance(outcomes, list) and any(
-                isinstance(row, dict) and str(row.get("site") or "") in _COMMUNITY_SEARCH_KEYS
-                for row in outcomes
-            ):
-                return None
-
-    return (
-        "Your draft identifies a first-hand evidence gap that the current reads did not fill. "
-        "If allowed by the user's source restrictions, read an existing original candidate "
-        "or spend one search on a relevant site_key from the platform map, preferring an actual "
-        "site search (N/N/login) over more generic search. Read the original report before "
-        "citing it; if login or verification blocks access, say so without bypassing it. "
-        "If no permitted route is appropriate, finish with the specific gap."
-    )
-
-
 def research_completion_gap(
     evidence: list[dict[str, Any]],
     final_text: str,
     finish_reason: str,
 ) -> str | None:
-    """Return a concrete continuation when a text-only stop is premature.
+    """Check observable retrieval failures, never infer intent from wording.
 
-    This is not a minimum-source rule and it does not judge answer quality. It
-    only continues when the turn shows an *observable* unmet action:
-
-    * no tool ran at all,
-    * every search returned zero results,
-    * every read failed or returned no usable body,
-    * candidates were found but no page body was read,
-    * the model says information is missing while candidates remain unread.
-
-    A short but readable document is evidence: only a failed read, an empty
-    body, a JS shell, an anti-bot page or an explicit refusal continues the
-    turn. With at least one usable read, a text-only answer is accepted:
-    evidence volume is never a completion target. The message names specific
-    next actions so a retry cannot blindly repeat the same failed call.
+    Missing measurements or a qualified negative can be the answer. Once a
+    usable source exists, the model decides whether to pursue other leads.
+    The caller separately checks source admission and explicit coverage.
     """
 
     text = str(final_text or "").strip()
@@ -563,10 +496,6 @@ def research_completion_gap(
     read_attempts = len(trace.reads)
     unread = trace.unread()
     unread_lines = "\n".join(f"- {title}: {url}" for title, url in unread[:4])
-    missing_claim = any(
-        signal in text.casefold() for signal in _COMPLETION_MISSING_SIGNALS
-    )
-
     if not usable_reads and unusable_reads and not unread:
         shapes = ", ".join(sorted({reason for _, reason in unusable_reads}))
         return (
@@ -618,14 +547,6 @@ def research_completion_gap(
             "the topic does not exist. Retry with different keywords, another "
             "language, or a platform site_key from the platform map, then read "
             "a candidate. Do not finish from an empty search."
-        )
-    if missing_claim and unread:
-        return (
-            "Your summary says the information is missing, but these "
-            "candidates were never read:\n"
-            f"{unread_lines}\n"
-            "Read them before concluding. If they also fail, say specifically "
-            "which source and which access problem blocked the answer."
         )
     return None
 
@@ -957,7 +878,11 @@ class WebToolTrace:
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
-            return list(self.evidence_calls)
+            # Historical checkpoints can predate error-page filtering.
+            return [
+                call for call in self.evidence_calls
+                if call.get("name") != "web_read" or classify_read_outcome(call.get("result")) == READ_USABLE
+            ]
         return evidence_tool_calls(
             list(self.calls), require_discovery=self.require_discovery
         )
@@ -980,6 +905,7 @@ class WebToolTrace:
     def context_block(
         self, *, for_model: bool = False, occupied: object = "", following: tuple[object, ...] = (),
         projected: dict[tuple[str, str], str] | None = None, reserve_cny: float = 0.0,
+        thinking_writer: bool = False,
     ) -> str:
         if projected is not None:
             projected.clear()
@@ -999,7 +925,10 @@ class WebToolTrace:
             from src.context_material import input_room
             from src.env_config import optional_limit
 
-            room = input_room(occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny)
+            room = input_room(
+                occupied=(occupied, self.query), following=following, reserve_cny=reserve_cny,
+                thinking_writer=thinking_writer,
+            )
             if room is not None:
                 configured = optional_limit("WEB_TOOL_CONTEXT_MAX_CHARS", minimum=5000)
                 limit = min(configured or room, room)

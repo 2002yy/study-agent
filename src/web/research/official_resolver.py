@@ -263,7 +263,7 @@ def read_official_metadata(url: str, *, timeout: float, max_chars: int) -> dict[
     if not _supported_url(url):
         return None
     try:
-        opener = build_opener(ProxyHandler(official_proxy_settings()), _OfficialRedirect())
+        opener = build_opener(ProxyHandler(official_proxy_settings(urlsplit(url).hostname or "")), _OfficialRedirect())
         with opener.open(Request(url, headers={"User-Agent": "StudyAgent/official-metadata-v2", "Accept-Encoding": "identity"}), timeout=max(0.1, min(timeout, 10))) as response:
             payload = response.read(2_000_001)
             if len(payload) > 2_000_000:

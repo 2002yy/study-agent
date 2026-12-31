@@ -262,7 +262,7 @@ def test_feed_payload_uses_feed_text_method(monkeypatch):
     payload = """<?xml version="1.0"?>
     <rss><channel><item><title>First</title><link>https://x.example/1</link></item></channel></rss>
     """
-    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda _url: True)
+    monkeypatch.setattr(article_fetcher, "_is_fetchable_article_url", lambda _url, *, deadline=None: True)
     monkeypatch.setattr(
         article_fetcher,
         "_fetch_html_payload",

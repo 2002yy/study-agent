@@ -45,6 +45,7 @@ _REASON_COPY: dict[str, tuple[str, str]] = {
     "unbound_factual_claim": ("quality", "部分事实表述缺少可核实的依据"),
     "consistency_failed": ("quality", "答案与证据记录之间存在不一致"),
     "citation_outside_evidence": ("quality", "答案引用了本轮没有读取的页面"),
+    "unresolved_citation": ("quality", "部分引用编号无法对应到已读页面"),
     "output_limit": ("truncation", "回答达到输出上限，结尾可能不完整"),
     "provider_blocked": ("truncation", "回答被服务方内容策略截断，可能不完整"),
     "generation_interrupted": ("runtime", "回答生成中断，可能不完整"),

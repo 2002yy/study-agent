@@ -90,7 +90,7 @@ def jina_fallback_enabled() -> bool:
 # ── DNS / IP security helpers ─────────────────────────────────────────
 
 
-def _check_dns_target_safe(hostname: str) -> bool:
+def _check_dns_target_safe(hostname: str, *, deadline: float | None = None) -> bool:
     """Resolve hostname and reject if it points to a private/internal address.
 
     Delegates to the shared resolver so that, when ``SAFE_HTTP_DOH_URL`` is set, the
@@ -98,14 +98,18 @@ def _check_dns_target_safe(hostname: str) -> bool:
     fake-IP bypass, fail closed on DNS failure).
     """
     try:
-        from src.web.safe_http import host_resolves_public
+        from src.web.safe_http import resolve_public_ips
 
-        return host_resolves_public(hostname)
-    except Exception:  # noqa: BLE001
-        return False
+        return bool(resolve_public_ips(hostname, deadline=deadline))
+    except Exception as exc:  # never send raw resolver/proxy errors to the model
+        reason = str(exc)
+        if reason not in {"dns_failed", "dns_timeout", "dns_empty", "dns_invalid",
+                          "unsafe_target", "deadline_exhausted"}:
+            reason = "dns_failed"
+        raise SafeFetchRefusal(reason) from exc
 
 
-def _is_fetchable_article_url(url: str) -> bool:
+def _is_fetchable_article_url(url: str, *, deadline: float | None = None) -> bool:
     try:
         parsed = urlparse((url or "").strip())
     except Exception:
@@ -135,7 +139,7 @@ def _is_fetchable_article_url(url: str) -> bool:
             return False
     except ValueError:
         # Hostname is not an IP literal — resolve via DNS
-        if not _check_dns_target_safe(host):
+        if not _check_dns_target_safe(host, deadline=deadline):
             return False
 
     return True
@@ -163,7 +167,7 @@ def _fetch_html_payload(
 
 def _fetch_text_payload(
     url: str,
-    timeout: int,
+    timeout: float,
     max_bytes: int,
 ) -> tuple[str, str, str, str]:
     """Return (text, final_url, content_type, reason) for any textual resource.
@@ -203,7 +207,7 @@ def _fetch_textual_payload(
         return "", url, "", "fetch_failed"
 
     final_url = result["final_url"]
-    if final_url and not _is_fetchable_article_url(final_url):
+    if final_url and not _is_fetchable_article_url(final_url, deadline=deadline):
         return "", final_url or url, "", "unsafe_redirect_target"
 
     content_type = result["content_type"]
@@ -219,7 +223,7 @@ def _fetch_textual_payload(
 
 def _fetch_binary_payload(
     url: str,
-    timeout: int,
+    timeout: float,
     max_bytes: int,
 ) -> tuple[bytes, str, str, str]:
     """Return (bytes, final_url, content_type, reason) for a binary resource."""
@@ -234,7 +238,7 @@ def _fetch_binary_payload(
     except Exception:  # noqa: BLE001 - ordinary network/status failure
         return b"", url, "", "fetch_failed"
     final_url = result["final_url"]
-    if final_url and not _is_fetchable_article_url(final_url):
+    if final_url and not _is_fetchable_article_url(final_url, deadline=deadline):
         return b"", final_url or url, "", "unsafe_redirect_target"
     payload = _decompress_transport_payload(result["raw"], result["content_encoding"])
     if len(payload) > max(max_bytes, MAX_DECOMPRESSED):
@@ -298,8 +302,11 @@ def fetch_article_read_result(
     # cache slot made the second read return the other one's text.
     cache_key = requested
     url = requested.split("#", 1)[0]
-    if not url or not _is_fetchable_article_url(url):
-        return ArticleReadResult(ok=False, requested_url=url, reason="unsafe_or_empty_url")
+    try:
+        if not url or not _is_fetchable_article_url(url, deadline=read_deadline):
+            return ArticleReadResult(ok=False, requested_url=url, reason="unsafe_or_empty_url")
+    except SafeFetchRefusal as refusal:
+        return ArticleReadResult(ok=False, requested_url=url, reason=f"security_refused:{refusal.reason}")
 
     now = time.time()
     _prune_article_cache(now)
@@ -320,11 +327,17 @@ def fetch_article_read_result(
             pages_with_text=int(cached_meta.get("pages_with_text") or 0),
         )
 
+    def remaining_timeout() -> float:
+        left = min(float(timeout), read_deadline - time.monotonic())
+        if left <= 0:
+            raise SafeFetchRefusal("deadline_exhausted")
+        return left
+
     try:
         pdf_url = _looks_like_pdf_url(url)
         if pdf_url:
             data, final_url, content_type, reason = _fetch_binary_payload(
-                url, timeout=timeout, max_bytes=max(max_bytes, 12_000_000)
+                url, timeout=remaining_timeout(), max_bytes=max(max_bytes, 12_000_000)
             )
             if reason:
                 return ArticleReadResult(
@@ -366,7 +379,7 @@ def fetch_article_read_result(
             )
 
         payload, final_url, content_type, reason = _fetch_html_payload(
-            url, timeout=timeout, max_bytes=max_bytes
+            url, timeout=remaining_timeout(), max_bytes=max_bytes
         )
         if reason == "non_html_resource":
             lowered = (content_type or "").lower()
@@ -376,7 +389,7 @@ def fetch_article_read_result(
                 # served from a non-`.pdf` endpoint is still a PDF and gets the
                 # binary cap. Reusing the 2 MiB HTML cap refused 3-10 MB papers.
                 data, final_url, content_type, reason = _fetch_binary_payload(
-                    url, timeout=timeout, max_bytes=max(max_bytes, 12_000_000)
+                    url, timeout=remaining_timeout(), max_bytes=max(max_bytes, 12_000_000)
                 )
                 if not reason:
                     parsed = raw_content.extract_pdf_text(
@@ -413,7 +426,7 @@ def fetch_article_read_result(
                 # JSON and other non-HTML text still arrives through the same
                 # safe transport; binary payloads keep failing closed below.
                 payload, final_url, content_type, reason = _fetch_text_payload(
-                    url, timeout=timeout, max_bytes=max_bytes
+                    url, timeout=remaining_timeout(), max_bytes=max_bytes
                 )
         if reason:
             return ArticleReadResult(

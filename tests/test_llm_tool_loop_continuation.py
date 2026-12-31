@@ -217,8 +217,8 @@ def test_flash_research_fits_the_ledger_and_preserves_final_answer_reserve(monke
     assert stop["reason"] == "spend_reserve"
 
 
-@pytest.mark.parametrize("remaining,expected", [(0.5, False), (0.26, True), (0.205, False)])
-def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, remaining, expected):
+@pytest.mark.parametrize("remaining", [.50, .26, .22, .205])
+def test_budget_is_enforced_without_adding_planner_messages(monkeypatch, remaining):
     from src.llm_client import _request_prompt_upper
     from src.llm_spend_guard import reservation_cny
     from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
@@ -226,24 +226,28 @@ def test_budget_signal_precedes_the_reserve_and_is_itself_priced(monkeypatch, re
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
     monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
     monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
-    client = _Client([_tool_call(), _text_only("RESEARCH_COMPLETE: supported")])
+    client = _Client([_tool_call(arguments='{"query":"source %d"}' % i) for i in range(3)]
+                     + [_text_only("RESEARCH_COMPLETE: supported")])
     _install(monkeypatch, client)
     monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: remaining if client.calls else .5)
     stop = {}
+    question = "落地预算 25 万元，含税费和保险。"
     run_tool_loop(
-        [{"role": "user", "content": "research"}],
+        [{"role": "user", "content": question}],
         tools=_tools(), execute_tool=lambda *_: {"status": "ok", "results": []},
-        task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0,
+        task_name="autonomous_research", spend_reserve_cny=.20, stop_state=stop, timeout=1.0, max_rounds=5,
     )
     assert "budget is tight" not in str(client.requests[0])
     if remaining == .205:
         assert client.calls == 1 and stop["reason"] == "spend_reserve"
         return
-    req = client.requests[1]
-    assert ("budget is tight" in str(req["messages"])) is expected
-    shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
-    size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
-    assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
+    assert client.calls == 4
+    for req in client.requests[1:]:
+        assert req["messages"][-1]["role"] == "tool"
+        assert [m["content"] for m in req["messages"] if m["role"] == "user"] == [question]
+        shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
+        size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+        assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= remaining - .20
 
 
 def test_planner_request_uses_a_4096_output_ceiling(monkeypatch) -> None:
@@ -319,14 +323,18 @@ def test_standard_research_read_budget_is_wider() -> None:
     assert STANDARD_BUDGET.max_queries == 12
 
 
-@pytest.mark.parametrize("scenario", ["find_original", "model_quota", "search_quota", "declines_hint"])
-def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sources(monkeypatch, scenario):
+@pytest.mark.parametrize("scenario", ["find_original", "model_quota", "search_quota", "qualified_stop"])
+def test_model_decides_whether_to_follow_a_firsthand_gap(monkeypatch, scenario):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
     vendor = "https://example.org/product"
     original = "https://github.com/example/project/issues/42"
-    first_stop = "官方文档只有功能介绍，我没有找到实测数据。"
+    first_stop = "官方文档只有功能介绍，我没有找到实测数据。不能判断性能瓶颈。" + vendor
+    if scenario == "find_original":
+        first_stop = "RESEARCH_NEXT: 找项目原帖里的实测记录"
+    elif scenario == "search_quota":
+        first_stop = "RESEARCH_BLOCKED: search_quota prevents locating an original report"
     responses = [
         _tool_call(arguments='{"query":"Godot Jolt 破碎掉帧"}'),
         _tool_call("web_read", f'{{"url":"{vendor}"}}'),
@@ -338,24 +346,24 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
             _tool_call("web_read", f'{{"url":"{original}"}}'),
             _text_only("这份原帖的实测指向碰撞体创建。"),
         ])
-    elif scenario == "declines_hint":
-        responses.append(_text_only(first_stop))
     elif scenario == "model_quota":
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "3")
-    else:
+    elif scenario == "search_quota":
         monkeypatch.setenv("WEB_AUTONOMOUS_MAX_SEARCHES", "1")
-        responses.append(_text_only("RESEARCH_BLOCKED: search_quota prevents locating an original report"))
     client = _Client(responses)
     _install(monkeypatch, client)
 
     class Gateway:
         def search_detailed(self, query, **kwargs):
-            return {"status": "ok", "results": [{"title": "Documentation", "url": vendor}]}
+            results = [{"title": "Documentation", "url": vendor}]
+            if scenario == "qualified_stop":
+                results.append({"title": "Overview", "url": "https://example.org/overview"})
+            return {"status": "ok", "results": results}
 
         def search_site(self, query, *, site_key, **kwargs):
             assert site_key == "github"
             assert any(
-                "first-hand evidence gap" in msg["content"]
+                "找项目原帖里的实测记录" in msg["content"]
                 for msg in client.requests[-1]["messages"]
                 if msg["role"] == "user"
             )
@@ -380,14 +388,16 @@ def test_standard_research_redirects_an_admitted_firsthand_gap_to_original_sourc
         assert "碰撞体创建" in trace.final_text
         assert original in trace.context_block()
     else:
-        assert client.calls == (3 if scenario == "model_quota" else 4)
-        if scenario != "search_quota":
-            assert trace.final_text == first_stop
+        assert client.calls == 3
         assert original not in trace.context_block()
-        if scenario == "model_quota":
-            assert trace.stop_reason == "model_call_budget"
-        elif scenario == "search_quota":
+        stop = service.traces[-1][1]["continuity"]["research_stop"]
+        if scenario == "search_quota":
             assert trace.stop_reason == "search_quota"
+            assert not stop["model_declared_sufficient"] and not stop["synthesis_ready"]
+        else:
+            assert trace.stop_reason == "completed" and not trace.continuity_gap
+            assert stop["model_declared_sufficient"] and stop["synthesis_ready"]
+            assert trace.synthesis_review["draft"] == first_stop
 
 
 def test_research_can_follow_many_new_routes_after_unsuccessful_attempts(monkeypatch):
@@ -518,6 +528,39 @@ def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monke
     advice = str(client.requests[2]["messages"])
     assert "status='unread'" in advice and "research_find" in advice
     assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
+
+
+def test_repeating_local_lookups_uses_existing_stall_boundary(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(12)])
+    _install(monkeypatch, client)
+    service = FakeService()
+    agent = PersistentWebToolAgent(gateway=object(), research_service=service, run_loop=run_tool_loop)
+    trace = agent.resolve("Research a missing phrase", research_intent=True)
+
+    assert trace.stop_reason == "repeated_routes" and client.calls == 7
+    assert "No new matches from local lookup" in str(client.requests[2]["messages"])
+    assert not service.traces[-1][1]["continuity"]["research_stop"]["model_declared_sufficient"]
+
+
+def test_new_local_match_pages_and_changed_results_are_progress():
+    from src.tools.research_budget import research_route_signatures
+    from src.tools.research_find import find_passages
+
+    reads = [{"read_id": "R01", "source_id": "S01", "content": "abc abc"}]
+
+    def lookup(**args):
+        return {"name": "research_find", "arguments": args, "result": find_passages(reads, args)}
+
+    calls = [lookup(query="abc"), lookup(query=" ABC ", limit=12)]
+    assert len(research_route_signatures(calls)) == 1
+    calls.extend([lookup(query="abc", limit=1), lookup(query="abc", offset=1)])
+    assert len(research_route_signatures(calls)) == 3
+    reads.append({"read_id": "R02", "source_id": "S02", "content": "abc"})
+    calls.append(lookup(query="abc"))
+    assert len(research_route_signatures(calls)) == 4
 
 
 def test_long_research_state_retains_latest_read_and_next_action():
@@ -786,3 +829,42 @@ def test_refused_visual_request_never_authorizes_frame_notes_or_retries(monkeypa
     assert not workspace.note({
         "frame_ids": [FRAME], "observation": "guess", "uncertainty": "unknown",
     })["ok"]
+
+
+def test_price_conflict_survives_autonomous_loop_compression_for_the_next_decision(monkeypatch):
+    from src.tools.persistent_web_agent import PersistentWebToolAgent
+    from tests.support.autonomous import FakeService
+
+    urls = ["https://example.org/old", "https://news.example.net/new"]
+    pages = {
+        urls[0]: "2025-03-01 X9 标准版定价 18.88万元。" + "旧版说明。" * 800,
+        urls[1]: "2026-04-01 内容由AI生成 X9 后驱标准版 16.88万元。" + "新版说明。" * 800,
+    }
+
+    class Gateway:
+        def search_detailed(self, query, **kwargs):
+            return {"status": "ok", "results": [{"title": "X9", "url": url} for url in urls]}
+
+        def read(self, url, **kwargs):
+            return {"ok": True, "url": url, "content": pages[url]}
+
+    monkeypatch.setenv("WEB_TOOL_WORKING_CONTEXT_CHARS", "8000")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "6")
+    client = _Client([
+        _tool_call(), *[_tool_call("web_read", '{"url":"' + url + '"}') for url in urls],
+        _tool_call("research_catalog", '{"view":"reads"}'),
+        _tool_call("research_catalog", '{"view":"candidates"}'),
+        _tool_call("web_search", '{"query":"X9 manufacturer current price"}'),
+    ])
+    _install(monkeypatch, client)
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+    agent.resolve("X9 价格怎么选？", research_intent=True)
+    assert len(client.requests) == 6
+    messages = client.requests[-1]["messages"]
+    state = next(m["content"] for m in messages if m["role"] == "user" and "Price checks" in m["content"])
+    assert "AI-label" in state and "match editions" in state
+    assert "旧版说明" not in state and "新版说明" not in state
+    sent = [m["content"] for m in messages if m["role"] == "tool"]
+    assert any("cached_passage" in item and "18.88" in item for item in sent)
+    assert any("cached_passage" in item and "16.88" in item for item in sent)
+    assert any(t["function"]["name"] == "web_search" for t in client.requests[-1]["tools"])

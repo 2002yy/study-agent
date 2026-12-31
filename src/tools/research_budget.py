@@ -19,7 +19,10 @@ from urllib.parse import urlsplit
 
 from src.env_config import optional_limit, research_turn_model_call_ceiling
 from src.tools.research_catalog import ResearchCatalog
+from src.tools.research_decisions import DecisionChecks
+from src.tools.research_total import research_total
 from src.tools.research_find import find_passages
+from src.tools.research_passages import PassageIndex
 from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
 from src.tools.research_video_timeline import VideoTimeline
@@ -98,17 +101,29 @@ def _answer_spend_reserve_cny(deep: bool) -> float:
         except (TypeError, ValueError):
             pass
     try:
-        from src.llm_spend_guard import reservation_cny
+        from src.llm_spend_guard import remaining_budget_cny, reservation_cny
         from src.performance_budget import chat_max_tokens
 
+        output = chat_max_tokens("deep" if deep else "standard")
         dynamic = reservation_cny(
             prompt_chars=60_000,
-            max_tokens=chat_max_tokens("deep" if deep else "standard"),
+            max_tokens=output,
             attempts=1,
         )
-        return max(0.01, dynamic * 1.25)
+        reserve = max(0.01, dynamic * 1.25)
     except Exception:  # noqa: BLE001 - no pricing configured
         return 0.30 if deep else 0.10
+    if (os.getenv("LLM_PROVIDER_PROFILE", "").strip().lower() == "deepseek"
+            and not _env_flag("RESEARCH_ANSWER_BOUNDED_POLICY", False)):
+        # Reasoning shares the writer's output window. Only raise the default
+        # when the run can still spend at least half its balance on research.
+        remaining = remaining_budget_cny()
+        if remaining is not None and remaining > 2 * reserve:
+            thinking = reservation_cny(
+                prompt_chars=60_000, max_tokens=output + chat_max_tokens("deep"), attempts=1,
+            )
+            reserve = max(reserve, min(remaining / 2, thinking * 1.25))
+    return reserve
 
 class AutonomousToolBudget:
     """Wrap the existing tools with search/read/wall/tool limits.
@@ -126,6 +141,7 @@ class AutonomousToolBudget:
         deadline: float,
         *,
         clock: Callable[[], float] = time.monotonic,
+        question: str = "",
         read_execute: Callable[[dict[str, Any], float], dict[str, Any]]
         | None = None,
         search_execute: Callable[[dict[str, Any], float], dict[str, Any]]
@@ -153,9 +169,12 @@ class AutonomousToolBudget:
         self._source_by_url: dict[str, str] = {}
         self._source_counter = 0
         self._reads_by_id: dict[str, dict[str, Any]] = {}
+        self._passages = PassageIndex(question)
+        self._checks = DecisionChecks(question)
+        self._recalled: dict[str, int] = {}
         self._read_counter = 0
         self._coverage = ResearchCoverage()
-        self._catalog = ResearchCatalog()
+        self._catalog = ResearchCatalog(question)
         self._structured = StructuredArchive()
         self.visual = VisualWorkspace()
         self._video_timeline = VideoTimeline()
@@ -319,6 +338,9 @@ class AutonomousToolBudget:
                 # otherwise even an explicit recall cannot recover the tail.
                 "content": content,
             }
+            self._passages.observe(self._reads_by_id[read_id], str(result.get("published_at") or ""))
+            if not result.get("cross_task") and result.get("answer_eligible") is not False:
+                self._checks.observe(read_id, content)
             if read_id not in entry["reads"]:
                 entry["reads"].append(read_id)
             entry["latest_read_id"] = read_id
@@ -548,13 +570,15 @@ class AutonomousToolBudget:
                 if current and name != "research_visual_note":
                     self._video_timeline.record(name, result)
                 if name == "web_search":
-                    self._catalog.record(name, arguments, result)
+                    self._catalog.record(name, arguments, result, current=current)
                     key = self._query_key(arguments)
                     if current and key and self._search_completed(result):
                         self._search_queries.add(key)
                         self._resumed_searches[key] = dict(result)
                 elif name == "web_read" and classify_read_outcome(result) != READ_USABLE:
-                    self._catalog.record(name, arguments, {**result, "read_usable": False})
+                    self._catalog.record(name, arguments, {
+                        **result, "read_usable": False, "cross_task": not current or bool(result.get("cross_task")),
+                    })
                 elif current and name.startswith("github_"):
                     call["result"] = self._structured.record(name, arguments, result)
 
@@ -568,15 +592,17 @@ class AutonomousToolBudget:
             and not result.get("error")
         )
 
-    def catalog_summary(self) -> str:
+    def catalog_summary(self, *, suggest_read: bool = False) -> str:
         with self._lock:
             visual = self.visual.progress()
+            leads = self._catalog.reading_hint() if suggest_read else ""
             return (
                 f"Local catalog: {len(self._catalog.searches)} search outcomes, "
                 f"{len(self._catalog.candidates)} candidate URLs, "
                 f"{len(self._catalog.read_attempts)} read records, "
                 f"{len(self._structured.records)} structured results. "
                 "Use research_catalog or research_result to inspect older entries."
+                + ("\n" + leads if leads else "")
                 + ("\n" + visual if visual else "")
             )
 
@@ -721,6 +747,14 @@ class AutonomousToolBudget:
                 "unusable_reads": len(self._skipped_reads),
             }
 
+    def passage_hints(self) -> str:
+        with self._lock:
+            return "\n".join(filter(None, (self._checks.hint(), self._passages.hint())))
+
+    def cached_passages(self) -> dict[tuple[str, str], tuple[int, str]]:
+        with self._lock:
+            return self._passages.passages(self._reads_by_id)
+
     def _recall(self, arguments: dict[str, Any]) -> dict[str, Any]:
         source_id = str(arguments.get("source_id") or "").strip().upper()
         read_id = str(arguments.get("read_id") or "").strip().upper()
@@ -807,7 +841,19 @@ class AutonomousToolBudget:
                 match = re.search(re.escape(needle), body, re.IGNORECASE)
                 if match:
                     start = max(0, match.start() - 200)
-            start = min(start, len(body))
+            rid = chosen["read_id"]
+            if start >= len(body):
+                return {"ok": False, "status": "end_of_read", "read_id": rid,
+                        "stored_chars": len(body), "next_offset": None,
+                        "hint": "No text at this offset. Use research_find or an earlier offset."}
+            # A repeated implicit recall should not evict other originals.
+            # Explicit ranges and larger requested windows remain available.
+            if explicit_offset is None and not arguments.get("max_chars"):
+                if needle:
+                    max_chars = min(max_chars, 800)
+                elif rid in self._recalled:
+                    start = self._passages.pins.get(rid, self._recalled[rid])
+                    max_chars = min(max_chars, 500)
             end = min(len(body), start + max_chars)
             if room is not None:
                 # A recall is a contiguous range. Never use head/tail excerpts
@@ -825,6 +871,11 @@ class AutonomousToolBudget:
                     end = low
                 if end == start and start < len(body):
                     return {"ok": False, "status": "budget_exhausted", "reason": "recall_context"}
+            # Advance an unqualified follow-up while there is unseen text.
+            # Once at the end, revisit a pin or the last window on request.
+            self._recalled[rid] = end if end < len(body) else self._passages.focus(rid, start)
+            if arguments.get("keep") is True and not chosen["cross_task"]:
+                self._passages.pin(rid, start)
             return {
                 "ok": True,
                 "kind": "recall",
@@ -955,7 +1006,8 @@ class AutonomousToolBudget:
             with self._lock:
                 self._video_timeline.record(name, result)
             return result
-        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog", "research_find", "research_result", "video_timeline"}:
+        if name in {"research_recall", "research_tasks", "research_coverage", "research_catalog",
+                    "research_find", "research_result", "research_total", "video_timeline"}:
             with self._lock:
                 reason = self._refusal(name, cached=True)
                 if not reason:
@@ -968,6 +1020,8 @@ class AutonomousToolBudget:
                     "error": f"research_budget_exhausted:{reason}",
                     "budget": self.snapshot(),
                 }
+            if name == "research_total":
+                return research_total(arguments)
             if name == "research_recall":
                 return self._recall(arguments)
             if name == "research_coverage":
@@ -1146,19 +1200,6 @@ class AutonomousToolBudget:
                     self._reads_in_flight.discard(read_key)
 
 
-    def usage_line(self) -> str:
-        snap = self.snapshot()
-
-        def count(key: str) -> str:
-            limit = snap[f"max_{key}"]
-            return str(snap[key]) if limit is None else f"{snap[key]}/{limit}"
-
-        return (
-            f"budget: tools {count('tool_calls')}, searches {count('searches')}, "
-            f"reads {count('reads')}, remaining {snap['remaining_seconds']}s"
-        )
-
-
 #: The retrieval window and the writing window are different budgets. A 16k
 #: Deep answer needs more than the old 60 seconds, so the reserve is wider than
 #: the retrieval loop and never counts against `max_seconds`.
@@ -1181,7 +1222,7 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
         result = row.get("result")
         if not isinstance(arguments, dict) or not isinstance(result, dict):
             continue
-        if not (name in {"web_search", "web_read", "research_recall", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
+        if not (name in {"web_search", "web_read", "research_recall", "research_find", "video_frames", "research_visual_note", "video_inspect_local"} or name.startswith("github_")):
             continue
         if result.get("status") in {"duplicate", "budget_exhausted", "pending"}:
             continue
@@ -1194,6 +1235,18 @@ def research_route_signatures(calls: list[dict[str, Any]]) -> frozenset[tuple[st
                 for item in result.get("results") or []
                 if isinstance(item, dict)
             })
+        elif name == "research_recall" and result.get("ok") and result.get("read_id"):
+            # Equivalent selectors and max_chars can deliver the same range.
+            route = json.dumps([result["read_id"], result.get("offset"), result.get("end_offset")])
+            outcome = result.get("content")
+        elif name == "research_find":
+            # The same literal may yield a different page after more reads.
+            # Changing a limit without changing the hits is not progress.
+            route = json.dumps([
+                str(arguments.get(key) or "").strip().casefold()
+                for key in ("query", "source_id", "read_id")
+            ])
+            outcome = (result.get("total"), result.get("next_offset"), result.get("items"))
         elif name == "research_visual_note" and result.get("ok"):
             # Rephrasing an observation of the same images does not advance the search.
             route = json.dumps(sorted(set(arguments.get("frame_ids") or [])))

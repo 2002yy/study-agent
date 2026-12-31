@@ -15,6 +15,7 @@ GAP = "\n【中间已省略】\n"
 
 def input_room(
     *, occupied: object = "", reserve_cny: float = 0.0, following: tuple[object, ...] = (),
+    thinking_writer: bool = False,
 ) -> int | None:
     """Available Flash input, accounting for the answer and current balance."""
     if os.getenv("LLM_PROVIDER_PROFILE", "").strip().lower() != "deepseek":
@@ -23,18 +24,23 @@ def input_room(
     from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
 
     room = FLASH_CONTEXT - FLASH_MAX_OUTPUT_TOKENS
+    overhead = serialized_request_chars(occupied) + TRANSPORT_REQUEST_OVERHEAD_CHARS
     remaining = remaining_budget_cny()
     if remaining is not None:
         # Keep a useful output allowance even when a full window is unaffordable.
-        output = chat_max_tokens("deep")
+        # Reasoning and prose share the output window. Plan a share for each,
+        # leaving at least half for input. The final send reprices the actual prompt.
+        output = chat_max_tokens("deep") * (2 if thinking_writer else 1)
         fixed = reservation_cny(prompt_chars=0, max_tokens=output, attempts=1)
         per_million = reservation_cny(prompt_chars=1_000_000, max_tokens=output, attempts=1) - fixed
         if per_million > 0:
             available = max(0.0, remaining - reserve_cny)
-            # A small balance still needs room for both input and output.
-            affordable = (available - min(available / 2, fixed)) * 1_000_000 / per_million
+            # Split only the writer's discretionary balance. Instructions and
+            # transport are required even when there is no room for excerpts.
+            flexible = max(0.0, available - overhead * per_million / 1_000_000) if thinking_writer else available
+            affordable = (available - min(flexible / 2, fixed)) * 1_000_000 / per_million
             room = min(room, max(0, int(affordable)))
-    room = max(0, room - serialized_request_chars(occupied) - TRANSPORT_REQUEST_OVERHEAD_CHARS)
+    room = max(0, room - overhead)
     # An earlier block must not crowd out later files, caveats or a continuation.
     other = [part for part in following if part]
     share = room // (len(other) + 1)

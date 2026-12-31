@@ -13,9 +13,10 @@ import socket
 import ssl
 import time
 from typing import NoReturn
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from src.web.http_admission import HTTP_ADMISSION
+from src.web import system_proxy
 from src.web.tool_evidence import _public_url
 
 MAX_BYTES = 512 * 1024              # small probe / feed cap (512 KiB)
@@ -28,7 +29,7 @@ MAX_HOPS = 4
 # failures so a caller never routes a refusal into a weaker fallback.
 _SECURITY_REASONS = frozenset({
     "unsafe_scheme", "unsafe_port", "unsafe_target", "dns_failed", "dns_empty",
-    "dns_invalid", "redirect_without_location", "too_many_redirects",
+    "dns_invalid", "dns_timeout", "redirect_without_location", "too_many_redirects",
     "deadline_exhausted", "response_too_large",
 })
 
@@ -55,6 +56,7 @@ def _raise_safe(reason: str) -> NoReturn:
 
 _DOH_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _DOH_CACHE_MAX = 128
+_RESOLVER_TUNNEL = system_proxy.ResolverPool()
 _DNS_STATS = {"queries": 0, "cache_hits": 0, "doh_failures": 0, "seconds": 0.0}
 
 
@@ -88,28 +90,54 @@ def _doh_lookup(host: str, doh: str, *, deadline: float | None = None) -> list[s
     """
     import json as _json
     import time as _time
-    from urllib.request import Request, urlopen
+    from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
     started = _time.monotonic()
     try:
+        # Build for this lookup only. A running desktop session can change
+        # VPN settings, and a global opener can retain the old proxy.
+        opener = None
+        relay = None
+        if system_proxy._WINDOWS:
+            endpoint = urlsplit(doh)
+            name = endpoint.hostname or ""
+            if endpoint.scheme == "https":
+                relay = system_proxy.local_https_proxy(name)
+            if relay is None:
+                opener = build_opener(ProxyHandler(system_proxy.windows_settings(name)))
+        # A cold proxy CONNECT may consume most of the first query. Share the
+        # original two five-second allowances across both mandatory families.
+        relay_deadline = started + 10.0 if relay is not None else None
         answers: list[str] = []
         for rtype in ("A", "AAAA"):
-            req_timeout = 5.0
+            req_timeout = 5.0 if relay_deadline is None else relay_deadline - _time.monotonic()
             if deadline is not None:
-                req_timeout = min(req_timeout, deadline - _time.monotonic())
-                if req_timeout <= 0:
+                left = deadline - _time.monotonic()
+                if left <= 0:
                     raise ValueError("deadline_exhausted")
+                req_timeout = min(req_timeout, left)
             try:
-                req = Request(f"{doh}?name={host}&type={rtype}",
-                              headers={"Accept": "application/dns-json"})
-                with urlopen(req, timeout=req_timeout) as resp:  # noqa: S310 (operator-configured endpoint)
-                    data = _json.loads(resp.read().decode("utf-8", "replace"))
+                if req_timeout <= 0:
+                    raise TimeoutError
+                url = doh + ("&" if "?" in doh else "?") + urlencode({"name": host, "type": rtype})
+                if relay is not None:
+                    body = _RESOLVER_TUNNEL.read(url, relay, req_timeout)
+                else:
+                    req = Request(url, headers={"Accept": "application/dns-json"})
+                    send = opener.open if opener is not None else urlopen
+                    with send(req, timeout=req_timeout) as resp:
+                        body = resp.read()
+                data = _json.loads(body)
+                if data.get("Status", 0) != 0 or data.get("TC"):
+                    raise ValueError("dns_failed")
+                for answer in (data.get("Answer") or []):
+                    if answer.get("type") in (1, 28) and answer.get("data"):
+                        answers.append(str(answer["data"]))
             except Exception as exc:  # noqa: BLE001
                 _DNS_STATS["doh_failures"] += 1
+                if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                    raise ValueError("dns_timeout") from exc
                 raise ValueError("dns_failed") from exc
-            for answer in (data.get("Answer") or []):
-                if answer.get("type") in (1, 28) and answer.get("data"):
-                    answers.append(str(answer["data"]))
         return answers
     finally:
         _DNS_STATS["seconds"] += _time.monotonic() - started
@@ -206,12 +234,33 @@ def _http_get_raw_admitted(url: str, host: str, ip: str, *, timeout: float,
         target += "?" + parts.query
     if parts.scheme == "https":
         context = ssl.create_default_context()
-        sock = socket.create_connection((ip, port), timeout=timeout)
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout)
+        proxy = system_proxy.local_https_proxy(host)
+        conn: http.client.HTTPConnection
+        if proxy is None:
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+        else:
+            # CONNECT carries the validated IP only. TLS still authenticates
+            # the original host. A failed tunnel must never trigger direct I/O.
+            address = ipaddress.ip_address(ip)
+            if not address.is_global or port not in (80, 443):
+                raise SafeFetchRefusal("unsafe_target")
+            conn = http.client.HTTPConnection(*proxy, timeout=timeout)
+            target_ip = f"[{address}]" if address.version == 6 else str(address)
+            conn.set_tunnel(target_ip, port, headers={"Host": f"{target_ip}:{port}"})
+        expires = time.monotonic() + timeout
         try:
-            conn.sock = context.wrap_socket(sock, server_hostname=host)
+            if proxy is None:
+                conn.sock = socket.create_connection((ip, port), timeout=timeout)
+            else:
+                conn.connect()
+            if conn.sock is None or time.monotonic() >= expires:
+                raise TimeoutError("connect timeout")
+            conn.sock.settimeout(max(0.001, expires - time.monotonic()))
+            conn.sock = context.wrap_socket(conn.sock, server_hostname=host)
+            if time.monotonic() >= expires:
+                raise TimeoutError("TLS timeout")
+            conn.sock.settimeout(max(0.001, expires - time.monotonic()))
         except BaseException:
-            sock.close()
             conn.close()
             raise
     else:

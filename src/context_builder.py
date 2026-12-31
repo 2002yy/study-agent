@@ -235,11 +235,19 @@ def build_system_prompt(
         parts.append(f"[Memory: {filename}]\n{content}")
 
     if rag_context.strip() and rag_context.strip() != "No relevant local documents retrieved.":
-        parts.append(
-            "[Retrieved local documents]\n"
-            "Use these snippets only when they are relevant. Preserve citation numbers when answering.\n"
-            f"{rag_context.strip()}"
-        )
+        # The disclosure layer can put both kinds in one block. A web unit's
+        # ordinal is an internal locator, never a numbered document citation.
+        web = re.search(r"(?m)^\[web-\d+\] \((?:search|article)_excerpt; web:\d+\)", rag_context)
+        if web:
+            heading = "[Retrieved material]\nUse exact source URLs for web pages, never web IDs or numbered placeholders."
+            if re.search(r"(?m)^\[.+?\] \(document_chunk; ", rag_context):
+                heading += " Preserve citation numbers only for numbered local documents."
+        else:
+            heading = (
+                "[Retrieved local documents]\n"
+                "Use these snippets only when they are relevant. Preserve citation numbers when answering."
+            )
+        parts.append(f"{heading}\n{rag_context.strip()}")
 
     if discussion and focus == "短评":
         parts.append("[讨论视角]\n" + discussion + "\n例子只示范语气，不借用它的内容。用户要求、教学计划和引用规则优先。")

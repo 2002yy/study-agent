@@ -26,7 +26,7 @@ def test_live_planner_receives_entity_focus_source_and_budget_constraints(monkey
     assert "official domain only for questions that publisher can answer" in system
     assert "community and independent sources" in system
     assert question in loop.messages[0][1]["content"]
-    assert "Emergency ceilings (not targets): 7 model calls" in system
+    assert "Configured limits: 7 model calls" in system
     assert "5 searches" in system
     assert loop.kwargs[0]["max_model_calls"] == 7
     assert "Snippets are never evidence" in system
@@ -40,8 +40,9 @@ def test_unconfigured_limits_do_not_add_artificial_planner_targets(monkeypatch):
     loop = FakeRunLoop()
     autonomous_agent(loop).resolve("Compare release notes", research_intent=True)
     system = loop.messages[0][0]["content"]
-    assert "Emergency ceilings" not in system
-    assert "Research deadline:" in system
+    assert "Configured limits:" not in system
+    assert "Research deadline:" not in system
+    assert "Decide when the evidence is sufficient" in system
     assert loop.kwargs[0]["max_model_calls"] is None
 
 

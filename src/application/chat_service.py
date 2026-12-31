@@ -11,6 +11,7 @@ import asyncio
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, Literal
 
 from src.application.research_deadline import (
@@ -678,10 +679,25 @@ class ChatService:
     @staticmethod
     def _preparation_web_context(
         authorized_context: str, web_tools: WebToolTrace, *, following: tuple[object, ...] = (),
+        route: dict[str, Any] | None = None, rag: dict[str, Any] | None = None,
+        answer_validation: dict[str, Any] | None = None, instructions: tuple[str, ...] = (),
     ) -> str:
         # A selected run can be read again on a follow-up. Only collapse an
         # identical whole block, including URLs, read IDs and evidence labels.
-        live = web_tools.context_block(for_model=True, occupied=authorized_context, following=following)
+        # Use the same publication decision before the prepared messages exist.
+        thinking = False
+        if (answer_validation and (route or {}).get("model_profile") == "flash"
+                and _configured_llm_provider() == "deepseek"):
+            body = _answer_generation_extra_body(SimpleNamespace(
+                route=route or {}, rag=rag, answer_validation=answer_validation,
+            ))
+            # Flash also reasons by default on a natural stop. Budget for
+            # reasoning and prose before filling the request with excerpts.
+            thinking = body is None or body == {"thinking": {"type": "enabled"}}
+        live = web_tools.context_block(
+            for_model=True, following=following, thinking_writer=thinking,
+            occupied=(authorized_context, *instructions) if thinking else authorized_context,
+        )
         if not authorized_context.strip():
             return live
         if not live.strip() or authorized_context == live:
@@ -721,8 +737,13 @@ class ChatService:
         self, command: ChatCommand, web_tools: WebToolTrace, skill_instruction: str,
     ) -> str:
         from src.web.research.research_interaction import steering_answer_instruction
+        from src.tools.research_decisions import answer_guidance
+        from src.tools.research_total import calculation_notes
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
+        question = web_tools.query or getattr(command, "user_input", "")
+        decision = answer_guidance(question) if web_tools.calls else ""
+        calculations = calculation_notes(web_tools.calls)
         stop_instruction = ""
         reason = {
             "deadline": "已到研究时限",
@@ -745,6 +766,12 @@ class ChatService:
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
             )
+        if web_tools.synthesis_review or web_tools.research_coverage or (reason and web_tools.calls):
+            # A budget stop can skip draft review and leave no coverage rows.
+            stop_instruction += (
+                "按用户原问和补充要求逐项核对，包括研究记录漏掉的请求。每项给出有依据的回答或具体缺口。"
+                "区分原文与推断，检查能推翻关键推断的反例。未排除的解释要保留。"
+            )
         visual_instruction = ""
         if any(
             call.get("name") in {"research_visual_note", "video_inspect_local"}
@@ -764,7 +791,7 @@ class ChatService:
                 "点齿轮是根据画面推测的，采样看不出具体按键。”不要套用示例里的事实。"
             )
         return "\n\n".join(
-            part for part in (effective, skill_instruction, visual_instruction, stop_instruction) if part
+            part for part in (effective, skill_instruction, visual_instruction, decision, calculations, stop_instruction) if part
         )
 
     @staticmethod
@@ -1233,6 +1260,8 @@ class ChatService:
             pending = (draft, prior)
             web_context = self._preparation_web_context(
                 command.web_context, web_tools, following=(selected_attachment_material, *pending),
+                route=route, rag=rag, answer_validation=answer_validation,
+                instructions=(role_prompt, effective_instruction),
             )
             _, disclosed = self._preparation_disclosure(rag, web_context, pedagogy_plan)
             restore = self._append_preparation_context(
@@ -1378,7 +1407,7 @@ class ChatService:
             "content": (
                 "引用范围：本次只读取了下列页面，回答中的每个链接都必须来自这份列表，"
                 "不得添加列表之外的 URL，也不得凭记忆引用未见过的页面。"
-                "主要外部事实请用[来源](完整URL)标明依据；可正常转述，不必逐字引用。"
+                "主要外部事实请用[来源](完整URL)标明依据，照抄下列网址，不用数字占位符。可正常转述，不必逐字引用。"
                 "逐项回应原问题，直接给出所求结果；若问变化后的区间、索引或边界，"
                 "请写出新值和端点含义，不要只给中间过程。"
                 "说明限制生效的条件、时点和例外，不能将有条件的行为写成无条件保证。"
@@ -1870,7 +1899,8 @@ class ChatService:
     _GATE_CANDIDATE_LIMIT = 120_000
 
     def _delivery_sources(
-        self, prepared: PreparedChatTurn, rows: tuple[AnswerClaimBindingRow, ...] = ()
+        self, prepared: PreparedChatTurn, rows: tuple[AnswerClaimBindingRow, ...] = (),
+        *, rows_only: bool = False,
     ) -> list[dict[str, str]]:
         """Public pages this turn actually read, for a degraded delivery.
 
@@ -1898,24 +1928,14 @@ class ChatService:
 
         for row in rows:
             add(row.url, row.title)
+        if rows_only or rows:
+            return sources[:8]
+        # used_sources is projected from admitted evidence. The raw tool log
+        # can also contain discoveries, failed requests and rejected reads.
         tools = ((prepared.rag or {}).get("web_tools") or {}) if isinstance(prepared.rag, dict) else {}
         for item in tools.get("used_sources") or ():
             if isinstance(item, dict):
                 add(item.get("url"), item.get("title"))
-        for call in tools.get("calls") or ():
-            if not isinstance(call, dict):
-                continue
-            result = call.get("result")
-            if not isinstance(result, dict):
-                continue
-            arguments = call.get("arguments")
-            arguments = arguments if isinstance(arguments, dict) else {}
-            add(
-                result.get("url")
-                or result.get("html_url")
-                or arguments.get("url"),
-                result.get("title") or result.get("name"),
-            )
         return sources[:8]
 
     def _persist_gate_candidate(
@@ -1964,7 +1984,7 @@ class ChatService:
         the degraded surface, so the audit stays tied to the generated text.
         """
 
-        sources = self._delivery_sources(prepared, rows)
+        sources = self._delivery_sources(prepared, rows, rows_only=reason_code == "unresolved_citation")
         text, delivery = compose_degraded_delivery(
             candidate,
             reason_code=reason_code,
@@ -2101,6 +2121,7 @@ class ChatService:
             citation_scope,
             links_in_answer,
             normalize_link,
+            strip_citation_placeholders,
             strip_outside_links,
         )
 
@@ -2187,6 +2208,16 @@ class ChatService:
                     snapshot_answer=answer,
                 )
         if not _strict_research_publication_enabled():
+            # Bare provider numbers have no stable mapping to read IDs. Never
+            # infer support from their position in the sorted URL list.
+            cleaned, placeholders = strip_citation_placeholders(answer)
+            if placeholders:
+                return self._degraded_gate_result(
+                    prepared, cleaned, reason_code="unresolved_citation", rows=rows,
+                    audit_phases={PHASE_ANSWER_GENERATION: generation_phase},
+                    snapshot_answer=candidate,
+                    extra_note=f"已移除 {placeholders} 处无法对应原文的编号。所列已读页面仅供复核。",
+                )
             # Do not split or rewrite Markdown: headings, list numbering and
             # table structure are part of the user's answer, not claims for a
             # second model to classify. Preserve source provenance without

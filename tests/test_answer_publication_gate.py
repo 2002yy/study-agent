@@ -283,6 +283,24 @@ def test_default_simple_research_publishes_markdown_without_binder(
     assert evidence_refs[0]["selection_reason"] == "research_read_cited_unverified"
 
 
+def test_unmapped_citations_keep_text_without_assigning_numbers_to_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
+    original = "第一项[citation:13][citation:1]。第二项[citation:2]。"
+    service, repository = _service(tmp_path, lambda *a, **kw: original)
+    prepared = service.start_turn(_command(rows=[_row()]))
+    prepared.rag["web_tools"]["calls"] = [
+        {"name": "web_read", "result": {"url": "https://failed.example/", "ok": False}}
+    ]
+    reply = service.generate(prepared)
+    turn = _turn(repository, prepared.turn.id)
+    assert reply.startswith(DRAFT_HEADING) and "第一项" in reply and "第二项" in reply
+    assert "citation:" not in reply and "3 处" in reply and "failed.example" not in reply
+    assert "https://official.example/release" in reply.split("本轮实际读取的来源")[1]
+    assert _delivery(turn)["reason_code"] == "unresolved_citation"
+    assert turn.rag_snapshot["answer_gate_candidate"]["text"] == original
+    assert not turn.rag_snapshot.get("research_evidence_refs")
+
+
 def test_simple_research_removes_an_unread_citation_and_publishes(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
     tasks: list[str] = []
@@ -918,6 +936,30 @@ def test_substantive_answer_keeps_production_thinking_default(tmp_path) -> None:
     generation = _generation_calls(seen)
     assert generation
     assert generation[0].get("extra_body") is None
+
+
+@pytest.mark.parametrize("policy_service", [False, True])
+def test_reserved_research_answer_keeps_thinking_without_a_retry(tmp_path, monkeypatch, policy_service):
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("RESEARCH_PUBLICATION_MODE", "simple")
+    monkeypatch.delenv("RESEARCH_ANSWER_BOUNDED_POLICY", raising=False)
+    sent = []
+
+    def chat_fn(*args, **kwargs):
+        sent.append(kwargs["task_name"])
+        assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+        kwargs["on_completion"]("stop")
+        return CANDIDATE
+
+    factory = _offline_policy_service if policy_service else _service
+    service, repository = factory(tmp_path, chat_fn)
+    prepared = service.start_turn(_command(rows=[_row()], policy_service=policy_service))
+    prepared.rag["web_tools"]["stop_reason"] = "spend_reserve"
+    assert service.generate(prepared) == CANDIDATE
+    assert sent == ["single_chat"]
+    turn = _turn(repository, prepared.turn.id)
+    assert turn.assistant_message == CANDIDATE
+    assert turn.route_snapshot["generation"]["finish_reason"] == "stop"
 
 
 def test_bounded_policy_flag_applies_thinking_off_to_gate_pass_answers(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.tools.web_agent import firsthand_completion_gap, research_completion_gap
+from src.tools.web_agent import research_completion_gap
 
 
 def _search(query: str, urls: list[str]) -> dict:
@@ -106,18 +106,20 @@ def test_all_reads_failed_points_to_browse_not_to_giving_up() -> None:
     assert "not a failed research task" in message
 
 
-def test_a_missing_claim_with_unread_candidates_is_continued() -> None:
-    message = research_completion_gap(
-        [
-            _search("release notes", ["https://official.example/release"]),
-            _read("https://other.example/page"),
-        ],
-        "资料不足，无法确认该版本。",
-        "stop",
-    )
-    assert message is not None
-    assert "https://official.example/release" in message
-    assert "never read" in message
+@pytest.mark.parametrize("draft", [
+    "只查官方文档，未找到这一版的实测，不能据此断言不支持。",
+    "资料不足，无法确认该版本。",
+    "No reliable source for a field measurement. The release notes only cover the API.",
+    "The server returned 'not found' for the removed route.",
+])
+def test_qualified_finding_can_finish_with_unread_candidates(draft):
+    evidence = [
+        _search("release notes", ["https://official.example/release"]),
+        _read("https://other.example/page"),
+    ]
+    assert research_completion_gap(evidence, draft, "stop") is None
+    assert research_completion_gap(evidence, draft, "length") is not None
+    assert research_completion_gap(evidence[:1], draft, "stop") is not None
 
 
 def test_a_shell_read_is_an_extraction_failure() -> None:
@@ -200,33 +202,6 @@ def test_malformed_trace_entries_do_not_hide_unread_candidates():
     assert message is not None
     assert "have not read" in message
     assert "https://other.example/page" in message
-
-
-@pytest.mark.parametrize(
-    ("question", "draft", "finished"),
-    [
-        ("只查官方文档，有没有实测？", "没有找到实测。", "stop"),
-        ("找真实项目的实测。", "已经核对了实测结果。", "stop"),
-        ("官方手册怎么配置？", "没有找到实测。", "stop"),
-        ("找 original threads。", "Measured latency at no cost.", "stop"),
-        ("找真实项目的实测。", "没有找到实测。", "length"),
-    ],
-)
-def test_firsthand_advisory_does_not_override_scope_or_adequate_results(question, draft, finished):
-    assert firsthand_completion_gap(question, [_read("https://docs.example/item")], draft, finished) is None
-
-
-@pytest.mark.parametrize(
-    "route",
-    [
-        {"arguments": {"query": "Godot", "site_key": "github"}},
-        {"arguments": {"query": "platform:v2ex Godot"}},
-        {"result": {"site_outcomes": [{"site": "v2ex", "status": "browse:login_required"}]}},
-    ],
-)
-def test_firsthand_advisory_does_not_repeat_a_community_attempt(route):
-    evidence = [_read("https://docs.example/item"), {"name": "web_search", **route}]
-    assert firsthand_completion_gap("找真实项目的实测。", evidence, "没有找到实测。", "stop") is None
 
 
 def test_coverage_upsert_preserves_unmentioned_claims_and_rejects_fake_refs():

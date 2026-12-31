@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -101,9 +102,13 @@ def test_mid_batch_cancel_keeps_the_completed_batch(monkeypatch):
 
     executed: list[str] = []
     stop: dict = {}
+    # Hold all three workers until the cancellation condition is observable.
+    # Otherwise an instant first read can admit a fourth before the third starts.
+    started = threading.Barrier(3, timeout=5)
 
     def execute(_name, arguments):
         executed.append(arguments["url"])
+        started.wait()
         return {"ok": True, "url": arguments["url"]}
 
     evidence = llm_client.run_tool_loop(
@@ -120,6 +125,7 @@ def test_mid_batch_cancel_keeps_the_completed_batch(monkeypatch):
     )
 
     assert len(evidence) == 3
+    assert all(row["result"].get("ok") for row in evidence)
     assert stop["reason"] == "cancelled"
 
 

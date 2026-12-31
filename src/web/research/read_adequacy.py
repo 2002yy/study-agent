@@ -58,6 +58,27 @@ READ_UNUSABLE = "unusable"
 READ_USABLE = "usable"
 
 
+def is_not_found_shell(payload: Mapping[str, Any]) -> bool:
+    """Recognize short error landings, not articles discussing HTTP status codes."""
+    if payload.get("kind", "web_page") != "web_page":
+        return False
+    body = str(payload.get("content") or "").strip()
+    if not body or len(body) > SHORT_CHAR_THRESHOLD:
+        return False
+    title = str(payload.get("title") or "").strip()
+    marker = re.match(r"^(?:error\s*)?404(?!\d)", title, re.I) or re.search(
+        r"/404(?:\.html?)?/?(?:[?#]|$)", str(payload.get("url") or ""), re.I,
+    )
+    if not marker:
+        return False
+    return bool(re.match(
+        r"^(?:error\s*)?(?:404[\s,，:：.!！\-]*)?"
+        r"(?:(?:您|你)(?:所)?访问的(?:页面|网页)(?:已经|已)?(?:不见了|不存在|找不到了|走丢)"
+        r"|(?:page\s+)?not\s+found(?:[.!]?\s*(?:\n|$))|页面不存在[。！!]?(?:\s|$)|$)",
+        body, re.I,
+    ))
+
+
 def is_verification_shell(text: str) -> bool:
     """Match a short standalone interstitial, including its waiting state."""
     if len(text) > 512:
@@ -99,7 +120,7 @@ def classify_reader_result(result: Mapping[str, Any] | None) -> ReadAdequacy:
     lowered = text.lower()
     if any(marker in lowered for marker in JS_SHELL_MARKERS):
         return ReadAdequacy(shape=JS_SHELL_SHAPE, chars=chars, adequate=False)
-    if is_verification_shell(text) or any(marker in lowered for marker in ANTI_BOT_MARKERS):
+    if is_not_found_shell(payload) or is_verification_shell(text) or any(marker in lowered for marker in ANTI_BOT_MARKERS):
         return ReadAdequacy(shape=ANTI_BOT_SHAPE, chars=chars, adequate=False)
     if chars < SHORT_CHAR_THRESHOLD:
         return ReadAdequacy(shape=SHORT_DOC_SHAPE, chars=chars, adequate=False)
