@@ -293,6 +293,16 @@ def research_messages(
                 result.pop("ranked_urls")
             if urls:
                 result.pop("merge_traces", None)
+                # A single successful query can occur five times in the gateway
+                # record. Keep the actual query, any rewrites and real retries.
+                adopted = result.get("adopted_query")
+                if result.get("status") == "ok" and isinstance(adopted, str) and adopted:
+                    for field_name in ("raw_query", "canonical_query"):
+                        if result.get(field_name) == adopted:
+                            result.pop(field_name)
+                    for field_name in ("query_variants", "attempted_queries"):
+                        if result.get(field_name) == [adopted]:
+                            result.pop(field_name)
             for item in candidates:
                 if not isinstance(item, dict):
                     continue

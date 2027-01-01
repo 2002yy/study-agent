@@ -35,9 +35,11 @@ def input_room(
         per_million = reservation_cny(prompt_chars=1_000_000, max_tokens=output, attempts=1) - fixed
         if per_million > 0:
             available = max(0.0, remaining - reserve_cny)
-            # Split only the writer's discretionary balance. Instructions and
-            # transport are required even when there is no room for excerpts.
-            flexible = max(0.0, available - overhead * per_million / 1_000_000) if thinking_writer else available
+            # Research with a separate answer reserve and the thinking writer
+            # both need their instructions and tools before any excerpt fits.
+            flexible = available
+            if thinking_writer or reserve_cny > 0:
+                flexible = max(0.0, available - overhead * per_million / 1_000_000)
             affordable = (available - min(flexible / 2, fixed)) * 1_000_000 / per_million
             room = min(room, max(0, int(affordable)))
     room = max(0, room - overhead)
