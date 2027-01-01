@@ -79,7 +79,10 @@ from src.domain.answer_validation import (
     build_answer_validation_audit,
 )
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
-from src.llm_client import RESEARCH_OPTION, ResearchRequested as ResearchRequested, async_stream_chat, chat, stream_chat
+from src.llm_client import (
+    RESEARCH_OPTION, WRITER_RESEARCH_OPTION, ResearchRequested as ResearchRequested,
+    async_stream_chat, chat, stream_chat,
+)
 from src.interactive_restore import (
     RestoreOutcome,
     resolve_command_restore,
@@ -343,9 +346,34 @@ class PreparedChatTurn:
     answer_validation: dict[str, Any] | None = None
     research_deadline: float | None = None
     # Ephemeral, server-owned permission to promote this turn before any prose.
-    request_research: Callable[[PreparedChatTurn], PreparedChatTurn] | None = field(
+    request_research: Callable[[PreparedChatTurn, str], PreparedChatTurn] | None = field(
         default=None, repr=False, compare=False,
     )
+
+    @property
+    def research_option(self) -> dict | None:
+        if self.request_research is None:
+            return None
+        return WRITER_RESEARCH_OPTION if self.answer_validation else RESEARCH_OPTION
+
+
+def _research_options(prepared: PreparedChatTurn) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    if prepared.research_option:
+        options["offer_research"] = prepared.research_option
+    if prepared.route.get("writer_research_returns") and experiment_id():
+        # Each generation opens a fresh spend scope. Name the physical send
+        # with the turn's already-reserved count, including repeated writers.
+        from src.llm_spend_guard import SpendIdentity, compose_request_key
+
+        options["request_key"] = compose_request_key(
+            purpose="chat:single_chat:writer",
+            identity=SpendIdentity(
+                run_id=prepared.turn.id, operation_id=prepared.turn.operation_id or "",
+                invocation=str(_route_generation_calls(prepared.route)), experiment=experiment_id(),
+            ),
+        )
+    return options
 
 
 def _poll_cancel(repository: RuntimeRepository, turn_id: str, operation_id: str):
@@ -1446,6 +1474,13 @@ class ChatService:
         )
 
     def _generate(self, prepared: PreparedChatTurn) -> str:
+        while True:
+            outcome = self._generate_attempt(prepared)
+            if isinstance(outcome, str):
+                return outcome
+            prepared = outcome
+
+    def _generate_attempt(self, prepared: PreparedChatTurn) -> str | PreparedChatTurn:
         cancel_check = self._make_cancel_check(
             prepared.turn.id, prepared.turn.operation_id or ""
         )
@@ -1482,7 +1517,7 @@ class ChatService:
                     max_tokens=max_tokens,
                     task_name="single_chat",
                     request_max_retries=0,
-                    **({"offer_research": True} if prepared.request_research and self.dependencies.chat is chat else {}),
+                    **(_research_options(prepared) if self.dependencies.chat is chat else {}),
                     on_reasoning=reasoning_parts.append,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
@@ -1495,18 +1530,18 @@ class ChatService:
                 if reasoning
                 else 0
             )
-        except ResearchRequested:
+        except ResearchRequested as request:
             if not prepared.request_research:
                 raise
             try:
-                promoted = prepared.request_research(prepared)
+                promoted = prepared.request_research(prepared, request.focus)
             except TurnCancelled:
                 self._settle_generation_cancel(prepared, "web_tools")
                 raise
             except Exception:
                 self.fail_turn(prepared)
                 raise
-            return self._generate(promoted)
+            return promoted
         except TurnCancelled:
             self._settle_generation_cancel(prepared, "generate_pre")
             raise
@@ -1707,8 +1742,8 @@ class ChatService:
                 if admission is None:
                     prompt_chars = _request_prompt_upper(
                         {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling,
-                         **({"tools": [RESEARCH_OPTION], "tool_choice": "auto"}
-                            if getattr(prepared, "request_research", None) else {})},
+                         **({"tools": [prepared.research_option], "tool_choice": "auto"}
+                            if getattr(prepared, "research_option", None) else {})},
                         provider_profile="deepseek",
                     )
                 else:
@@ -1862,7 +1897,7 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
-                    **({"offer_research": True} if prepared.request_research and source is async_stream_chat else {}),
+                    **(_research_options(prepared) if source is async_stream_chat else {}),
                     **reasoning_option,
                     **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),

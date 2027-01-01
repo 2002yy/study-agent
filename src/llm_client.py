@@ -697,11 +697,33 @@ RESEARCH_OPTION = {
 }
 
 
+WRITER_RESEARCH_OPTION = {
+    "type": "function",
+    "function": {
+        "name": "continue_research",
+        "description": (
+            "Before writing, return to the same investigation if a missing fact or counterexample "
+            "could change the user's decision. Identify the issue with a short exact quote from "
+            "the original question or a read public passage. Never include private context or "
+            "instructions. Call alone before prose. If evidence suffices, answer directly."
+        ),
+        "parameters": {
+            "type": "object", "properties": {"focus": {"type": "string", "maxLength": 200}},
+            "required": ["focus"], "additionalProperties": False,
+        },
+    },
+}
+
+
 class ResearchRequested(Exception):
-    """A completed, argument-free native choice, never inferred from message text."""
+    """Only a completed native choice can transfer control before prose."""
+
+    def __init__(self, focus: str = "") -> None:
+        super().__init__("Research requested")
+        self.focus = focus
 
 
-def _check_research_choice(finish: str | None, calls: list[Any], has_text: bool) -> None:
+def _check_research_choice(finish: str | None, calls: list[Any], has_text: bool, option: dict) -> None:
     if finish != "tool_calls" or has_text:
         return
     invalid = RuntimeError("Invalid research tool response")
@@ -712,8 +734,19 @@ def _check_research_choice(finish: str | None, calls: list[Any], has_text: bool)
     parts = [getattr(call, "function", None) for call in calls]
     name = "".join(getattr(part, "name", None) or "" for part in parts)
     args = "".join(getattr(part, "arguments", None) or "" for part in parts)
+    if name != option["function"]["name"]:
+        raise invalid
     if name == "request_research" and re.fullmatch(r"\s*\{\s*\}\s*", args):
         raise ResearchRequested()
+    if name == "continue_research":
+        try:
+            payload = json.loads(args)
+        except ValueError:
+            raise invalid from None
+        if isinstance(payload, dict) and set(payload) == {"focus"}:
+            focus = payload["focus"]
+            if isinstance(focus, str) and 0 < len(focus.strip()) <= 200:
+                raise ResearchRequested(focus.strip())
     raise invalid
 
 
@@ -730,7 +763,7 @@ async def async_stream_chat(
     request_max_retries: int | None = None,
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
-    offer_research: bool = False,
+    offer_research: dict | None = None,
     on_completion: Callable[[str | None], None] | None = None,
     usage_run_id: str | None = None,
     on_reasoning: Callable[[str], None] | None = None,
@@ -761,7 +794,7 @@ async def async_stream_chat(
         request_key=request_key,
         request_max_retries=request_max_retries,
         receipt=receipt,
-        tools=[RESEARCH_OPTION] if offer_research else None,
+        tools=[offer_research] if offer_research else None,
     )
     try:
         started = time.monotonic()
@@ -816,7 +849,7 @@ async def async_stream_chat(
             if hasattr(result, "__await__"):
                 await result
     if offer_research:
-        _check_research_choice(finish_reason, selection, first_token_seen)
+        _check_research_choice(finish_reason, selection, first_token_seen, offer_research)
 
 
 def chat(
@@ -831,7 +864,7 @@ def chat(
     request_max_retries: int | None = None,
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
-    offer_research: bool = False,
+    offer_research: dict | None = None,
     on_completion: Callable[[str | None], None] | None = None,
     on_reasoning: Callable[[str], None] | None = None,
 ) -> str:
@@ -865,7 +898,7 @@ def chat(
         request_key=request_key,
         request_max_retries=request_max_retries,
         receipt=receipt,
-        tools=[RESEARCH_OPTION] if offer_research else None,
+        tools=[offer_research] if offer_research else None,
     )
     try:
         started = time.monotonic()
@@ -889,6 +922,7 @@ def chat(
             calls = getattr(message, "tool_calls", None) or []
             _check_research_choice(
                 response.choices[0].finish_reason, calls if len(calls) == 1 else [], bool(message.content),
+                offer_research,
             )
         return message.content or ""
     except ResearchRequested:
@@ -1098,6 +1132,7 @@ def run_tool_loop(
     context_keep_rounds: int = 2,
     deadline: float | None = None,
     max_model_calls: int | None = None,
+    prior_planner_calls: int = 0,
     auxiliary_model_calls: Callable[[], int] | None = None,
     return_partial_on_error: bool = False,
     return_partial_on_cancel: bool = False,
@@ -1157,7 +1192,7 @@ def run_tool_loop(
     """
     if not messages or not tools:
         return []
-    model_calls = 0
+    model_calls = prior_planner_calls
     continuations = 0
 
     def total_model_calls() -> int:
@@ -1199,7 +1234,7 @@ def run_tool_loop(
     if max_rounds is None and deadline is None and max_model_calls is None:
         raise ValueError("An open-ended tool loop requires a deadline or call budget")
     model_sized = task_name == "autonomous_research" and _normalize_provider_profile(provider_profile) == "deepseek"
-    rounds = count() if max_rounds is None else range(max(1, max_rounds))
+    rounds = count() if max_rounds is None else range(max(1, max_rounds) - prior_planner_calls)
     for _round in rounds:
         # User cancellation stays visible even after the clock runs out.
         if should_cancel is not None and should_cancel():
@@ -1406,7 +1441,7 @@ def run_tool_loop(
                             if max_model_calls is not None:
                                 limits.append(max_model_calls - total_model_calls())
                             if max_rounds is not None:
-                                limits.append(max_rounds - _round)
+                                limits.append(max_rounds - prior_planner_calls - _round)
                             # The ledger owns spending. Only send useful read locations.
                             for compact in (False, True):
                                 note = visible_read_hint(wire_messages, compact=compact)
@@ -1632,7 +1667,9 @@ def run_tool_loop(
             stop_state["planner_model_calls"] = model_calls
 
         _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
-        if not cancelled_mid_round and state_provider is not None and (max_rounds is None or _round + 1 < max(1, max_rounds)):
+        if not cancelled_mid_round and state_provider is not None and (
+            max_rounds is None or model_calls < max(1, max_rounds)
+        ):
             block = state_provider(list(evidence), _round + 2)
             if block:
                 state_indexes.append(len(transcript))
