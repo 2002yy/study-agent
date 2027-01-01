@@ -276,3 +276,21 @@ def test_only_successful_current_navigation_moves_to_the_catalog():
     for i, fields in enumerate([{"ok": False}, {"read_usable": False}, {"answer_eligible": False}]):
         messages += pair(4 + i, {"ok": True, "read_usable": True, "links": links, **fields})
     assert compact_catalog_navigation(messages) == messages
+
+
+def test_pin_does_not_rewind_an_implicit_read_or_overrule_explicit_offsets():
+    g = gate("release notes")
+    body = "前" * 900 + "pinned" + "后" * 3000
+    g.seed_from_calls([read(1, body)])
+    first = g("research_recall", {"read_id": "R01", "query": "pinned", "keep": True})
+    saved = g.cached_passages()
+    second = g("research_recall", {"read_id": "R01"})
+    third = g("research_recall", {"read_id": "R01"})
+    assert second["offset"] == first["next_offset"]
+    assert third["offset"] == second["next_offset"]
+    assert saved == g.cached_passages() and "pinned" in str(saved)
+    explicit = g("research_recall", {"read_id": "R01", "offset": first["offset"], "max_chars": 800})
+    assert explicit["content"] == first["content"]
+    g("research_recall", {"read_id": "R01", "offset": 200, "keep": True})
+    assert g("research_recall", {"read_id": "R01"})["offset"] == 200
+    assert g("research_recall", {"read_id": "R01"})["offset"] == 700

@@ -17,7 +17,9 @@ def normalize_performance_mode(mode: str | None) -> str:
 FLASH_MAX_OUTPUT_TOKENS = 393_216
 
 
-def flash_output_tokens(remaining_cny: float | None, prompt_chars: int, *, attempts: int = 1) -> int:
+def flash_output_tokens(
+    remaining_cny: float | None, prompt_chars: int, *, attempts: int = 1, complete_request: bool = False,
+) -> int:
     """Offer the model its full window within the caller's spending authority.
 
     This is a sizing hint only. The transport still reserves the exact request
@@ -28,9 +30,11 @@ def flash_output_tokens(remaining_cny: float | None, prompt_chars: int, *, attem
     from src.llm_spend_guard import reservation_cny
     from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
 
+    size = prompt_chars if complete_request else prompt_chars + TRANSPORT_REQUEST_OVERHEAD_CHARS
+
     def cost(tokens: int) -> float:
         return reservation_cny(
-            prompt_chars=prompt_chars + TRANSPORT_REQUEST_OVERHEAD_CHARS,
+            prompt_chars=size,
             max_tokens=tokens, attempts=attempts,
         )
 

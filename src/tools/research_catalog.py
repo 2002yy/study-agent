@@ -362,13 +362,18 @@ class ResearchCatalog:
                 # pointer, never a second copy of the snippet or a read.
                 pattern = re.compile(re.escape(term), re.I)
                 matches = []
+                metadata = []
                 for row in rows:
                     preview = self._snippets.get(row.get("candidate_id", ""))
                     if preview and (hit := pattern.search(preview[1])):
                         matches.append({**row, "snippet_match_offset": hit.start()})
-                    elif term.casefold() in str(row).casefold():
+                    elif pattern.search(row["title"]):
                         matches.append(row)
-                return page_rows(matches, {**arguments, "query": ""}, room=room)
+                    elif term.casefold() in str(row).casefold():
+                        # Every result may carry the term in its originating
+                        # query. Keep those navigable behind actual text hits.
+                        metadata.append(row)
+                return page_rows(matches + metadata, {**arguments, "query": ""}, room=room)
         else:
             return {"ok": False, "error": "view must be searches, candidates, reads, platforms or snippet"}
         return page_rows(rows, arguments, room=room)

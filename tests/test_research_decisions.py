@@ -439,3 +439,22 @@ def test_planner_trades_large_previews_for_a_decision_without_using_answer_reser
                            max_tokens=sent[-1]["max_tokens"], attempts=1)
     assert cost <= 0.025 and sent[-1]["max_tokens"] >= 512
     assert len(payload["results"][0]["snippet"]) == len(RAW) * 5
+
+
+@pytest.mark.parametrize("term", ["代工", "Linux", "冷却"])
+def test_actual_candidate_matches_precede_incidental_origin_query_hits(term):
+    g = gate("compare releases")
+    leads = [{"url": f"https://docs.example.org/{i}", "title": "overview"} for i in range(15)]
+    leads[-1]["snippet"] = "正文摘要" + term + " only"
+    leads[-2]["title"] = term + " update"
+    g.seed_catalog([{"name": "web_search", "arguments": {"query": term + " release"},
+                     "result": {"status": "ok", "results": leads}}], same_question=True)
+    args = {"view": "candidates", "query": term, "status": "unread", "limit": 2}
+    page = g("research_catalog", args)
+    assert page["total"] == 15 and page["next_offset"] == 2
+    assert [item["url"] for item in page["items"]] == [item["url"] for item in leads[-2:]]
+    assert page["items"][1]["snippet_match_offset"] == 4
+    assert "only" not in str(page)
+    rest = g("research_catalog", {**args, "offset": 2, "limit": 20})
+    assert [item["url"] for item in rest["items"]] == [item["url"] for item in leads[:-2]]
+    assert not g.cached_passages() and g.snapshot()["reads"] == g.snapshot()["searches"] == 0

@@ -434,7 +434,7 @@ def _resolve_response_format(
     return None
 
 
-def _build_request_kwargs(
+def _request_payload(
     *,
     messages: list[dict],
     temperature: float | None,
@@ -447,10 +447,8 @@ def _build_request_kwargs(
     stream: bool,
     extra_body: Mapping[str, Any] | None = None,
     tools: list[dict] | None = None,
-    request_key: str | None = None,
-    request_max_retries: int | None = None,
-    receipt: FlashReceipt | None = None,
 ) -> dict[str, Any]:
+    """Assemble the full priced payload without reserving or sending it."""
     resolved_model_profile = model_profile or None
     kwargs: dict[str, Any] = {
         "model": get_model_name(
@@ -468,7 +466,7 @@ def _build_request_kwargs(
         ),
     }
 
-    from src.llm_spend_guard import enforce_output_limit, require_allowed_model, reserve_call
+    from src.llm_spend_guard import enforce_output_limit
 
     resolved_max_tokens = enforce_output_limit(_resolve_max_tokens(max_tokens, task_name))
     if resolved_max_tokens is not None:
@@ -486,6 +484,34 @@ def _build_request_kwargs(
     if tools is not None:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
+    return kwargs
+
+
+def _build_request_kwargs(
+    *,
+    messages: list[dict],
+    temperature: float | None,
+    model_profile: ModelProfile | None,
+    provider_profile: str | None,
+    task_name: str | None,
+    max_tokens: int | None,
+    timeout: float | None,
+    response_format: ResponseFormat | None,
+    stream: bool,
+    extra_body: Mapping[str, Any] | None = None,
+    tools: list[dict] | None = None,
+    request_key: str | None = None,
+    request_max_retries: int | None = None,
+    receipt: FlashReceipt | None = None,
+) -> dict[str, Any]:
+    from src.llm_spend_guard import require_allowed_model, reserve_call
+
+    kwargs = _request_payload(
+        messages=messages, temperature=temperature, model_profile=model_profile,
+        provider_profile=provider_profile, task_name=task_name, max_tokens=max_tokens,
+        timeout=timeout, response_format=response_format, stream=stream,
+        extra_body=extra_body, tools=tools,
+    )
 
     # Enforce the paid-run cap *before* the request leaves the process.  Retries
     # happen inside the SDK, so the reservation covers ``retries + 1`` attempts.
@@ -502,7 +528,7 @@ def _build_request_kwargs(
     reserve_call(
         receipt=receipt,
         prompt_chars=_request_prompt_upper(kwargs, provider_profile=provider_profile),
-        max_tokens=resolved_max_tokens,
+        max_tokens=kwargs.get("max_tokens"),
         attempts=_effective_attempts(provider_profile, request_max_retries),
         purpose=purpose,
         model=str(kwargs["model"]),
@@ -1475,6 +1501,25 @@ def run_tool_loop(
                                     headroom -= review_cost
                         output_tokens = flash_output_tokens(headroom, prompt_chars)
                         prompt_chars += TRANSPORT_REQUEST_OVERHEAD_CHARS
+                        if output_tokens < 512 and evidence and not media_messages and request_max_retries == 0:
+                            # Before abandoning a review, price the fields the
+                            # generic transport allowance was standing in for.
+                            # Leave room for a shorter deadline's float repr.
+                            try:
+                                payload = _request_payload(
+                                    messages=wire_messages, temperature=0.0, model_profile=model_profile,
+                                    provider_profile=provider_profile, task_name=task_name,
+                                    max_tokens=FLASH_MAX_OUTPUT_TOKENS, timeout=timeout, response_format=None,
+                                    stream=False, tools=wire_tools, extra_body=thinking_off,
+                                )
+                                priced = _request_prompt_upper(payload, provider_profile=provider_profile)
+                                if deadline is not None:
+                                    priced += 32
+                                revised = flash_output_tokens(headroom, priced, complete_request=True)
+                                if revised >= 512:
+                                    output_tokens, prompt_chars = revised, priced
+                            except Exception:  # Keep the original allowance and its reserve check.
+                                pass
                     worst_next = reservation_cny(
                         prompt_chars=prompt_chars,
                         max_tokens=output_tokens,
@@ -1550,6 +1595,7 @@ def run_tool_loop(
             raise RuntimeError(_classify_error(exc)) from exc
         choice = response.choices[0]
         message = choice.message
+        finish_reason = str(getattr(choice, "finish_reason", "") or "")
         # A HTTP-success response may still reject the images. Never authorize
         # a visual observation from refused inputs or resubmit blocked pixels.
         if media_messages and (
@@ -1560,24 +1606,25 @@ def run_tool_loop(
                 stop_state["completion_gap"] = "The visual provider refused the image-bearing request; the frames were not admitted as observations."
             mark_stop("access_blocked", "visual_input_refused")
             return evidence
-        if autonomous and getattr(message, "refusal", None):
+        if autonomous and (getattr(message, "refusal", None) or finish_reason == "content_filter"):
             if stop_state is not None:
+                stop_state["finish_reason"] = finish_reason
                 stop_state["completion_gap"] = "The provider refused the research request."
             mark_stop("access_blocked", "research_request_refused")
             return evidence
+        # A truncated batch can contain syntactically valid calls. Never
+        # dispatch its prefix or turn a missing argument into a default action.
+        truncated = autonomous and finish_reason == "length"
         if media_messages and on_media_delivered is not None:
             on_media_delivered()
         raw_calls = getattr(message, "tool_calls", None) or []
-        if not raw_calls:
+        if not raw_calls or truncated:
             # A text-only reply is a *candidate* completion, not proof the
             # task is done. Keep the text and the provider's finish reason,
             # then let the caller's completion check decide whether a concrete
             # gap remains. The check is bounded and reserves one model call for
             # the final answer, so it cannot loop or eat the answer budget.
-            final_text = str(getattr(message, "content", "") or "")
-            finish_reason = str(
-                getattr(response.choices[0], "finish_reason", "") or ""
-            )
+            final_text = "" if raw_calls else str(getattr(message, "content", "") or "")
             if stop_state is not None:
                 stop_state["final_text"] = final_text[:2000]
                 stop_state["finish_reason"] = finish_reason
@@ -1595,6 +1642,13 @@ def run_tool_loop(
                         stop_state["completion_gap"] = "Research completion validation failed."
                     mark_stop("unfinished_gap")
                     return evidence
+            if truncated and not continuation:
+                if stop_state is not None:
+                    stop_state.setdefault("completion_gap", "Research response was cut off.")
+                mark_stop((stop_state or {}).get("blocked_completion_reason") or "unfinished_gap")
+                return evidence
+            if truncated and raw_calls:
+                continuation = f"No tool from the truncated batch ran. {continuation}"
             can_continue = bool(
                 continuation
                 and (max_continuations is None or continuations < max(0, max_continuations))

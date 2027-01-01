@@ -918,3 +918,60 @@ def test_prior_page_cannot_crowd_out_review_of_the_latest_counterexample(monkeyp
     shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
     size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
     assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= room
+
+
+@pytest.mark.parametrize("room", [0.00005, 0.008, 0.010])
+def test_short_review_prices_complete_text_request_without_eating_reserve(monkeypatch, room):
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    client = _Client([_tool_call(), _text_only("done")])
+    _install(monkeypatch, client)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny",
+                        lambda: .20 + room if client.calls else .80)
+    stop = {}
+    run_tool_loop(
+        [{"role": "user", "content": "核实 Linux 版本的更正"}], tools=_tools(),
+        execute_tool=lambda *_: {"status": "ok", "results": []},
+        task_name="autonomous_research", spend_reserve_cny=.20, request_max_retries=0,
+        stop_state=stop, timeout=1.0, max_rounds=2,
+    )
+    if room < .001:
+        assert client.calls == 1 and stop["reason"] == "spend_reserve"
+        return
+    assert client.calls == 2
+    sent = client.requests[-1]
+    size = _request_prompt_upper(sent, provider_profile=None)
+    cost = reservation_cny(prompt_chars=size, max_tokens=sent["max_tokens"], attempts=1)
+    assert cost <= room and sent["max_tokens"] >= 512
+    assert 0 <= room - cost < .00015
+
+
+def test_failed_or_unaffordable_repricing_still_protects_the_writer(monkeypatch):
+    from src import llm_client as lc
+    from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard._pricing", lambda: (2, 8))
+    client = _Client([_tool_call()])
+    _install(monkeypatch, client)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .208 if client.calls else .8)
+    build = lc._request_payload
+    priced = []
+
+    def simulate_failure(**kwargs):
+        if kwargs["max_tokens"] == FLASH_MAX_OUTPUT_TOKENS:
+            priced.append(True)
+            raise ValueError("cannot assemble preview")
+        return build(**kwargs)
+
+    monkeypatch.setattr(lc, "_request_payload", simulate_failure)
+    stop = {}
+    run_tool_loop(
+        [{"role": "user", "content": "review"}], tools=_tools(), execute_tool=lambda *_: {"ok": True},
+        task_name="autonomous_research", spend_reserve_cny=.2, request_max_retries=0, stop_state=stop, timeout=1.0,
+    )
+    assert priced and client.calls == 1 and stop["reason"] == "spend_reserve"

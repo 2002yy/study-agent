@@ -363,3 +363,24 @@ def test_tight_research_can_still_use_local_evidence_before_writing(monkeypatch,
     assert (rows[-1]["content"] == BODY if name == "research_recall" else rows[-1]["items"][0]["url"] == URL)
     assert d.model.calls == 4 and d.reads == [URL]
     assert "continue_research" in str(d.model.requests[-1].get("tools"))
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_incomplete_planner_batch_never_dispatches_even_parseable_calls(writer, finish):
+    d = writer
+    partial = _read(NEW_URL)
+    partial.choices[0].finish_reason = finish
+    d.model.responses.insert(1, partial)
+    d.model.responses.append(_text_only(BODY + " " + URL))
+    response = d.client.post("/chat", json=d.request)
+    assert d.reads == [URL]
+    assert response.status_code == 200, response.text[:140]
+    data = response.json()
+    assert NEW_URL not in str(data["rag"]["web_tools"])
+    assert BODY in str(d.model.requests[-1]["messages"])
+    if finish == "length":
+        assert d.model.calls == 4
+        assert "cut off" in str(d.model.requests[2]["messages"])
+        assert "web_read" in str(d.model.requests[2]["tools"])
+    else:
+        assert d.model.calls == 3 and data["rag"]["web_tools"]["stop_reason"] == "access_blocked"
