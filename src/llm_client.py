@@ -18,7 +18,7 @@ from src.constants import FLASH_MODEL_ID
 from src.llm_spend_guard import SpendConfigurationError
 from src.llm_context import (
     ResearchDraft, compress_working_context, research_messages, restore_passages, shorten_search_previews,
-    compact_review_history, recent_recall_passages, visible_read_hint,
+    compact_catalog_navigation, compact_review_history, recent_recall_passages, visible_read_hint,
 )
 from src.llm_usage import record_usage
 from src.llm_flash_receipt import FlashReceipt
@@ -1423,6 +1423,15 @@ def run_tool_loop(
                             if size < prompt_chars:
                                 wire_messages, prompt_chars = fallback, size
                                 request_shape["messages"] = fallback
+                        if (has_catalog and evidence and not media_messages
+                                and decision_cost(prompt_chars, 512) > available):
+                            indexed = compact_catalog_navigation(wire_messages)
+                            size = _request_prompt_upper(
+                                {**request_shape, "messages": indexed}, provider_profile=provider_profile,
+                            )
+                            if size < prompt_chars:
+                                wire_messages, prompt_chars = indexed, size
+                                request_shape["messages"] = indexed
                         # Only spend spare room on recently recalled text. Preserve
                         # a full decision if affordable, otherwise at least 2048 tokens.
                         hint_floor = 512

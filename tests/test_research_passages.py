@@ -239,3 +239,40 @@ def test_wire_can_shed_optional_excerpts_before_spend_refusal(monkeypatch, room,
         assert "R01=0:15,100:540" in str(requests[-1])
     else:
         assert "100:540" not in str(requests[-1])
+
+
+def test_catalog_fallback_preserves_latest_search_diagnostics_and_retrievable_leads():
+    from src.llm_context import compact_catalog_navigation
+    from src.tools.research_catalog import ResearchCatalog
+
+    catalog = ResearchCatalog()
+    leads = [{"url": f"https://news.example.org/{i}", "title": f"版本{i}"} for i in range(4)]
+    search = {"status": "ok", "results": leads[:2], "provider_errors": ["site unavailable"]}
+    page = read(1, "更正原文", read_usable=True, links=leads[2:], next_url="https://news.example.org/next")["result"]
+    catalog.record("web_search", {"query": "版本"}, search)
+    catalog.record("web_read", {}, page)
+    newest = pair(3, search, "web_search")
+    messages = pair(1, search, "web_search") + pair(2, page) + newest
+    original = json.dumps(messages)
+    wire = compact_catalog_navigation(messages)
+    assert json.dumps(messages) == original and wire[-2:] == newest
+    old, body = (json.loads(wire[i]["content"]) for i in (1, 3))
+    assert old["results"] == leads[:1] and old["content_reference"] == "research_catalog"
+    assert old["results_total"] == 2 and old["provider_errors"] == search["provider_errors"]
+    assert body["content"] == page["content"] and body["next_url"] == page["next_url"]
+    assert body["links"] == leads[2:3] and body["read_id"] == page["read_id"]
+    for lead in (leads[1], leads[3]):
+        found = catalog.inspect({"view": "candidates", "query": lead["url"]}, room=10000)
+        assert any(item["url"] == lead["url"] for item in found["items"])
+
+
+def test_only_successful_current_navigation_moves_to_the_catalog():
+    from src.llm_context import compact_catalog_navigation
+
+    links = [{"url": "https://a.example"}, {"url": "https://b.example"}]
+    messages = []
+    for i, fields in enumerate([{"status": "duplicate"}, {"status": "error"}, {"cross_task": True}]):
+        messages += pair(i, {"status": "ok", "results": links, **fields}, "web_search")
+    for i, fields in enumerate([{"ok": False}, {"read_usable": False}, {"answer_eligible": False}]):
+        messages += pair(4 + i, {"ok": True, "read_usable": True, "links": links, **fields})
+    assert compact_catalog_navigation(messages) == messages

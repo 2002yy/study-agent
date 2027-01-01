@@ -487,6 +487,39 @@ def compact_review_history(
     return older + messages[start:]
 
 
+def compact_catalog_navigation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Last resort before a budget stop. Only move indexed navigation off the wire."""
+    wire = [dict(row) for row in messages]
+    tags = _round_tags(wire)
+    latest = tags.index(tags[-1]) if tags else 0
+    older = {id(row) for row in wire[:latest]}
+    for row, name in _tool_rows(wire):
+        if name not in {"web_search", "web_read"}:
+            continue
+        try:
+            data = json.loads(row["content"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict) or data.get("cross_task") or data.get("answer_eligible") is False:
+            continue
+        if name == "web_search":
+            # Even a previous, already assessed search can still be uncompressed.
+            # Keep the newest batch, query, diagnostics and one direct lead.
+            results = data.get("results")
+            if (id(row) not in older or data.get("status") != "ok" or data.get("duplicate")
+                    or not isinstance(results, list) or len(results) < 2):
+                continue
+            data.update(results=results[:1], results_total=len(results), content_reference="research_catalog")
+        else:
+            links = data.get("links")
+            if (data.get("ok") is not True or data.get("read_usable") is not True
+                    or not isinstance(links, list) or len(links) < 2):
+                continue
+            data.update(links=links[:1], links_total=len(links), links_reference="research_catalog")
+        row["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return wire
+
+
 def compress_working_context(
     transcript: list[dict[str, Any]],
     *,
@@ -543,6 +576,7 @@ def compress_working_context(
 
 
 __all__ = [
+    "compact_catalog_navigation",
     "compact_review_history",
     "visible_read_hint",
     "recent_recall_passages",
