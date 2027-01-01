@@ -143,3 +143,87 @@ def test_ambiguous_diagnosis_does_not_turn_an_assumption_into_a_user_instruction
     assert "只诊断" in instruction and "推测" in instruction and "共同可用" in instruction
     assert hypothesis not in instruction and hypothesis in ChatService._research_work_record(trace)
     assert not trace.admitted_calls()
+
+
+def test_chat_follows_late_query_match_without_a_coverage_plan(monkeypatch, runtime_test_context):
+    """The scripted reader follows the first suggestion, not a predetermined second URL."""
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from src.api import app
+    from src.application.policy_chat_service import ExternalDataPolicyChatService
+    from src.application.runtime_repository import get_chat_service
+    from src.task_contract import (
+        TaskAwarePedagogyEngine, TaskAwarePedagogyEvaluationService, route_request_with_task_contract,
+    )
+
+    hits = [dict(url=f"https://lab.example.org/{i}", title=f"Report {i}") for i in range(8)]
+    hits[-1]["snippet"] = "methodology " * 40 + "首字延迟 PREVIEW_ONLY"
+    reads, writer = [], []
+
+    class Gateway:
+        def search(self, query, **kwargs):
+            return hits
+
+        def read(self, url, **kwargs):
+            reads.append(url)
+            version = "新版实测为 180 ms。" if url == hits[-1]["url"] else "旧版吞吐量不适用于新版。"
+            return {"ok": True, "url": url, "content": version}
+
+    class Reader(_Client):
+        def _create(self, **kwargs):
+            if self.calls == 2:
+                state = next(m["content"] for m in kwargs["messages"]
+                             if m["role"] == "user" and "[research_state]" in m["content"])
+                first = state.split("seen_unread: 7\n- ")[1].split(" (")[0]
+                url = next(row["url"] for row in hits if row["title"] == first)
+                self.responses.append(_tool_call("web_read", json.dumps({"url": url})))
+            elif self.calls == 3:
+                self.responses.append(_text_only("仅报告该次实测。 " + reads[-1]))
+            return super()._create(**kwargs)
+
+    client = Reader([
+        _tool_call("web_search", json.dumps({"query": "首字延迟"})),
+        _tool_call("web_read", json.dumps({"url": hits[0]["url"]})),
+    ])
+    _install(monkeypatch, client)
+    agent = PersistentWebToolAgent(gateway=Gateway(), research_service=FakeService(), run_loop=run_tool_loop)
+
+    def answer(messages, **kwargs):
+        writer.append(str(messages))
+        return "该次新版实测为 180 ms。 " + reads[-1]
+
+    dependencies = replace(
+        app.dependency_overrides[get_chat_service]().dependencies,
+        pedagogy_engine=TaskAwarePedagogyEngine(),
+        pedagogy_evaluation=TaskAwarePedagogyEvaluationService(None),
+        route_request=route_request_with_task_contract, resolve_web_tools=agent.resolve, chat=answer,
+    )
+    service = ExternalDataPolicyChatService(runtime_test_context.repository, dependencies)
+    monkeypatch.setitem(app.dependency_overrides, get_chat_service, lambda: service)
+    response = TestClient(app).post("/chat", json={
+        "user_input": "同名模型新版的交互性能实测如何？", "task_intent": "research", "web_policy": "auto",
+    })
+    assert response.status_code == 200, response.text[:240]
+    tools = response.json()["rag"]["web_tools"]
+    assert tools["policy_reason"] == "task_requires_web" and not tools["research_coverage"]
+    assert reads == [hits[0]["url"], hits[-1]["url"]]
+    assert len(writer) == 1 and "180 ms" in writer[0] and "PREVIEW_ONLY" not in writer[0]
+    assert "180 ms" in response.json()["reply"] and reads[-1] in response.json()["reply"]
+
+
+def test_new_preview_supersedes_stale_lead_without_mixing_titles_or_emitting_text():
+    hits = [dict(url=f"https://lab.example.org/{i}", title=f"Report {i}") for i in range(8)]
+    hits[-1]["snippet"] = "legacy"
+    calls = []
+    for rows in [hits, [dict(hits[-1], title="Revision", snippet="notes " * 70 + "锁等待 PRIVATE")],
+                 [dict(hits[-1], title="Empty", snippet="")]]:
+        calls.append(dict(name="web_search", arguments={"query": "诊断"}, result={"results": rows}))
+
+    def state(focus):
+        return build_research_state(calls, question="同步卡住了", focus=focus, next_round=4, max_rounds=None)
+
+    assert state("锁等待").split("seen_unread: 8\n")[1].startswith("- Revision")
+    assert "PRIVATE" not in state("锁等待")
+    assert "Revision" not in state("legacy")
