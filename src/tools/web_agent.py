@@ -886,6 +886,7 @@ class WebToolTrace:
     )
     research_coverage: tuple[dict[str, Any], ...] = ()
     synthesis_review: dict[str, Any] = field(default_factory=dict)
+    structured_delivery: tuple[dict[str, Any], ...] = ()
 
     def admitted_calls(self) -> list[dict[str, Any]]:
         if self.evidence_calls is not None:
@@ -945,6 +946,7 @@ class WebToolTrace:
                 limit = min(configured or room, room)
         block = assemble_answer_evidence(
             evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
+            structured_delivery=self.structured_delivery,
         )
         if room is not None:
             from src.llm_spend_guard import serialized_request_chars
@@ -955,6 +957,7 @@ class WebToolTrace:
                 limit = max(1000, min(limit * 9 // 10, len(block) * room // size))
                 block = assemble_answer_evidence(
                     evidence_calls, query=self.query, priority_refs=priorities, limit=limit, projected=projected,
+                    structured_delivery=self.structured_delivery,
                 )
                 size = serialized_request_chars(block)
             if size > room:
@@ -1092,6 +1095,7 @@ class WebToolTrace:
             "continuity_gap": self.continuity_gap,
             "research_coverage": [dict(item) for item in self.research_coverage],
             "synthesis_review": self._stored_review(),
+            **({"structured_delivery": list(self.structured_delivery)} if self.structured_delivery else {}),
             "usage": dict(self.usage),
             "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),

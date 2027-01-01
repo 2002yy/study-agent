@@ -1249,6 +1249,7 @@ def run_tool_loop(
         return type(exc).__name__ if thinking else f"{type(exc).__name__}: {exc}"
 
     evidence: list[dict[str, Any]] = []
+    pending_archive: set[str] = set()
     state_indexes: list[int] = []
     max_parallel = max(1, int(max_parallel_tools))
     from itertools import count
@@ -1616,6 +1617,13 @@ def run_tool_loop(
                 stop_state["completion_gap"] = "The provider refused the research request."
             mark_stop("access_blocked", "research_request_refused")
             return evidence
+        if pending_archive and stop_state is not None:
+            from src.web.github_thread_excerpts import delivered_views
+
+            views = delivered_views(request_kwargs["messages"], model_calls, pending_archive)
+            if views:
+                stop_state.setdefault("structured_delivery", []).extend(views)
+            pending_archive.clear()
         # A truncated batch can contain syntactically valid calls. Never
         # dispatch its prefix or turn a missing argument into a default action.
         truncated = (autonomous or thinking) and finish_reason == "length"
@@ -1734,6 +1742,10 @@ def run_tool_loop(
             stop_state["planner_model_calls"] = model_calls
 
         _append_tool_results(prepared, message, evidence=evidence, transcript=transcript, thinking=thinking)
+        if autonomous:
+            pending_archive = {entry["call_id"] for entry in prepared if entry["name"] in {
+                "github_pr", "github_issue", "research_result",
+            } and entry["result"] is not None}
         if not cancelled_mid_round and state_provider is not None and (
             max_rounds is None or model_calls < max(1, max_rounds)
         ):

@@ -21,6 +21,7 @@ import re
 from typing import Any, Sequence
 
 from src.web.link_discovery import prose_blocks, question_terms
+from src.web.github_thread_excerpts import thread_view
 
 DEFAULT_TOTAL_CHARS = 30000
 HEADING = (
@@ -252,6 +253,7 @@ def assemble_answer_evidence(
     limit: int = DEFAULT_TOTAL_CHARS,
     priority_refs: Sequence[str] = (),
     projected: dict[tuple[str, str], str] | None = None,
+    structured_delivery: Sequence[dict[str, Any]] = (),
 ) -> str:
     """One bounded block per admitted source, or "" when nothing was admitted."""
 
@@ -277,6 +279,8 @@ def assemble_answer_evidence(
             "chars": len(text),
             "digest": digest,
         }
+        if call.get("name") in {"github_pr", "github_issue"} and not result.get("archive_preview"):
+            source["thread"] = result
         sources.append(source)
     if not sources:
         return ""
@@ -370,7 +374,20 @@ def assemble_answer_evidence(
             continue
         share = allocations[unique_index]
         unique_index += 1
-        body = _excerpt(source["text"], terms, share)
+        focus = ""
+        if "thread" in source and share < source["chars"]:
+            # A recall is a locator, never a source. Re-slice the admitted original.
+            recalled = [
+                span for delivery in reversed(structured_delivery)
+                if delivery["kind"] == "recall" and delivery["archive_id"] == source["read_id"]
+                for span in delivery["ranges"]
+            ]
+            view = thread_view(source["thread"], terms, min(3000, share), recalled)
+            if view["excerpts"] or "patches_with_text" in view:
+                snippet = json.dumps(view, ensure_ascii=False) + "\n"
+                if len(snippet) <= share:
+                    focus = snippet
+        body = focus + _excerpt(source["text"], terms, share - len(focus))
         if body:
             blocks.append(f"{header}{body_label}{body}")
             if projected is not None and source["url"] and source["read_id"]:

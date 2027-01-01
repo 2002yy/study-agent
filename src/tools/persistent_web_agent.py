@@ -918,6 +918,7 @@ class _AutonomousExecution:
         trace = WebToolTrace(
             query=self.user_input,
             evidence_calls=tuple(admitted),
+            structured_delivery=tuple(self.stop.get("structured_delivery", ())),
             research_coverage=tuple(
                 self.gate.reviewed_coverage(admitted_reference_keys(admitted))
             ),
@@ -998,6 +999,7 @@ class _AutonomousExecution:
             query=self.user_input,
             calls=tuple(checkpoint_calls),
             run_id=self.run.id,
+            structured_delivery=tuple(self.stop.get("structured_delivery", ())),
             research_coverage=tuple(self.gate.reviewed_coverage(admitted_reference_keys(admitted))),
             evidence_calls=tuple(admitted),
             require_discovery=False,
@@ -1448,6 +1450,8 @@ class PersistentWebToolAgent(WebToolAgent):
 
         user_urls = user_supplied_urls(user_input)
         stop: dict[str, Any] = {}
+        if writer and writer.stop.get("structured_delivery"):
+            stop["structured_delivery"] = list(writer.stop["structured_delivery"])
         gate = writer.gate if writer else AutonomousToolBudget(
             self._execute,
             budget,
@@ -1772,6 +1776,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 query=user_input,
                 calls=tuple(all_calls),
                 run_id=run.id,
+                structured_delivery=tuple(stop.get("structured_delivery", ())),
                 research_coverage=tuple(gate.reviewed_coverage(admitted_reference_keys(admitted))),
                 evidence_calls=tuple(admitted),
                 require_discovery=False,
@@ -1841,6 +1846,7 @@ class PersistentWebToolAgent(WebToolAgent):
             tool_calls=int(gate.snapshot()["tool_calls"]),
             stop_reason=stop_reason,
             evidence_calls=tuple(admitted),
+            structured_delivery=tuple(stop.get("structured_delivery", ())),
             rejected_evidence=tuple(rejected),
             require_discovery=False,
             research_tasks=tuple(gate.tasks_snapshot()),
