@@ -564,4 +564,8 @@ class PaginatedGitHubPullRequestService(PaginatedGitHubChecksService):
             "provider_request_budget": request_budget.to_dict()
             | {"scope": "pull_request_rest_graphql_calls"},
         }
+        # Keep the retrieved discussion, but let a subsequent explicit read
+        # recover missing file pages. Do not retry or override request limits.
+        if files_pages["stop_reason"] == "provider_error":
+            return {**result, "cache_hit": False}
         return self._cache_put(cache_key, result)

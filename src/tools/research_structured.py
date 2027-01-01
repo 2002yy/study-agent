@@ -109,8 +109,13 @@ class StructuredArchive:
             name: result[name] for name in (
                 "ok", "archive_id", "url", "html_url", "repository", "repo_url",
                 "ref", "sha", "commit_sha", "base_sha", "head_sha", "truncated",
+                "provider_status", "changed_files", "file_count",
             ) if name in result and not isinstance(result[name], (dict, list))
         }
+        pagination = result.get("pagination")
+        files = pagination.get("files") if isinstance(pagination, dict) else None
+        if isinstance(files, dict) and isinstance(files.get("stop_reason"), str):
+            fields["files_stop_reason"] = files["stop_reason"]
         return {
             **fields, "archive_preview": True,
             "fields": {name: _describe(value) for name, value in list(result.items())[:40]},

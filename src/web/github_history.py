@@ -13,13 +13,14 @@ import time
 from typing import Any, Callable
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from src.env_config import env_int as _env_int
 from src.web.github_reader import (
     GitHubTarget,
     _api,
     _headers,
+    _open_github,
     _request_json,
     _target_or_failure,
     _token,
@@ -69,7 +70,7 @@ def _request_graphql(query: str, variables: dict[str, Any], *, timeout: int = 15
         headers=headers,
         method="POST",
     )
-    with urlopen(request, timeout=timeout) as response:
+    with _open_github(request, timeout=timeout) as response:
         payload = response.read(4_000_001)
     if len(payload) > 4_000_000:
         raise ValueError("github_graphql_response_too_large")

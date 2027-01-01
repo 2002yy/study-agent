@@ -17,7 +17,9 @@ import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from src.web import system_proxy
 
 _GITHUB_API = "https://api.github.com"
 _GITHUB_HOSTS = {"github.com", "www.github.com", "raw.githubusercontent.com", "api.github.com"}
@@ -153,6 +155,28 @@ def _headers(*, accept: str = "application/vnd.github+json") -> dict[str, str]:
     return headers
 
 
+class _GitHubRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Keep the request's credentials and proxy selection on the original host.
+        target = urlparse(newurl)
+        if target.scheme != "https" or target.netloc.lower() != urlparse(req.full_url).netloc.lower():
+            raise ValueError("unsupported_github_redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_github(request: Request, *, timeout: float) -> Any:
+    endpoint = urlparse(request.full_url)
+    if endpoint.scheme != "https" or endpoint.netloc.lower() not in {"api.github.com", "raw.githubusercontent.com"}:
+        raise ValueError("unsupported_github_host")
+    # NO_PROXY and unrelated *_PROXY settings can hide the Windows registry
+    # proxy from urllib's global opener. Respect explicit bypasses per target.
+    if system_proxy._WINDOWS:
+        proxy = ProxyHandler(system_proxy.windows_settings(endpoint.hostname or ""))
+    else:
+        proxy = ProxyHandler()
+    return build_opener(proxy, _GitHubRedirect()).open(request, timeout=timeout)
+
+
 def _request_bytes(
     url: str,
     *,
@@ -161,11 +185,8 @@ def _request_bytes(
     accept: str,
     deadline: _ReadDeadline | None = None,
 ) -> bytes:
-    parsed = urlparse(url)
-    if (parsed.hostname or "").lower() not in {"api.github.com", "raw.githubusercontent.com"}:
-        raise ValueError("unsupported_github_host")
     request = Request(url, headers=_headers(accept=accept))
-    with urlopen(request, timeout=timeout) as response:
+    with _open_github(request, timeout=timeout) as response:
         # Read in chunks so the deadline is checked during the body, not only
         # after it. urllib's socket timeout bounds one operation; without this
         # loop a slow-but-steady download outlives the caller's budget.
