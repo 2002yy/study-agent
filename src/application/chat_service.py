@@ -776,6 +776,9 @@ class ChatService:
         if web_tools.synthesis_review or web_tools.research_coverage or (stop_instruction and web_tools.calls):
             # A budget stop can skip draft review and leave no coverage rows.
             stop_instruction += (
+                "结合用户原话和获准上下文，回答用户在实际场景中要解决的问题。"
+                "区分明确要求、推测和未知，不把推测当成用户偏好或授权。"
+                "关键歧义会改变做法时，先给共同可用的结论，再分情况说明或只问必要的问题。"
                 "按用户原问和补充要求逐项核对，包括研究记录漏掉的请求。每项给出有依据的回答或具体缺口。"
                 "区分原文与推断，检查能推翻关键推断的反例。未排除的解释要保留。"
             )

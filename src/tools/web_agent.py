@@ -197,6 +197,7 @@ def build_research_state(
     remaining_seconds: float | None = None,
     max_chars: int = _STATE_CHARS,
     question: str = "",
+    focus: str = "",
     allow_search: bool = True,
     allow_read: bool = True,
 ) -> str:
@@ -243,7 +244,7 @@ def build_research_state(
     lines.append(_STATE_UNTRUSTED_NOTE)
     if question:
         priority = (
-            prioritize_sources(question, trace.reads, unread, trace.searches)
+            prioritize_sources(question, trace.reads, unread, trace.searches, focus=focus)
             if allow_read and (allow_search or unread) and not _OFFICIAL_ONLY.search(question) else ""
         )
         if priority:
