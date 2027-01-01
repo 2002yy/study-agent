@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from http.client import HTTPException
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.error import HTTPError
@@ -170,6 +171,17 @@ class GitHubRepositorySnapshotter:
         # adapter before constructing or invoking the snapshotter.
         return self.history_service or GitHubHistoryService(request_json=_request_json)
 
+    @staticmethod
+    def _tree(target: GitHubTarget, ref: str) -> Any:
+        return _request_json(
+            _api(
+                f"/repos/{quote(target.owner)}/{quote(target.repo)}"
+                f"/git/trees/{quote(ref, safe='')}",
+                recursive=1,
+            ),
+            max_bytes=8_000_000,
+        )
+
     def snapshot(
         self,
         repo_url: str,
@@ -206,14 +218,7 @@ class GitHubRepositorySnapshotter:
                     _api(f"/repos/{quote(target.owner)}/{quote(target.repo)}")
                 )
             )
-            tree = _request_json(
-                _api(
-                    f"/repos/{quote(target.owner)}/{quote(target.repo)}"
-                    f"/git/trees/{quote(tree_ref, safe='')}",
-                    recursive=1,
-                ),
-                max_bytes=8_000_000,
-            )
+            tree = self._tree(target, tree_ref)
             if not isinstance(tree, dict):
                 return {
                     "ok": False,
@@ -275,6 +280,50 @@ class GitHubRepositorySnapshotter:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
+    def recover_files(
+        self, target: GitHubTarget, previous: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Retry missing text on an explicit cache read, never on a moving ref."""
+        failures = previous.get("read_failures") or []
+        missing = {row["path"] for row in failures if row.get("error") != "ValueError: empty_or_binary_blob"}
+        if not missing or previous.get("repository") != target.repository:
+            return None
+        # Historical failures carry paths, not blob IDs. Resolve them against
+        # the same immutable tree; never fall back to the current branch tip.
+        tree_sha = previous["tree_sha"]
+        try:
+            tree = self._tree(target, tree_sha)
+        except (OSError, ValueError, HTTPException):
+            return None
+        if not isinstance(tree, dict) or tree.get("sha") != tree_sha or not isinstance(tree.get("tree"), list):
+            return None
+        budget = GitHubSnapshotBudget.from_env()
+        cached = {item["path"]: item for item in previous["files"]}
+        paths = missing.union(cached)
+        entries = [row for row in tree["tree"][:budget.max_tree_entries]
+                   if isinstance(row, dict) and row.get("path") in paths]
+        try:
+            candidates = self._rank_candidates(entries, query=previous["query"])
+        except (TypeError, ValueError):
+            return None
+        if len(candidates) != len(paths) or {item.path for item in candidates} != paths or any(
+            not item.sha or (item.path in cached and cached[item.path]["sha"] != item.sha)
+            for item in candidates
+        ):
+            return None
+        files, used, errors = self._read_candidates(
+            target, candidates, ref=previous["commit_sha"], budget=budget, cached=cached,
+        )
+        retrieved = {item["path"] for item in files}
+        if not retrieved.intersection(missing):
+            return None
+        attempted = retrieved.union(item["path"] for item in errors)
+        return {
+            **previous, "files": files, "file_count": len(files), "used_chars": used,
+            "read_failures": errors + [row for row in failures if row["path"] not in attempted],
+            "budget": budget.to_dict(),
+        }
+
     def _rank_candidates(
         self,
         tree_entries: list[Any],
@@ -311,6 +360,7 @@ class GitHubRepositorySnapshotter:
         *,
         ref: str,
         budget: GitHubSnapshotBudget,
+        cached: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], int, list[dict[str, str]]]:
         files: list[dict[str, Any]] = []
         failures: list[dict[str, str]] = []
@@ -319,12 +369,16 @@ class GitHubRepositorySnapshotter:
         prefix = f"/repos/{quote(target.owner)}/{quote(target.repo)}/git/blobs/"
 
         def read(candidate: SnapshotCandidate) -> str:
+            if cached and candidate.path in cached:
+                return str(cached[candidate.path]["content"])
             payload = _request_json(
                 _api(prefix + quote(candidate.sha, safe="")),
                 max_bytes=min(4_000_000, candidate.size * 2 + 4096),
             )
             if not isinstance(payload, dict):
                 raise ValueError("github_blob_response_invalid")
+            if (cached is not None or "sha" in payload) and payload.get("sha") != candidate.sha:
+                raise ValueError("github_blob_sha_mismatch")
             content = _decode_blob(payload)
             if not content.strip():
                 raise ValueError("empty_or_binary_blob")
@@ -369,7 +423,9 @@ class GitHubRepositorySnapshotter:
                         "size": candidate.size,
                         "score": candidate.score,
                         "content": excerpt,
-                        "truncated": len(content) > limit,
+                        "truncated": len(content) > limit or bool(
+                            cached and cached.get(candidate.path, {}).get("truncated")
+                        ),
                         "url": (
                             f"https://github.com/{target.repository}/blob/"
                             f"{display_ref}/{quote(candidate.path, safe='/')}"
@@ -377,5 +433,10 @@ class GitHubRepositorySnapshotter:
                     })
                     used_chars += len(excerpt)
                 if rate_limited:
-                    break
+                    # Stop network requests, but keep earlier successful reads
+                    # that are still waiting for their turn in rank order.
+                    if not cached:
+                        break
+                    candidates = [item for item in candidates[start:] if item.path in cached]
+                    start = 0
         return files, used_chars, failures

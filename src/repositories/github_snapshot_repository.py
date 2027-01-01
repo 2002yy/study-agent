@@ -67,7 +67,7 @@ class GitHubSnapshotRepository:
                 continue
             requested_ref = str(request.get("ref") or "")
             resolved_ref = str(result.get("ref") or "")
-            if ref and ref not in {requested_ref, resolved_ref}:
+            if ref != requested_ref and (not ref or ref != resolved_ref):
                 continue
             if str(request.get("query") or "") != query:
                 continue
@@ -88,7 +88,7 @@ class GitHubSnapshotRepository:
                 continue
             requested_ref = str(request.get("ref") or "")
             resolved_ref = str(result.get("ref") or "")
-            if ref and ref not in {requested_ref, resolved_ref}:
+            if ref != requested_ref and (not ref or ref != resolved_ref):
                 continue
             return run
         return None

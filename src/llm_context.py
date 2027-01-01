@@ -404,7 +404,7 @@ def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False
     if payload.get("archive_id") or payload.get("kind") == "research_result":
         for key in ("archive_id", "archive_preview", "result_id", "path", "repository",
                     "commit_sha", "number", "provider_status", "changed_files", "file_count",
-                    "files_stop_reason"):
+                    "files_stop_reason", "read_failure_count"):
             if key in payload and not isinstance(payload[key], (dict, list)):
                 summary[key] = payload[key]
     results = payload.get("results")
