@@ -35,6 +35,7 @@ from src.web.site_pool import (
 from src.web.tool_evidence import (
     diagnostic_tool_calls,
     evidence_tool_calls,
+    github_thread_text,
     tool_call_errors,
     tool_evidence_items,
     trusted_tool_calls,
@@ -322,19 +323,9 @@ def build_research_state(
     if remaining_seconds is not None:
         lines.append(f"remaining: {max(0, int(remaining_seconds))}s")
     if not allow_read:
-        lines.append("next: use existing evidence only or report the specific gap and budget limit.")
+        lines.append("Reading unavailable for this task.")
     elif not allow_search:
-        lines.append("next: use existing candidates and reads or finish with the remaining gap.")
-    elif read_ok:
-        lines.append(
-            "next: does the evidence change what would help the user? "
-            "Test the key assumption, redirect the investigation or finish if resolved."
-        )
-    else:
-        lines.append(
-            "next: read an unread source, search a missing gap, "
-            "or finish if the evidence is enough."
-        )
+        lines.append("New searches unavailable. Existing candidates remain readable.")
     return "\n".join(lines)[: max(0, int(max_chars))]
 
 
@@ -380,9 +371,8 @@ def _route_feedback(
         elif not result.get("cached"):
             misses.add(key)
     lines = [
-        f"Evidence: {len(usable)} distinct usable page(s), {len(trace.candidates)} candidates "
-        "(repeat windows and cached reads of one URL count once). "
-        "Finish when the requested claims are supported; candidate count cannot decide this."
+        f"Evidence: {len(usable)} distinct usable page(s) via web_read, {len(trace.candidates)} candidates "
+        "(repeat windows and cached reads of one URL count once). GitHub tools are counted separately."
     ]
     if comments:
         lines.append(f"Discussion: {comments} reply records, partial; separate user reports from verified facts.")
@@ -458,7 +448,10 @@ def research_completion_gap(
         call for call in evidence_tool_calls(evidence, require_discovery=False)
         if call.get("name") in {"research_visual_note", "video_inspect_local"}
     ] if any(call.get("name") in {"research_visual_note", "video_inspect_local"} for call in evidence if isinstance(call, dict)) else []
-    usable_reads = bool(visual_notes) or any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
+    usable_reads = (
+        bool(visual_notes) or any(outcome == READ_USABLE for _, _, outcome, _, _ in trace.reads)
+        or any(github_thread_text(call) for call in evidence if isinstance(call, dict))
+    )
     # A note for an overview must not silently discharge a later detail batch.
     # One admitted native observation per distinct batch is enough; the model
     # can explicitly note that a batch was irrelevant or inconclusive.
