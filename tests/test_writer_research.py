@@ -307,3 +307,38 @@ def test_deep_writer_does_not_borrow_the_final_answer_reserve(monkeypatch, write
     r = d.client.post("/chat", json=d.request)
     assert r.status_code == 200 and d.model.calls == 3
     assert "tools" not in d.model.requests[-1]
+
+
+@pytest.mark.parametrize("room,expected", [(.002, "spend_reserve"), (.15, "completed"), (.8, "completed")])
+def test_catalog_links_cannot_displace_the_last_read_or_the_writer(monkeypatch, writer, room, expected):
+    d = writer
+    monkeypatch.setenv("WEB_AUTONOMOUS_ANSWER_RESERVE_CNY", "0.40")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny",
+                        lambda: .4 + room if d.model.calls else 1.2)
+    links = [{"url": f"https://docs.example.org/releases/{i}", "title": "版本说明" * 60}
+             for i in range(60)]
+    gateway = d.service.dependencies.resolve_web_tools.__self__.gateway
+    original = gateway.read
+
+    def read(url, **kwargs):
+        return {**original(url, **kwargs), "links": links}
+
+    monkeypatch.setattr(gateway, "read", read)
+    d.model.responses.append(_text_only(BODY + " " + URL))
+    r = d.client.post("/chat", json=d.request)
+    assert r.status_code == 200, r.text[:160]
+    data = r.json()
+    assert data["rag"]["web_tools"]["stop_reason"] == expected
+    assert d.model.calls == (2 if expected == "spend_reserve" else 3)
+    if expected == "completed":
+        decision = d.model.requests[1]
+        result, = [json.loads(row["content"]) for row in decision["messages"] if row["role"] == "tool"]
+        assert result["content"] == BODY and result["url"] == URL
+        if room < .2:
+            assert result["links_reference"] == "research_catalog" and result["links_total"] == len(links)
+        else:
+            assert result["links"] == links
+        assert "continue_research" in str(d.model.requests[-1].get("tools"))
+        assert URL in data["reply"]
