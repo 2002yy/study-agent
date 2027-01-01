@@ -13,7 +13,7 @@ import json
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -949,6 +949,13 @@ class AutonomousToolBudget:
     def local_vision_calls(self) -> int:
         with self._lock:
             return self._local_vision_calls
+
+    def limit_model_calls(self, ceiling: int | None) -> None:
+        """A returning writer may have used some of the shared turn limit."""
+        if ceiling is not None and (
+            self._budget.max_model_calls is None or ceiling < self._budget.max_model_calls
+        ):
+            self._budget = replace(self._budget, max_model_calls=ceiling)
 
     def _local_vision_has_room(self) -> bool:
         # Leave one planner call to interpret the worker result. The local

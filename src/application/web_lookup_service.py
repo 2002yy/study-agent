@@ -587,6 +587,14 @@ class WebLookupService:
             run_id, operation_id=operation_id, ticket=ticket, call=call,
         )
 
+    def continue_writer_trace(self, checkpoint: WebLookupRun, writer_operation_id: str) -> str:
+        operation_id = new_id("web_tool")
+        self.repository.begin_operation(
+            checkpoint.id, operation_id=operation_id, stage="searching",
+            writer_checkpoint=checkpoint, writer_operation_id=writer_operation_id,
+        )
+        return operation_id
+
     def begin_tool_trace(self, run_id: str) -> str:
         operation_id = new_id("web_tool")
         self.repository.begin_operation(

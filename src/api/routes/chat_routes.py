@@ -384,12 +384,11 @@ async def chat_stream_endpoint(
                             yield sse_event("token", {"text": payload})
 
                     break
-                except ResearchRequested:
-                    # No prose may have been published. The promoted turn has
-                    # no choice tool and goes through normal publication checks.
+                except ResearchRequested as request:
+                    # A return to research must precede any answer text.
                     if reply_parts or not prepared.request_research:
                         raise
-                    switch = asyncio.create_task(asyncio.to_thread(prepared.request_research, prepared))
+                    switch = asyncio.create_task(asyncio.to_thread(prepared.request_research, prepared, request.focus))
                     try:
                         while not switch.done():
                             if cancel_poll and cancel_poll():

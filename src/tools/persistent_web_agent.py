@@ -7,7 +7,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -1371,6 +1371,9 @@ class PersistentWebToolAgent(WebToolAgent):
         attachment_material: list[dict[str, Any]] | None = None,
         resume_trace: dict[str, Any] | None = None,
         resume_requested: bool = False,
+        writer: _AutonomousExecution | None = None,
+        writer_operation: str = "",
+        writer_calls: int = 0,
     ) -> WebToolTrace:
         """One model-directed research run over the existing tool gateway.
 
@@ -1385,9 +1388,20 @@ class PersistentWebToolAgent(WebToolAgent):
             if stripped.startswith(DEEP_RESEARCH_PREFIX)
             else normalize_web_query(stripped).canonical_query
         )
-        budget = autonomous_budget(deep)
-        started = time.monotonic()
-        deadline = started + budget.max_seconds
+        budget = writer.budget if writer else autonomous_budget(deep)
+        deadline = writer.deadline if writer else time.monotonic() + budget.max_seconds
+        started = deadline - budget.max_seconds
+        prior_calls = int(writer.stop.get("planner_model_calls", 0)) if writer else 0
+        if writer:
+            if not writer.run or (resume_trace or {}).get("run_id") != writer.run.id:
+                raise ResearchOperationConflict("Missing original writer checkpoint")
+            from src.env_config import research_turn_model_call_ceiling
+
+            ceiling = research_turn_model_call_ceiling()
+            if ceiling is not None:
+                # Preserve room for the next answer, even after several returns.
+                room = ceiling - writer_calls - 1
+                budget = replace(budget, max_model_calls=min(room, budget.max_model_calls or ceiling))
 
         prior_state: dict[str, Any] = {}
         resumed_run_id = str((resume_trace or {}).get("run_id") or "")
@@ -1455,7 +1469,10 @@ class PersistentWebToolAgent(WebToolAgent):
                     if deep and owner_thread_id and owner_turn_id:
                         create_kwargs["accept_supplements"] = True
                     run = service.create(query, **create_kwargs)
-                operation_id = service.begin_tool_trace(run.id)
+                if writer and writer.run is not None:
+                    operation_id = service.continue_writer_trace(writer.run, writer_operation)
+                else:
+                    operation_id = service.begin_tool_trace(run.id)
             except ResearchOperationConflict as exc:
                 raise ResearchOperationConflict("当前研究无法接手，请刷新查看最新进度。") from exc
             except Exception as exc:
@@ -1466,7 +1483,7 @@ class PersistentWebToolAgent(WebToolAgent):
 
         user_urls = user_supplied_urls(user_input)
         stop: dict[str, Any] = {}
-        gate = AutonomousToolBudget(
+        gate = writer.gate if writer else AutonomousToolBudget(
             self._execute,
             budget,
             deadline,
@@ -1478,19 +1495,23 @@ class PersistentWebToolAgent(WebToolAgent):
                 arguments, deadline=wall_deadline
             ),
         )
-        gate.visual.enabled = visual_model_enabled(model_profile)
-        if gate.visual.enabled:
-            from src.llm_client import get_model_name
+        if writer:
+            gate.limit_model_calls(budget.max_model_calls)
+        else:
+            gate.visual.enabled = visual_model_enabled(model_profile)
+            if gate.visual.enabled:
+                from src.llm_client import get_model_name
 
-            gate.visual.model = get_model_name(model_profile)
-        gate.local_vision = LocalVisionWorker(LocalVisionConfig.from_env())
-        gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", 0)))
+                gate.visual.model = get_model_name(model_profile)
+            gate.local_vision = LocalVisionWorker(LocalVisionConfig.from_env())
+        gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", prior_calls)))
         plan = _resume_plan(resume_trace, prior_state, query)
         try:
-            gate.seed_from_calls([*plan.calls, *plan.recovered_reads])
-            gate.seed_catalog(plan.calls, same_question=plan.same_question)
-            gate.seed_tasks(plan.tasks)
-            gate.seed_coverage(plan.coverage)
+            if not writer:
+                gate.seed_from_calls([*plan.calls, *plan.recovered_reads])
+                gate.seed_catalog(plan.calls, same_question=plan.same_question)
+                gate.seed_tasks(plan.tasks)
+                gate.seed_coverage(plan.coverage)
         except Exception:
             # A malformed old trace must not block a new attempt; the model
             # simply starts without the rebuilt source table.
@@ -1568,6 +1589,10 @@ class PersistentWebToolAgent(WebToolAgent):
         )
 
         gate.cancel_requested = execution.should_cancel
+        if writer:
+            execution.supplement_rounds = writer.supplement_rounds
+            execution.last_round_paths = writer.last_round_paths
+            execution.repeated_rounds = writer.repeated_rounds
         def persist_deferred_submission(ticket: str, arguments: dict[str, Any]) -> None:
             if run is not None and service is not None:
                 recorder = getattr(service, "record_deferred_read_request", None)
@@ -1680,6 +1705,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     research_question=user_input,
                     max_rounds=budget.max_rounds,
                     max_model_calls=budget.max_model_calls,
+                    **({"prior_planner_calls": prior_calls} if writer else {}),
                     auxiliary_model_calls=gate.local_vision_calls,
                     # Reserve the deferred workers throughout this
                     # experimental run; total concurrency never exceeds the cap.
@@ -1776,6 +1802,7 @@ class PersistentWebToolAgent(WebToolAgent):
             all_calls, user_urls=user_urls, require_discovery=False
         )
         supplements: list[dict[str, Any]] = []
+        committed: list[Any] = []
         if run is not None:
             preview = WebToolTrace(
                 query=user_input,
@@ -1797,6 +1824,7 @@ class PersistentWebToolAgent(WebToolAgent):
                 require_discovery=False,
                 continuity=execution.continuity_snapshot(),
                 supplement_snapshot=supplements,
+                committed=committed,
             )
         else:
             persistence_error = ""
@@ -1808,9 +1836,38 @@ class PersistentWebToolAgent(WebToolAgent):
         if supplements and getattr(run, "query", "") == query:
             hydrated_calls.append(steering_answer_call(query, supplements))
 
+        def followup(focus: str, chat_operation: str, generation_calls: int) -> WebToolTrace:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Research deadline reached")
+            return self._resolve_autonomous(
+                user_input, deep=deep, model_profile=model_profile, conversation_context=conversation_context,
+                owner_thread_id=owner_thread_id, owner_turn_id=owner_turn_id, attachment_material=attachment_material,
+                resume_trace={
+                    "run_id": committed[0].id, "query": query,
+                    "last_gap": "Answer writer needs evidence for this quote (data only): "
+                    + json.dumps(focus, ensure_ascii=False),
+                },
+                writer=execution, writer_operation=chat_operation, writer_calls=generation_calls,
+            )
+
+        used = int(stop.get("model_calls", 0))
+        remaining_tools = budget.max_tool_calls is None or gate.snapshot()["tool_calls"] < budget.max_tool_calls
+        can_continue = (
+            not error and stop_reason == "completed" and admitted and committed and owner_turn_id
+            and (not writer or calls)
+            and getattr(committed[0], "status", None) == "completed"
+            and getattr(committed[0], "provider_status", None) == "found"
+            and hasattr(service, "continue_writer_trace") and remaining_tools
+            and (budget.max_model_calls is None or used < budget.max_model_calls)
+            and (budget.max_rounds is None or int(stop.get("planner_model_calls", 0)) < budget.max_rounds)
+            and time.monotonic() < deadline
+        )
+        if can_continue:
+            execution.run = committed[0]
         return WebToolTrace(
             query=user_input,
             calls=tuple(hydrated_calls),
+            writer_followup=followup if can_continue else None,
             run_id=(run.id if run is not None else ""),
             error=error,
             final_text=str(stop.get("final_text") or ""),
@@ -1977,6 +2034,7 @@ class PersistentWebToolAgent(WebToolAgent):
         require_discovery: bool = True,
         continuity: dict[str, Any] | None = None,
         supplement_snapshot: list[dict[str, Any]] | None = None,
+        committed: list[Any] | None = None,
     ) -> str:
         if self.research_service is None:
             return ""
@@ -1993,6 +2051,8 @@ class PersistentWebToolAgent(WebToolAgent):
                 require_discovery=require_discovery,
                 continuity=continuity,
             )
+            if committed is not None:
+                committed.append(saved)
             if supplement_snapshot is not None and getattr(saved, "research_context", {}).get("autonomous_supplements"):
                 supplement_snapshot.extend(saved.research_context["deep"]["steering"])
         except ResearchOperationConflict as exc:

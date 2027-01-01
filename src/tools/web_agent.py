@@ -881,6 +881,10 @@ class WebToolTrace:
     usage: dict[str, Any] = field(default_factory=dict)
     #: Wall-clock research time, excluding final answer generation.
     research_seconds: float = 0.0
+    # In-process only. A restored trace never grants access to live tools.
+    writer_followup: Callable[[str, str, int], WebToolTrace] | None = field(
+        default=None, repr=False, compare=False,
+    )
     research_coverage: tuple[dict[str, Any], ...] = ()
     synthesis_review: dict[str, Any] = field(default_factory=dict)
 
