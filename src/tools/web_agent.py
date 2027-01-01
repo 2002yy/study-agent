@@ -322,19 +322,9 @@ def build_research_state(
     if remaining_seconds is not None:
         lines.append(f"remaining: {max(0, int(remaining_seconds))}s")
     if not allow_read:
-        lines.append("next: use existing evidence only or report the specific gap and budget limit.")
+        lines.append("Reading unavailable for this task.")
     elif not allow_search:
-        lines.append("next: use existing candidates and reads or finish with the remaining gap.")
-    elif read_ok:
-        lines.append(
-            "next: does the evidence change what would help the user? "
-            "Test the key assumption, redirect the investigation or finish if resolved."
-        )
-    else:
-        lines.append(
-            "next: read an unread source, search a missing gap, "
-            "or finish if the evidence is enough."
-        )
+        lines.append("New searches unavailable. Existing candidates remain readable.")
     return "\n".join(lines)[: max(0, int(max_chars))]
 
 

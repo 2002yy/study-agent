@@ -83,7 +83,7 @@ def test_reconsider_means_after_first_read_without_a_coverage_call(dispatch, mon
     assert not response.json()["rag"]["web_tools"]["research_coverage"]
     assert "mistaken premise" in str(d.model.requests[0]["tools"])
     assert "proposed method or diagnosis" in d.model.requests[1]["messages"][0]["content"]
-    assert "change what would help" in states[0]
+    assert "next:" not in states[0] and "seen_unread:" in states[0]
     writer = str(d.model.requests[-1]["messages"])
     assert question in writer and "同步报错对应" + finding in writer and "保留本地副本" in writer
     assert "遵守用户最新明确限制" in writer

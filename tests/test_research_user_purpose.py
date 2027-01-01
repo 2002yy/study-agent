@@ -51,7 +51,7 @@ def test_revised_purpose_changes_unread_order_and_survives_writer_handoff(monkey
     client = _Client([
         first, _tool_call("web_read", json.dumps({"url": b})),
         goal("conflicting", "无需换队，改查行动顺序。", "破盾时机", ["R01"]),
-        _text_only("基础队可以通关。 " + b),
+        _text_only("RESEARCH_NEXT: 核对破盾时机。"),
         _tool_call("web_read", json.dumps({"url": c})),
         goal("supported", "先破盾再输出，不需要买角色。", refs=["R01", "R02"]),
         _text_only("保持基础队，调整自动行动顺序。 " + b + " " + c),
@@ -71,7 +71,7 @@ def test_revised_purpose_changes_unread_order_and_survives_writer_handoff(monkey
     assert state(1).split("seen_unread: 3\n")[1].startswith("- Roster")
     assert state(3).split("seen_unread: 2\n")[1].startswith("- Replay")
     assert "阵容不足是假设" not in state(3)
-    assert "unresolved material questions" in str(client.requests[4]["messages"])
+    assert "核对破盾时机" in str(client.requests[4]["messages"])
     assert trace.research_coverage[0]["status"] == "supported"
     assert "先破盾再输出" in ChatService._research_work_record(trace)
     assert "PRIVATE-73" not in trace.context_block() and a not in trace.context_block()
@@ -86,7 +86,7 @@ def test_measured_comparison_revises_the_plan_without_assuming_a_provider_switch
                 assessment="甲吞吐量高，首字是否更快仍未知。", next_route="首字延迟")
     client = _Client([
         _tool_call("web_read", json.dumps({"url": spec})), _coverage_call(goal),
-        _text_only("甲的吞吐量更高。" + spec),
+        _text_only("RESEARCH_NEXT: 首字延迟与吞吐量不同，查实测。"),
         _tool_call("web_search", json.dumps({"query": query})),
         _tool_call("web_read", json.dumps({"url": report})),
         _coverage_call(dict(goal, status="supported", evidence_refs=["R01", "R02"],

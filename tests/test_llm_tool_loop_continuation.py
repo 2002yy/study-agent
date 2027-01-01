@@ -507,41 +507,44 @@ def test_route_signatures_ignore_duplicate_and_irrelevant_query_variations():
     assert len(research_route_signatures([first, independent, found])) == 3
 
 
-def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monkeypatch):
+def test_repeated_requests_keep_deduplication_until_the_total_call_limit(monkeypatch):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "9")
+    sent = []
     client = _Client([_tool_call(arguments='{"query":"same route"}') for _ in range(12)])
     _install(monkeypatch, client)
 
     class Gateway:
         def search_detailed(self, query, **kwargs):
+            sent.append(query)
             return {"status": "empty", "results": []}
 
     service = FakeService()
     agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
     trace = agent.resolve("Research benchmark latency", research_intent=True)
 
-    assert trace.stop_reason == "repeated_routes"
-    assert client.calls == 7
-    assert "Repeated effective retrieval routes" in trace.continuity_gap
-    advice = str(client.requests[2]["messages"])
-    assert "status='unread'" in advice and "research_find" in advice
-    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
+    assert trace.stop_reason == "max_rounds" and client.calls == 9
+    assert sent == ["same route"]
+    assert "Repeated effective retrieval routes" not in str(client.requests[-1]["messages"])
+    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] >= 6
 
 
-def test_repeating_local_lookups_uses_existing_stall_boundary(monkeypatch):
+def test_model_can_change_course_after_repeated_local_lookups(monkeypatch):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
-    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(12)])
+    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(8)] + [
+        _text_only("RESEARCH_BLOCKED: routes_exhausted no relevant discussion available"),
+    ])
     _install(monkeypatch, client)
     service = FakeService()
     agent = PersistentWebToolAgent(gateway=object(), research_service=service, run_loop=run_tool_loop)
     trace = agent.resolve("Research a missing phrase", research_intent=True)
 
-    assert trace.stop_reason == "repeated_routes" and client.calls == 7
-    assert "No new matches from local lookup" in str(client.requests[2]["messages"])
+    assert trace.stop_reason == "routes_exhausted" and client.calls == 9
+    assert "No new matches from local lookup" not in str(client.requests[2]["messages"])
     assert not service.traces[-1][1]["continuity"]["research_stop"]["model_declared_sufficient"]
 
 
@@ -563,7 +566,7 @@ def test_new_local_match_pages_and_changed_results_are_progress():
     assert len(research_route_signatures(calls)) == 4
 
 
-def test_long_research_state_retains_latest_read_and_next_action():
+def test_long_research_state_retains_latest_read_without_choosing_next_action():
     from src.tools.web_agent import build_research_state
 
     searches = [
@@ -579,7 +582,7 @@ def test_long_research_state_retains_latest_read_and_next_action():
     state = build_research_state(evidence, next_round=50, max_rounds=96)
     assert "S99 R99" in state
     assert "48 searches" in state
-    assert "next:" in state
+    assert "next:" not in state
 
 
 def _coverage_call(*items):

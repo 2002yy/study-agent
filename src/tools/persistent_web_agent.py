@@ -275,7 +275,8 @@ _AUTONOMOUS_SYSTEM_PROMPT = """You decide the next action. Respect user scope an
 - Scope to an official domain only for questions that publisher can answer. Prefer originals,
   then community and independent sources for experience or comparisons. When official or
   broad results leave actual behavior unclear, find the original issue, discussion or
-  measurement on a permitted site_key. Check versioned URLs against current stable releases.
+  measurement on a permitted site_key. For a thread check replies, corrections and
+  maintainer follow-ups against the original report and the affected version.
   For current purchases check issuer listings without guessing a year or price.
 - Separate observations from inference. What evidence would overturn the decisive inference?
   Check plausible counterexamples and competing explanations against the reads. Absence of
@@ -732,20 +733,15 @@ class _AutonomousExecution:
                 user_urls=self.user_urls, require_discovery=False,
             )
             gaps = self.gate.coverage_gaps(admitted_reference_keys(admitted))
-            actionable = [item for item in gaps if item["status"] != "blocked"]
-            if actionable:
+            # Open questions belong to the model. Only invalid evidence
+            # identities invalidate an assertion of support.
+            invalid = [item for item in gaps if item.get("invalid_refs")]
+            if invalid:
                 advice_kind = "coverage"
                 gap = (
-                    "Your coverage ledger still has unresolved material questions. "
-                    "Recheck which uncertainty still changes the user's outcome. "
-                    "Investigate a useful next route, correct invalid references, or "
-                    "record a concrete blocker/scope justification. Do not invent evidence.\n"
-                    + coverage_summary(actionable, max_chars=2500)
+                    "Some cited evidence references were not admitted. Correct them "
+                    "or qualify the unsupported claims.\n" + coverage_summary(invalid, max_chars=2500)
                 )
-            elif gaps:
-                self.stop["blocked_completion_reason"] = "routes_exhausted"
-                self.stop["completion_gap"] = coverage_summary(gaps, max_chars=2000)
-                return None
             elif not admitted:
                 gap = (
                     "No admitted source body supports the proposed answer. "
@@ -827,7 +823,7 @@ class _AutonomousExecution:
         recent_calls = evidence[self.round_call_count:]
         self.round_call_count = len(evidence)
         # Deferred tickets and resource-busy responses are not attempted
-        # routes. Waiting for an expensive read must not trigger a fake stall.
+        # routes. Repetition is diagnostic only, never a stopping rule.
         # Actual duplicate/refused retrievals still count; hard budgets
         # bound control-only loops independently.
         retrieval_round = any(
@@ -896,39 +892,8 @@ class _AutonomousExecution:
         tasks = self.gate.task_state_line()
         coverage = coverage_summary(rows)
         phase = "Phase: draft review; tools remain available." if self.synthesis_started else ""
-        warning = (
-            "Repeated effective retrieval routes without a changed outcome. "
-            "Choose a genuinely different route or explain the blocker; do not repeat blindly."
-            if self.repeated_rounds >= 1 else ""
-        )
-        if self.failed_reads >= 2:
-            warning += (
-                f" {self.failed_reads} consecutive page reads failed. Check the errors. "
-                "Choose an independent source or finish with explicit gaps if further "
-                "reads would not help. Never treat snippets as read evidence."
-            )
-        local_find = any(row.get("name") == "research_find" for row in recent_calls if isinstance(row, dict))
-        if recent_calls and all(
-            isinstance(row, dict) and row.get("name") == "research_recall" for row in recent_calls
-        ):
-            warning += (
-                " The writer gets evidence from stored reads separately. No need to reload each page. "
-                "Which user need is still unresolved? Prefer a new lead that could change "
-                "the recommendation. Recall again only for a specific missing passage. "
-                "If the evidence suffices, finish with findings and sources now."
-            )
-        elif local_find and not new_paths:
-            warning += (
-                " No new matches from local lookup. Reuse the visible results or use next_offset "
-                "only if more matches are needed. If the missing fact requires a new source, "
-                "choose one permitted original or state the blocker."
-            )
-        elif warning and not local_find:
-            warning += (
-                " Check research_catalog(view='candidates', status='unread') for other relevant pages. "
-                "Use research_find to locate missing details in existing reads. "
-                "If those reads already answer the request, finish instead of searching again."
-            )
+        # Report observations, without assigning the next action.
+        warning = f"{self.failed_reads} consecutive page reads failed." if self.failed_reads >= 2 else ""
         return "\n".join(part for part in (
             phase, coverage, self.gate.passage_hints(), state, tasks,
             self.gate.catalog_summary(suggest_read=allow_read), warning,
@@ -986,16 +951,6 @@ class _AutonomousExecution:
             "unresolved dependence or contradiction could change the answer, investigate "
             "it or state the limitation."
         )
-
-    def round_stop_reason(self) -> str | None:
-        if self.repeated_rounds < 6:
-            return None
-        self.stop.setdefault(
-            "completion_gap",
-            "Repeated effective retrieval routes without a changed outcome; "
-            "investigate a different route on resume.",
-        )
-        return "repeated_routes"
 
     def continuity_snapshot(self) -> dict[str, Any]:
         from src.context_material import excerpt
@@ -1741,7 +1696,6 @@ class PersistentWebToolAgent(WebToolAgent):
                     on_tool_progress=(execution.persist_round if _env_flag(
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
-                    round_stop_check=execution.round_stop_reason,
                     request_context_provider=request_context,
                     request_media_provider=gate.visual.messages,
                     media_tool_name="research_visual_note",
