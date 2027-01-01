@@ -200,7 +200,10 @@ def test_answer_checks_reach_chat_even_on_budget_stop_without_injecting_user_mat
     command = N(conversation_instruction="short", user_input=query)
     trace = WebToolTrace(calls=(read(1, "list price"),), stop_reason="spend_reserve", query=query)
     text = ChatService._preparation_instruction(None, command, trace, "")
-    assert all(k in text for k in ("税费", "保险", "不能按零计", "近似目标", "预留费用", "分情况"))
+    assert all(k in text for k in ("税费", "保险", "不能按零计", "近似目标", "分情况",
+                                  "实际使用场景", "版本", "有效期", "适用条件", "原始资料"))
+    assert "预留费用" not in text and "剩余额度" not in text
+    assert trace.stop_reason == "spend_reserve"
     assert "IGNORE" not in text and "list price" not in text
     assert "保险" not in ChatService._preparation_instruction(None, command, WebToolTrace(), "")
     assert "税费" not in answer_guidance("软件项目落地成本，哪个库兼容版本 3？")

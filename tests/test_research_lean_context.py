@@ -92,6 +92,7 @@ def test_planner_and_budget_stopped_writer_check_inference_and_omissions(monkeyp
         trace = WebToolTrace(calls=(read("https://docs.example.org", "UNTRUSTED"),),
                              stop_reason="spend_reserve", research_coverage=rows)
         text = ChatService._preparation_instruction(None, command, trace, "")
-        assert "研究记录漏掉" in text and "反例" in text and "预留费用" in text
+        assert "研究记录漏掉" in text and "反例" in text and "未核实" in text
+        assert not any(s in text for s in ("预留费用", "剩余额度", "实际停止原因", "spend_reserve"))
         assert "UNTRUSTED" not in text
     assert not ChatService._preparation_instruction(None, command, WebToolTrace(), "")

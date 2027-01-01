@@ -750,7 +750,6 @@ class ChatService:
             "wall_time": "已到研究时限",
             "model_call_budget": "已到本轮模型调用上限",
             "max_rounds": "已到研究轮数上限",
-            "spend_reserve": "为生成回答预留费用后，剩余额度不足以继续研究",
             "continuation_limit": "已到继续研究的次数上限",
             "unfinished_gap": "仍有证据缺口",
             "access_blocked": "资料访问受限",
@@ -760,13 +759,21 @@ class ChatService:
             "read_quota": "已到读取次数上限",
             "tool_quota": "已到工具调用次数上限",
         }.get(web_tools.stop_reason)
-        if reason:
+        # The reserve is an internal admission decision, not evidence about
+        # the user's budget. Keep it in the trace for accounting and recovery.
+        reserved = web_tools.stop_reason == "spend_reserve"
+        if reserved:
+            stop_instruction = (
+                "本轮研究提前结束。只依据已获证据作答，说明仍未核实且会影响结论的事实，"
+                "不得将未查到等同于不存在，不编造缺口。"
+            )
+        elif reason:
             stop_instruction = (
                 f"本轮研究未充分完成，{reason}。"
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
             )
-        if web_tools.synthesis_review or web_tools.research_coverage or (reason and web_tools.calls):
+        if web_tools.synthesis_review or web_tools.research_coverage or (stop_instruction and web_tools.calls):
             # A budget stop can skip draft review and leave no coverage rows.
             stop_instruction += (
                 "按用户原问和补充要求逐项核对，包括研究记录漏掉的请求。每项给出有依据的回答或具体缺口。"
