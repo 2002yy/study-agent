@@ -15,7 +15,7 @@ from typing import Any, AsyncIterator, Callable, Iterator, Literal
 from dotenv import load_dotenv
 
 from src.constants import FLASH_MODEL_ID
-from src.llm_spend_guard import SpendConfigurationError
+from src.llm_spend_guard import SendLimitExceeded, SpendConfigurationError, SpendLimitExceeded
 from src.llm_context import (
     ResearchDraft, compress_working_context, research_messages, restore_passages, shorten_search_previews,
     compact_catalog_navigation, compact_review_history, recent_recall_passages, visible_read_hint,
@@ -630,12 +630,6 @@ def stream_chat(
     if not messages:
         return
 
-    # Tool choice is a bounded JSON decision. DeepSeek V4 defaults thinking to
-    # high, and reasoning tokens count against max_tokens: with 600/1600 the
-    # whole budget could be consumed before a tool call was emitted
-    # (finish_reason=length, empty content). Bounded semantic calls already use
-    # this capability switch; the planner does the same.
-    _, thinking_off = research_structured_output_capabilities(provider_profile)
     client = get_client(provider_profile=provider_profile)
     request_client = (
         client.with_options(max_retries=max(0, request_max_retries))
@@ -898,12 +892,6 @@ def chat(
     if not messages:
         return ""
 
-    # Tool choice is a bounded JSON decision. DeepSeek V4 defaults thinking to
-    # high, and reasoning tokens count against max_tokens: with 600/1600 the
-    # whole budget could be consumed before a tool call was emitted
-    # (finish_reason=length, empty content). Bounded semantic calls already use
-    # this capability switch; the planner does the same.
-    _, thinking_off = research_structured_output_capabilities(provider_profile)
     client = get_client(provider_profile=provider_profile)
     request_client = (
         client.with_options(max_retries=max(0, request_max_retries))
@@ -993,6 +981,7 @@ def _append_tool_results(
     *,
     evidence: list[dict[str, Any]],
     transcript: list[dict[str, Any]],
+    thinking: bool = False,
 ) -> None:
     """Publish resolved entries in call order; leave undispatched entries out."""
     assistant_calls: list[dict[str, Any]] = []
@@ -1022,14 +1011,17 @@ def _append_tool_results(
                 "content": json.dumps(visual_tool_message(name, result), ensure_ascii=False),
             }
         )
-    transcript.insert(
-        len(transcript) - len(assistant_calls),
-        {
-            "role": "assistant",
-            "content": getattr(message, "content", None) or "",
-            "tool_calls": assistant_calls,
-        },
-    )
+    reply = _loop_reply(message, getattr(message, "content", None) or "", thinking)
+    reply["tool_calls"] = assistant_calls
+    transcript.insert(len(transcript) - len(assistant_calls), reply)
+
+
+def _loop_reply(message: Any, content: str, thinking: bool) -> dict[str, Any]:
+    """Private protocol state for the next request in this loop, never tool evidence."""
+    row = {"role": "assistant", "content": content}
+    if thinking and (reasoning := _delta_reasoning(message)):
+        row["reasoning_content"] = reasoning
+    return row
 
 
 def _dispatch_prepared_tools(
@@ -1239,19 +1231,23 @@ def run_tool_loop(
             mark_stop("cancelled")
             return []
         raise RuntimeError("tool_loop_cancelled")
-    # Tool choice is a bounded JSON decision. DeepSeek V4 defaults thinking to
-    # high, and reasoning tokens count against max_tokens: with 600/1600 the
-    # whole budget could be consumed before a tool call was emitted
-    # (finish_reason=length, empty content). Bounded semantic calls already use
-    # this capability switch; the planner does the same.
-    _, thinking_off = research_structured_output_capabilities(provider_profile)
+    # Keep one provider throughout the tool chain. Reasoning belongs to its
+    # local assistant messages, not to a resumed run or the final writer.
+    provider_profile = _normalize_provider_profile(provider_profile)
+    thinking = provider_profile == "deepseek"
+    extra_body = {"thinking": {"type": "enabled"}} if thinking else None
     client = get_client(provider_profile=provider_profile)
     request_client = (
         client.with_options(max_retries=max(0, request_max_retries))
         if request_max_retries is not None
         else client
     )
-    transcript = list(messages)
+    transcript = [{k: v for k, v in row.items() if k != "reasoning_content"} for row in messages]
+
+    def request_error(exc: Exception) -> str:
+        # SDK errors can include an echoed request, including prior private fields.
+        return type(exc).__name__ if thinking else f"{type(exc).__name__}: {exc}"
+
     evidence: list[dict[str, Any]] = []
     state_indexes: list[int] = []
     max_parallel = max(1, int(max_parallel_tools))
@@ -1260,7 +1256,7 @@ def run_tool_loop(
 
     if max_rounds is None and deadline is None and max_model_calls is None:
         raise ValueError("An open-ended tool loop requires a deadline or call budget")
-    model_sized = task_name == "autonomous_research" and _normalize_provider_profile(provider_profile) == "deepseek"
+    model_sized = task_name == "autonomous_research" and thinking
     rounds = count() if max_rounds is None else range(max(1, max_rounds) - prior_planner_calls)
     for _round in rounds:
         # User cancellation stays visible even after the clock runs out.
@@ -1358,9 +1354,7 @@ def run_tool_loop(
                     stop_state["working_context"] = stats
             except Exception as exc:  # A compression bug must not end research.
                 if stop_state is not None:
-                    stop_state["context_compression_error"] = (
-                        f"{type(exc).__name__}: {exc}"
-                    )
+                    stop_state["context_compression_error"] = request_error(exc)
         if context:
             wire_messages.append({"role": "user", "content": context})
         wire_messages.extend(media_messages)
@@ -1390,7 +1384,7 @@ def run_tool_loop(
                         "messages": wire_messages,
                         "tools": wire_tools,
                         "model": get_model_name(model_profile, provider_profile=provider_profile),
-                        "extra_body": thinking_off,
+                        "extra_body": extra_body,
                     }
                     prompt_chars = _request_prompt_upper(request_shape, provider_profile=provider_profile)
                     if model_sized:
@@ -1511,7 +1505,7 @@ def run_tool_loop(
                                     messages=wire_messages, temperature=0.0, model_profile=model_profile,
                                     provider_profile=provider_profile, task_name=task_name,
                                     max_tokens=FLASH_MAX_OUTPUT_TOKENS, timeout=timeout, response_format=None,
-                                    stream=False, tools=wire_tools, extra_body=thinking_off,
+                                    stream=False, tools=wire_tools, extra_body=extra_body,
                                 )
                                 priced = _request_prompt_upper(payload, provider_profile=provider_profile)
                                 if deadline is not None:
@@ -1566,12 +1560,14 @@ def run_tool_loop(
                 ),
                 request_max_retries=request_max_retries,
                 receipt=receipt,
-                extra_body=thinking_off,
+                extra_body=extra_body,
             )
         except Exception as exc:
             if return_partial_on_error:
-                mark_stop("provider_error", f"{type(exc).__name__}: {exc}")
+                mark_stop("provider_error", request_error(exc))
                 return evidence
+            if thinking and not isinstance(exc, (SendLimitExceeded, SpendLimitExceeded, SpendConfigurationError)):
+                raise RuntimeError(request_error(exc)) from None
             raise
         model_calls += 1
         if stop_state is not None:
@@ -1591,8 +1587,10 @@ def run_tool_loop(
             )
         except Exception as exc:
             if return_partial_on_error:
-                mark_stop("provider_error", f"{type(exc).__name__}: {exc}")
+                mark_stop("provider_error", request_error(exc))
                 return evidence
+            if thinking and not isinstance(exc, (SendLimitExceeded, SpendLimitExceeded, SpendConfigurationError)):
+                raise RuntimeError(request_error(exc)) from None
             raise RuntimeError(_classify_error(exc)) from exc
         choice = response.choices[0]
         message = choice.message
@@ -1615,7 +1613,7 @@ def run_tool_loop(
             return evidence
         # A truncated batch can contain syntactically valid calls. Never
         # dispatch its prefix or turn a missing argument into a default action.
-        truncated = autonomous and finish_reason == "length"
+        truncated = (autonomous or thinking) and finish_reason == "length"
         if media_messages and on_media_delivered is not None:
             on_media_delivered()
         raw_calls = getattr(message, "tool_calls", None) or []
@@ -1660,7 +1658,7 @@ def run_tool_loop(
                 and (deadline is None or deadline - clock() > 5.0)
             )
             if can_continue:
-                transcript.append({"role": "assistant", "content": final_text})
+                transcript.append(_loop_reply(message, final_text, thinking))
                 transcript.append({"role": "user", "content": str(continuation)})
                 continuations += 1
                 if stop_state is not None:
@@ -1730,7 +1728,7 @@ def run_tool_loop(
             stop_state["model_calls"] = total_model_calls()
             stop_state["planner_model_calls"] = model_calls
 
-        _append_tool_results(prepared, message, evidence=evidence, transcript=transcript)
+        _append_tool_results(prepared, message, evidence=evidence, transcript=transcript, thinking=thinking)
         if not cancelled_mid_round and state_provider is not None and (
             max_rounds is None or model_calls < max(1, max_rounds)
         ):

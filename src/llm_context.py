@@ -379,7 +379,8 @@ def research_messages(
 
 
 def transcript_chars(transcript: Sequence[dict[str, Any]]) -> int:
-    return sum(len(str(message.get("content") or "")) for message in transcript)
+    # Include private protocol fields in working size without editing them.
+    return sum(len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or "")) for m in transcript)
 
 
 def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False) -> str:
