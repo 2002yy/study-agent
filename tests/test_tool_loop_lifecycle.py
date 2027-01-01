@@ -284,7 +284,7 @@ def test_an_empty_reply_keeps_its_finish_reason(monkeypatch):
     assert stop["finish_reason"] == "length"
 
 
-def test_planner_disables_thinking_when_the_provider_supports_it(monkeypatch):
+def test_deepseek_tool_loop_enables_thinking(monkeypatch):
     completions = FakeCompletions([_message()])
 
     _run(
@@ -294,7 +294,7 @@ def test_planner_disables_thinking_when_the_provider_supports_it(monkeypatch):
         provider_profile="deepseek",
     )
 
-    assert completions.requests[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert completions.requests[0]["extra_body"] == {"thinking": {"type": "enabled"}}
 
 
 def test_planner_keeps_the_default_transport_for_other_providers(monkeypatch):
