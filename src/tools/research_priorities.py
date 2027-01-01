@@ -90,6 +90,7 @@ def _prefer_new_leads(
     unread: list[tuple[str, str, str]],
     searches: list[tuple[str, int]],
     focus: str,
+    followups: tuple[str, ...],
 ) -> bool:
     """Reorder navigation and report whether a fresh lead matches the model's focus."""
     from src.web.link_discovery import question_terms
@@ -113,13 +114,16 @@ def _prefer_new_leads(
     seen: set[str] = set()
     suggested: set[str] = set()
     ranked = []
+    directions = [question_terms(q) for q in followups] if bodies and not focus_terms else []
+    best: dict[int, tuple[int, int]] = {}
     focused = False
     for index, (title, _, snippet) in enumerate(unread):
         sample = " ".join((snippet or title).lower().split())
         repeated = len(sample) >= 24 and (sample in seen or any(sample in body for body in bodies))
         seen.add(sample)
         title_terms, preview_terms = question_terms(title), question_terms(snippet)
-        relevant = focus_terms & (title_terms | preview_terms)
+        candidate_terms = title_terms | preview_terms
+        relevant = focus_terms & candidate_terms
         terms = title_terms | (preview_terms & query_terms)
         matches = missing & terms
         # Give the first lead per gap a boost so a single topic cannot fill
@@ -128,9 +132,17 @@ def _prefer_new_leads(
         if not repeated:
             focused |= bool(relevant)
             suggested.update(matches)
+            # A long query must not crowd shorter investigations out of
+            # the shortlist. Tie-break by the original candidate order.
+            for route, direction in enumerate(directions):
+                score = len(direction & candidate_terms)
+                if score > best.get(route, (0, 0))[0]:
+                    best[route] = (score, index)
         ranked.append((repeated, -len(relevant), -min(3, len(fresh)), -min(3, len(matches)), index))
-    unread[:] = [unread[index] for *_, index in sorted(ranked)]
-    return focused
+    promoted = [best[key][1] for key in sorted(best)]
+    order = dict.fromkeys(promoted + [index for *_, index in sorted(ranked)])
+    unread[:] = [unread[index] for index in order]
+    return focused or bool(best)
 
 
 def prioritize_sources(
@@ -138,12 +150,17 @@ def prioritize_sources(
     reads: list[tuple[str, str, str, str, dict[str, Any]]],
     unread: list[tuple[str, str, str]],
     searches: list[tuple[str, int]],
-    *, focus: str = "",
+    *, focus: str = "", followups: tuple[str, ...] = (),
 ) -> str:
     """Promote one existing lead per missing signal; leave verification to the model."""
     if _LIMITED.search(question):
+        # A constraint can concern the method rather than the sources. Never
+        # suggest a different publisher here. Allow local navigation among
+        # pages on the same host when the model supplies a direction.
+        if (focus or followups) and unread and unread[0][1] and all(host == unread[0][1] for _, host, _ in unread):
+            _prefer_new_leads(question, reads, unread, searches, focus, followups)
         return ""
-    focused = _prefer_new_leads(question, reads, unread, searches, focus)
+    focused = _prefer_new_leads(question, reads, unread, searches, focus, followups)
     choice = _CHOICE.search(question)
     checks = []
     if choice or source_need(question).official:

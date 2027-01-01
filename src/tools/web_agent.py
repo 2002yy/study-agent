@@ -205,6 +205,7 @@ def build_research_state(
     max_chars: int = _STATE_CHARS,
     question: str = "",
     focus: str = "",
+    followups: tuple[str, ...] = (),
     allow_search: bool = True,
     allow_read: bool = True,
 ) -> str:
@@ -251,7 +252,7 @@ def build_research_state(
     lines.append(_STATE_UNTRUSTED_NOTE)
     if question:
         priority = (
-            prioritize_sources(question, trace.reads, unread, trace.searches, focus=focus)
+            prioritize_sources(question, trace.reads, unread, trace.searches, focus=focus, followups=followups)
             if allow_read and (allow_search or unread) and not _OFFICIAL_ONLY.search(question) else ""
         )
         if priority:
@@ -324,6 +325,11 @@ def build_research_state(
         lines.append("next: use existing evidence only or report the specific gap and budget limit.")
     elif not allow_search:
         lines.append("next: use existing candidates and reads or finish with the remaining gap.")
+    elif read_ok:
+        lines.append(
+            "next: does the evidence change what would help the user? "
+            "Test the key assumption, redirect the investigation or finish if resolved."
+        )
     else:
         lines.append(
             "next: read an unread source, search a missing gap, "

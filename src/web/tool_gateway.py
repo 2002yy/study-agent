@@ -604,6 +604,7 @@ class GeneralWebGateway:
     """Expose bounded search, page reading, and GitHub browsing to model tools."""
 
     supports_official_metadata = True
+    supports_parallel_search = True
 
     def __init__(
         self,
