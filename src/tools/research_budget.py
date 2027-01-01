@@ -176,6 +176,7 @@ class AutonomousToolBudget:
         self._coverage = ResearchCoverage()
         self._catalog = ResearchCatalog(question)
         self._structured = StructuredArchive()
+        self._question = question
         self.visual = VisualWorkspace()
         self._video_timeline = VideoTimeline()
         self.local_vision = LocalVisionWorker(None)
@@ -1201,7 +1202,9 @@ class AutonomousToolBudget:
                     self._catalog.record(name, arguments, result)
                     self._video_timeline.record(name, result)
                     if name.startswith("github_"):
-                        result = self._structured.preview(self._structured.record(name, arguments, result))
+                        result = self._structured.preview(
+                            self._structured.record(name, arguments, result), question=self._question,
+                        )
             return result
         finally:
             with self._lock:
