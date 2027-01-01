@@ -448,7 +448,7 @@ def _is_compressed(content: object) -> bool:
 
 
 def compact_review_history(
-    messages: list[dict[str, Any]], *, catalog: bool,
+    messages: list[dict[str, Any]], *, catalog: bool, compact_pages: bool = False,
 ) -> list[dict[str, Any]]:
     """Give the latest batch a chance to be assessed without losing its text."""
     tags = _round_tags(messages)
@@ -456,8 +456,6 @@ def compact_review_history(
     start = tags.index(latest) if tags else 0
     older = [dict(row) for row in messages[:start]]
     for row, name in _tool_rows(older):
-        if name not in {"web_search", "research_recall"}:
-            continue
         if name == "web_search" and catalog:
             try:
                 data = json.loads(row["content"])
@@ -469,9 +467,15 @@ def compact_review_history(
             # complete searchable catalog remain available to the model.
             data.pop("results")
             data["content_reference"] = "research_catalog"
-        elif name == "research_recall":
+        elif name == "research_recall" or (compact_pages and name == "web_read"):
             data = _eligible_read(row)
             if not data or not isinstance(data.get("content"), str) or len(data["content"]) <= 240:
+                continue
+            # Only shorten earlier pages backed by a recallable read. The
+            # newest tool batch still needs its first assessment intact.
+            if name == "web_read" and not (
+                data.get("url") and re.fullmatch(r"R[0-9]+", str(data.get("read_id") or ""))
+            ):
                 continue
             summary = json.loads(_summarize(row["content"], 240))
             if data.get("cached_passage"):
@@ -517,7 +521,8 @@ def compress_working_context(
         compressed += 1
     # A run with many long pages can still exceed the budget after one pass.
     # Keep the metadata and drop the excerpt rather than growing the request.
-    if transcript_chars(transcript) > budget:
+    excess = transcript_chars(transcript) - budget
+    if excess > 0:
         for index, message in enumerate(transcript):
             if message.get("role") != "tool" or tags[index] > cutoff:
                 continue
@@ -528,7 +533,11 @@ def compress_working_context(
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
             if isinstance(payload, dict) and payload.pop("excerpt", None) is not None:
-                message["content"] = json.dumps(payload, ensure_ascii=False)
+                shortened = json.dumps(payload, ensure_ascii=False)
+                excess -= len(message["content"]) - len(shortened)
+                message["content"] = shortened
+                if excess <= 0:
+                    break
     after = transcript_chars(transcript)
     return {"before": before, "after": after, "compressed": compressed}
 
