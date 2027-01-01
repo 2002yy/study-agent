@@ -460,3 +460,33 @@ def test_same_turn_reserves_choice_research_and_writer_separately(
     ledger = experiment_spend()
     assert ledger["calls"] == dispatch.model.calls == 4
     assert 0 < ledger["reserved_micros"] <= ledger["cap_micros"]
+
+
+def test_chat_repository_search_leaves_checks_to_the_model(dispatch, monkeypatch, tmp_path):
+    from src.web.persistent_tool_gateway import PersistentGeneralWebGateway
+    from tests.test_github_snapshot_source_evidence_integration import (
+        COMMIT_SHA, FakeChecksService, _service,
+    )
+
+    checks = FakeChecksService()
+    service = _service(tmp_path, checks)
+    service._auto_include_ci = True
+    gateway = PersistentGeneralWebGateway(service, work_item_service=checks)
+    agent = dispatch.service.dependencies.resolve_web_tools.__self__
+    monkeypatch.setattr(agent, "gateway", gateway)
+    repo = "https://github.com/openai/example"
+    message = "已核查指定提交。"
+    dispatch.model.responses.extend([
+        _tool_call("github_search", json.dumps({"repo_url": repo, "query": "prepare chat turn"})),
+        _tool_call("github_checks", json.dumps({"repo_url": repo, "ref": COMMIT_SHA})),
+        _text_only(message), _text_only(message),
+    ])
+    response = dispatch.client.post("/chat", json=dict(
+        user_input=f"查一下 {repo} 的 prepare_chat_turn 和对应的 CI", task_intent="research",
+        web_policy="auto",
+    ))
+    assert response.status_code == 200
+    assert len(checks.calls) == 1 and checks.calls[0]["ref"] == COMMIT_SHA
+    sent = [m for m in dispatch.model.requests[1]["messages"] if m["role"] == "tool"]
+    search = json.loads(sent[-1]["content"])
+    assert search["commit_sha"] == COMMIT_SHA and search["ci_association"]["association"] == "not_requested"

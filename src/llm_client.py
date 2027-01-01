@@ -1312,6 +1312,9 @@ def run_tool_loop(
         has_catalog = autonomous and any(
             t.get("function", {}).get("name") == "research_catalog" for t in wire_tools
         )
+        has_archive = autonomous and any(
+            t.get("function", {}).get("name") == "research_result" for t in wire_tools
+        )
         room = None
         if model_sized and context_budget is not None:
             try:
@@ -1422,6 +1425,7 @@ def run_tool_loop(
                             for compact_pages in (False, True):
                                 review = compact_review_history(
                                     wire_messages, catalog=has_catalog, compact_pages=compact_pages,
+                                    archive=has_archive,
                                 )
                                 review = restore_passages(review, passages)
                                 size = _request_prompt_upper(
@@ -1437,6 +1441,7 @@ def run_tool_loop(
                             if autonomous:
                                 fallback = compact_review_history(
                                     shorten_search_previews(fallback, 0), catalog=has_catalog, compact_pages=True,
+                                    archive=has_archive,
                                 )
                             size = _request_prompt_upper(
                                 {**request_shape, "messages": fallback}, provider_profile=provider_profile,
