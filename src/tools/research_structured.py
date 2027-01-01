@@ -109,9 +109,16 @@ class StructuredArchive:
             name: result[name] for name in (
                 "ok", "archive_id", "url", "html_url", "repository", "repo_url",
                 "ref", "sha", "commit_sha", "base_sha", "head_sha", "truncated",
-                "provider_status", "changed_files", "file_count",
+                "provider_status", "changed_files", "file_count", "read_failure_count",
             ) if name in result and not isinstance(result[name], (dict, list))
         }
+        paths = result.get("unread_paths")
+        failures = result.get("read_failures")
+        if isinstance(failures, list) and failures:
+            fields["read_failure_count"] = len(failures)
+            paths = [item.get("path") for item in failures[:8] if isinstance(item, dict)]
+        if isinstance(paths, list) and paths:
+            fields["unread_paths"] = [path[:240] for path in paths[:8] if isinstance(path, str)]
         pagination = result.get("pagination")
         files = pagination.get("files") if isinstance(pagination, dict) else None
         if isinstance(files, dict) and isinstance(files.get("stop_reason"), str):
