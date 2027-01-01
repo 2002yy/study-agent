@@ -491,16 +491,20 @@ def _build_request_kwargs(
     # happen inside the SDK, so the reservation covers ``retries + 1`` attempts.
     # An experiment can pin the model ids it will pay for: a profile is not a
     # model, and the reservation was computed for a specific one.
+    purpose = f"chat:{task_name or ('stream' if stream else 'call')}"
+    if tools == [RESEARCH_OPTION]:
+        # The subsequent writer has its own reservation in the same turn.
+        purpose += ":choice"
     require_allowed_model(
         str(kwargs["model"]),
-        purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
+        purpose=purpose,
     )
     reserve_call(
         receipt=receipt,
         prompt_chars=_request_prompt_upper(kwargs, provider_profile=provider_profile),
         max_tokens=resolved_max_tokens,
         attempts=_effective_attempts(provider_profile, request_max_retries),
-        purpose=f"chat:{task_name or ('stream' if stream else 'call')}",
+        purpose=purpose,
         model=str(kwargs["model"]),
         request_key=request_key,
     )
@@ -678,6 +682,41 @@ def stream_chat(
             close()
 
 
+RESEARCH_OPTION = {
+    "type": "function",
+    "function": {
+        "name": "request_research",
+        "description": (
+            "Investigate this question with the permitted research tools before answering. "
+            "Choose this when current, disputed or external evidence could change the answer "
+            "for the user's situation. Otherwise answer directly. Never use when the user "
+            "forbids outside sources. Call alone before writing any answer. No arguments."
+        ),
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+}
+
+
+class ResearchRequested(Exception):
+    """A completed, argument-free native choice, never inferred from message text."""
+
+
+def _check_research_choice(finish: str | None, calls: list[Any], has_text: bool) -> None:
+    if finish != "tool_calls" or has_text:
+        return
+    invalid = RuntimeError("Invalid research tool response")
+    if (len({call.id for call in calls if getattr(call, "id", None)}) > 1
+            or any(getattr(call, "index", 0) not in (0, None)
+                   or getattr(call, "type", None) not in (None, "function") for call in calls)):
+        raise invalid
+    parts = [getattr(call, "function", None) for call in calls]
+    name = "".join(getattr(part, "name", None) or "" for part in parts)
+    args = "".join(getattr(part, "arguments", None) or "" for part in parts)
+    if name == "request_research" and re.fullmatch(r"\s*\{\s*\}\s*", args):
+        raise ResearchRequested()
+    raise invalid
+
+
 async def async_stream_chat(
     messages: list[dict],
     temperature: float | None = 0.7,
@@ -691,6 +730,7 @@ async def async_stream_chat(
     request_max_retries: int | None = None,
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
+    offer_research: bool = False,
     on_completion: Callable[[str | None], None] | None = None,
     usage_run_id: str | None = None,
     on_reasoning: Callable[[str], None] | None = None,
@@ -721,6 +761,7 @@ async def async_stream_chat(
         request_key=request_key,
         request_max_retries=request_max_retries,
         receipt=receipt,
+        tools=[RESEARCH_OPTION] if offer_research else None,
     )
     try:
         started = time.monotonic()
@@ -728,6 +769,7 @@ async def async_stream_chat(
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
 
+    selection: list[Any] = []
     first_token_seen = False
     finish_reason = None
     usage_obj = None
@@ -742,6 +784,8 @@ async def async_stream_chat(
             choice = chunk.choices[0]
             finish_reason = getattr(choice, "finish_reason", None) or finish_reason
             delta = choice.delta
+            if offer_research:
+                selection.extend(getattr(delta, "tool_calls", None) or [])
             reasoning = _delta_reasoning(delta)
             if reasoning and on_reasoning is not None:
                 on_reasoning(reasoning)
@@ -771,6 +815,8 @@ async def async_stream_chat(
             result = close()
             if hasattr(result, "__await__"):
                 await result
+    if offer_research:
+        _check_research_choice(finish_reason, selection, first_token_seen)
 
 
 def chat(
@@ -785,6 +831,7 @@ def chat(
     request_max_retries: int | None = None,
     extra_body: Mapping[str, Any] | None = None,
     request_key: str | None = None,
+    offer_research: bool = False,
     on_completion: Callable[[str | None], None] | None = None,
     on_reasoning: Callable[[str], None] | None = None,
 ) -> str:
@@ -818,6 +865,7 @@ def chat(
         request_key=request_key,
         request_max_retries=request_max_retries,
         receipt=receipt,
+        tools=[RESEARCH_OPTION] if offer_research else None,
     )
     try:
         started = time.monotonic()
@@ -837,7 +885,14 @@ def chat(
         reasoning = _delta_reasoning(message)
         if reasoning and on_reasoning is not None:
             on_reasoning(reasoning)
+        if offer_research and len(response.choices) == 1:
+            calls = getattr(message, "tool_calls", None) or []
+            _check_research_choice(
+                response.choices[0].finish_reason, calls if len(calls) == 1 else [], bool(message.content),
+            )
         return message.content or ""
+    except ResearchRequested:
+        raise
     except Exception as e:
         raise RuntimeError(_classify_error(e)) from e
 

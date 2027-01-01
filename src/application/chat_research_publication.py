@@ -127,10 +127,12 @@ def _official_plan_for(user_input: str) -> Any | None:
 
 
 def _research_intent(route: dict[str, Any]) -> bool:
-    """True when the routed task contract asked for external research."""
+    """Apply the same publication gates to explicit and model-selected research."""
 
     contract = route.get("task_contract")
-    return isinstance(contract, dict) and contract.get("task_intent") == "research"
+    return route.get("research_requested_by_model") is True or (
+        isinstance(contract, dict) and contract.get("task_intent") == "research"
+    )
 
 
 def _official_publication_required(prepared: PreparedChatTurn) -> bool:
