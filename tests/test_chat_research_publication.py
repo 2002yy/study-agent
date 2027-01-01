@@ -110,3 +110,18 @@ def test_long_continuation_includes_the_actual_stopping_point(monkeypatch):
     assert command.partial_reply in chat_service._continuation_instruction(command)
     monkeypatch.setenv("LLM_PROVIDER_PROFILE", "openai")
     assert chat_service._continuation_instruction(command).endswith("STOPPED HERE")
+
+
+def test_empty_review_is_not_a_writer_record_and_exact_gap_is_not_repeated():
+    from src.tools.research_coverage import coverage_summary
+
+    review = {"started": False, "ready": False, "draft": "", "outline": ""}
+    trace = SimpleNamespace(research_coverage=(), continuity_gap="", synthesis_review=review)
+    assert chat_service.ChatService._research_work_record(trace) == ""
+    rows = [{"id": "a", "status": "blocked", "question": "missing_version", "reason": "login"}]
+    trace.research_coverage = rows
+    trace.continuity_gap = coverage_summary(rows)
+    block = chat_service.ChatService._research_work_record(trace)
+    assert block.count("Coverage (model assessments") == 1 and "blocked" in block
+    trace.continuity_gap = "independent_gap"
+    assert "independent_gap" in chat_service.ChatService._research_work_record(trace)

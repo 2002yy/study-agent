@@ -852,7 +852,9 @@ class AutonomousToolBudget:
                 if needle:
                     max_chars = min(max_chars, 800)
                 elif rid in self._recalled:
-                    start = self._passages.pins.get(rid, self._recalled[rid])
+                    # A pinned offset can redirect the next read once. Then
+                    # advance the cursor independently of the cached excerpt.
+                    start = self._recalled[rid]
                     max_chars = min(max_chars, 500)
             end = min(len(body), start + max_chars)
             if room is not None:
@@ -876,6 +878,8 @@ class AutonomousToolBudget:
             self._recalled[rid] = end if end < len(body) else self._passages.focus(rid, start)
             if arguments.get("keep") is True and not chosen["cross_task"]:
                 self._passages.pin(rid, start)
+                if explicit_offset is not None:
+                    self._recalled[rid] = start
             return {
                 "ok": True,
                 "kind": "recall",
