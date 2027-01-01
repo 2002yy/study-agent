@@ -672,7 +672,7 @@ WEB_TOOLS = [
     ),
     _function_tool(
         "github_search",
-        "Search paths or code in a GitHub repository using the persisted local snapshot first and remote search only as fallback.",
+        "Search paths or code using a local GitHub snapshot first, then remote search. For CI, use github_checks with the returned commit_sha as ref.",
         {
             "repo_url": _REPO,
             "query": {"type": "string", "description": "Symbol, filename, module, or source concept."},

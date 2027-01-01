@@ -16,7 +16,9 @@ class FakeSnapshotService:
         *,
         ref: str = "",
         top_k: int = 12,
+        include_ci: bool | None = None,
     ) -> dict:
+        assert include_ci is False
         self.search_calls.append((repo_url, query, top_k))
         results = (
             [

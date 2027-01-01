@@ -399,6 +399,14 @@ def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False
     summary: dict[str, Any] = {
         key: payload[key] for key in _SUMMARY_KEYS if key in payload
     }
+    # Keep the handle and source identity through both working-context
+    # compression and the final affordability check.
+    if payload.get("archive_id") or payload.get("kind") == "research_result":
+        for key in ("archive_id", "archive_preview", "result_id", "path", "repository",
+                    "commit_sha", "number", "provider_status", "changed_files", "file_count",
+                    "files_stop_reason"):
+            if key in payload and not isinstance(payload[key], (dict, list)):
+                summary[key] = payload[key]
     results = payload.get("results")
     if isinstance(results, list):
         # Old search batches already have a searchable local index. Leave a
@@ -459,7 +467,7 @@ def _is_compressed(content: object) -> bool:
 
 
 def compact_review_history(
-    messages: list[dict[str, Any]], *, catalog: bool, compact_pages: bool = False,
+    messages: list[dict[str, Any]], *, catalog: bool, compact_pages: bool = False, archive: bool = False,
 ) -> list[dict[str, Any]]:
     """Give the latest batch a chance to be assessed without losing its text."""
     tags = _round_tags(messages)
@@ -478,6 +486,15 @@ def compact_review_history(
             # complete searchable catalog remain available to the model.
             data.pop("results")
             data["content_reference"] = "research_catalog"
+        elif archive and compact_pages and name and (name.startswith("github_") or name == "research_result"):
+            data = _eligible_read(row)
+            if not data or data.get("error") or data.get("_compressed"):
+                continue
+            key = data.get("result_id" if name == "research_result" else "archive_id")
+            if not re.fullmatch(r"G[0-9a-f]{20}", str(key or "")):
+                continue
+            data = json.loads(_summarize(row["content"], 240))
+            data["content_reference"] = "research_result"
         elif name == "research_recall" or (compact_pages and name == "web_read"):
             data = _eligible_read(row)
             if not data or not isinstance(data.get("content"), str) or len(data["content"]) <= 240:
