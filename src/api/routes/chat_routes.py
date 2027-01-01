@@ -25,11 +25,11 @@ from src.api.models.chat import (
 )
 from src.api.errors import bad_gateway, bad_request, client_closed, conflict, not_found, upstream_timeout
 from src import llm_spend_guard as spend
-from src.llm_client import ResearchRequested
 from src.application import draft_completion
 from src.infrastructure.sqlite.spend_ledger import SpendLedgerConflict
 from src.application.chat_service import (
     ChatService,
+    ResearchRequested,
     TurnCancelled,
     answer_validation_active,
 )

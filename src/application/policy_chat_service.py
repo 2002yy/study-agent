@@ -21,13 +21,14 @@ from src.application.chat_service import (
     PreparedChatTurn,
     _continuation_instruction,
     _poll_cancel,
+    _research_intent,
     _session_settings,
     _web_context_provenance,
 )
 from src.application.helpers import load_frontend_settings, resolve_context_mode
 from src.context_builder import chat_history_limit, trim_duplicate_current_user_input
 from src.domain.runtime_entities import ChatTurn, new_id, utc_now
-from src.external_data_policy import decide_external_data
+from src.external_data_policy import decide_external_data, explicit_no_web_instruction
 from src.pedagogy.types import LearningState
 from src.rag.cancellation import RetrievalCancelled
 from src.rag.query_plan import build_retrieval_query_plan
@@ -434,6 +435,14 @@ class ExternalDataPolicyChatService(ChatService):
             if attachment_provenance is not None:
                 rag["session_attachments"] = attachment_provenance
             cancel_check("web_tools")
+            if (persisted_turn and persisted_turn.route_snapshot.get("research_requested_by_model") is True
+                    and decision.web_allowed and effective_web_policy in {"auto", "ask"}
+                    and not explicit_no_web_instruction(command.user_input)
+                    and not explicit_no_web_instruction(command.conversation_instruction)):
+                # Restore the decision, never the old permission. A writer retry
+                # can reuse committed reads without leasing a completed run again.
+                route["research_requested_by_model"] = True
+                command = self._restore_selected_reads(command, persisted_turn, route)
             web_use, web_tools, answer_validation = self._prepare_web_evidence(
                 command, existing, thread.id, turn_id, route, rag, selected_attachment_material,
                 is_continuation=is_continuation, history_allowed=decision.history_allowed,
@@ -540,7 +549,7 @@ class ExternalDataPolicyChatService(ChatService):
                 disclosed=disclosed, attachment_material=selected_attachment_material, following=pending,
             )
             recovery = rag["web_tools"].get("recovery")
-            if web_use.run_tools and (task_contract.task_intent == "research" or recovery is not None):
+            if web_use.run_tools and (_research_intent(route) or recovery is not None):
                 recovery = recovery or {}
                 if recovery.get("query"):
                     context_blocks.append(
@@ -559,7 +568,7 @@ class ExternalDataPolicyChatService(ChatService):
                     "联网完成/失败声明或旧来源预览，来源展示由服务端处理。"
                 )
             if not web_tools.used:
-                if task_contract.task_intent == "research":
+                if _research_intent(route):
                     context_blocks.append(
                         "这是明确研究请求，但本轮没有取得任何已读取正文或结构化一手证据。"
                         "只能报告研究未完成、候选数量和读取缺口；不得依据搜索摘要或模型既有"
@@ -680,10 +689,41 @@ class ExternalDataPolicyChatService(ChatService):
             return replace(prepared, messages=list(messages), request_research=promote)
         return prepared
 
+    def _restore_selected_reads(
+        self, command: PolicyChatCommand, source: ChatTurn, route: dict[str, Any],
+    ) -> PolicyChatCommand:
+        from src.application.research_continuity import selected_answer_trace
+
+        tools = source.rag_snapshot.get("web_tools") or {}
+        if command.saved_research:
+            return command
+        agent = getattr(self.dependencies.resolve_web_tools, "__self__", None)
+        lookup = getattr(agent, "research_service", None)
+        owner = source.route_snapshot.get("research_owner_turn_id") or source.id
+        run_id = tools.get("run_id")
+        if lookup is None:
+            raise ValueError("无法恢复原问题的研究资料")
+        if not run_id and not tools.get("enabled"):
+            # The run may have committed just before the writer-start CAS.
+            # Look only at this exact turn, never the latest in the thread.
+            run = lookup.latest_owned_by_turn(owner)
+            if run is None or run.status != "completed" or run.provider_status != "found":
+                return command
+        elif tools.get("evidence_status") == "read_backed" and run_id:
+            run = lookup.get(run_id)
+            if run.id != run_id:
+                raise ValueError("不能切换原问题使用的资料")
+        else:
+            return command
+        trace = selected_answer_trace(
+            run, question=source.user_message, thread_id=source.thread_id, turn_id=owner,
+        )
+        route["research_owner_turn_id"] = owner
+        return replace(command, saved_research=trace, answer_only=True)
+
     def _can_offer_research(self, prepared: PreparedChatTurn, command: PolicyChatCommand) -> bool:
         from src.application.spend_admission_factory import settlement_admission_enabled
         from src.env_config import env_flag
-        from src.external_data_policy import explicit_no_web_instruction
         from src.llm_spend_guard import remaining_budget_cny
         from src.tools.research_budget import _answer_spend_reserve_cny
 
@@ -708,15 +748,15 @@ class ExternalDataPolicyChatService(ChatService):
         check("web_tools")
         if not self._can_offer_research(prepared, command):
             raise RuntimeError("Research is no longer available for this turn")
-        # Persist the first physical request before handing control to research.
+        # Persist the choice before handing control to research, without
+        # changing the immutable task contract inherited by retries.
+        route["research_requested_by_model"] = True
         self._record_answer_call(prepared, "completed")
         policy = route["external_data_policy"]
         calls = [dict(item) for item in policy["external_calls"]]
         for call in calls:
             if call.get("purpose") == "answer_generation":
                 call.update(purpose="research_choice", call_id="research_choice:1")
-        # Do not rewrite the immutable task contract inherited by retries.
-        route["research_requested_by_model"] = True
         use, tools, validation = self._prepare_web_evidence(
             command, None, prepared.thread.id, prepared.turn.id, route, rag, [],
             is_continuation=False, history_allowed=history_allowed,

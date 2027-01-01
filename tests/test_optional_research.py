@@ -84,6 +84,131 @@ def test_auto_question_can_request_research_with_the_original_turn(dispatch):
     assert d.service.repository.get_chat_turn(data["turn_id"]).assistant_message == data["reply"]
 
 
+@pytest.fixture
+def stored_research(dispatch, monkeypatch):
+    """Run automatic selection and reading against a real local research store."""
+    from src.application.web_lookup_service import WebLookupService
+    from src.repositories.web_lookup_repository import WebLookupRepository
+
+    d = dispatch
+    lookup = WebLookupService(WebLookupRepository(d.service.repository.database), object())
+    monkeypatch.setattr(d.service.dependencies.resolve_web_tools.__self__, "research_service", lookup)
+    return lookup
+
+
+@pytest.fixture
+def failed_writer(dispatch, monkeypatch, stored_research):
+    d, lookup = dispatch, stored_research
+    d.model.responses.extend([
+        _tool_call("request_research", "{}"),
+        _tool_call("web_read", json.dumps({"url": URL})),
+        _text_only("核实支持范围。 " + URL),
+    ])
+    # Simulate a provider failure on the writer after the research has committed.
+    create = d.model.chat.completions.create
+
+    def fail_writer(**kwargs):
+        if not d.model.responses:
+            raise RuntimeError("offline writer error")
+        return create(**kwargs)
+
+    monkeypatch.setattr(d.model.chat.completions, "create", fail_writer)
+    response = d.client.post("/chat", json=dict(
+        user_input=QUESTION, web_policy="auto", turn_id="selected", session_id="session",
+    ))
+    assert response.status_code == 502 and d.reads == [URL]
+    turn = d.service.repository.get_chat_turn("selected")
+    assert turn.status == "failed" and turn.route_snapshot["research_requested_by_model"]
+    run = lookup.latest_owned_by_turn("selected")
+    assert run.status == "completed" and run.provider_status == "found"
+    assert run.id == turn.rag_snapshot["web_tools"]["run_id"]
+    return lookup
+
+
+@pytest.mark.parametrize("retry_twice", [False, True])
+def test_retry_uses_selected_read_without_researching_again(dispatch, failed_writer, retry_twice):
+    d = dispatch
+    if retry_twice:
+        failed = d.client.post("/chat", json=dict(
+            retry_of_turn_id="selected", user_input=QUESTION, session_id="session", web_policy="auto",
+            turn_id="retry",
+        ))
+        assert failed.status_code == 502
+    d.model.responses.append(_text_only(BODY + " " + URL))
+    r = d.client.post("/chat", json=dict(
+        retry_of_turn_id="retry" if retry_twice else "selected", user_input="替换的问题",
+        session_id="session", web_policy="auto",
+    ))
+    assert r.status_code == 200
+    data = r.json()
+    assert data["route"].get("research_requested_by_model") is True
+    assert data["route"]["task_contract"]["task_intent"] == "quick_answer"
+    assert data["rag"]["web_tools"]["run_id"] == failed_writer.latest_owned_by_turn("selected").id
+    assert not failed_writer.latest_owned_by_turn(data["turn_id"])
+    assert d.reads == [URL] and d.model.calls == 4 and "tools" not in d.model.requests[-1]
+    assert BODY in str(d.model.requests[-1]["messages"]) and URL in data["reply"]
+    assert "替换的问题" not in str(d.model.requests[-1]["messages"])
+
+
+@pytest.mark.parametrize("change", ["owner", "thread", "question", "partial", "cross_task", "candidate"])
+def test_retry_rejects_unrelated_or_unread_material(monkeypatch, dispatch, failed_writer, change):
+    run = failed_writer.latest_owned_by_turn("selected")
+    context = run.research_context
+    if change == "owner":
+        context["owner"]["turn_id"] = "someone-else"
+    elif change == "thread":
+        run = replace(run, owner_thread_id="different")
+    elif change == "question":
+        run = replace(run, query="different")
+    elif change == "partial":
+        run = replace(run, status="partial")
+    elif change == "cross_task":
+        context["tool_trace"]["evidence_calls"][0]["cross_task"] = True
+    else:
+        context["tool_trace"]["evidence_status"] = "candidate_only"
+    monkeypatch.setattr(failed_writer, "get", lambda run_id: run)
+    r = dispatch.client.post("/chat", json=dict(
+        retry_of_turn_id="selected", user_input=QUESTION, session_id="session", web_policy="auto",
+    ))
+    assert r.status_code == 409
+    assert dispatch.reads == [URL] and dispatch.model.calls == 3
+
+
+def test_resume_between_research_commit_and_writer_start(dispatch, failed_writer):
+    # Recreate the last durable chat snapshot before the writer-start CAS.
+    # The research database already committed the original run independently.
+    d = dispatch
+    repo = d.service.repository
+    original = repo.get_chat_turn("selected")
+    repo.update_chat_turn(
+        original.id, assistant_message="", status="interrupted",
+        route_snapshot={**original.route_snapshot, "answer_generation_calls": 1},
+        rag_snapshot={"web_tools": {"enabled": False}},
+    )
+    d.model.responses.append(_text_only(BODY + " " + URL))
+    r = d.client.post("/chat", json=dict(
+        continuation_of_turn_id="selected", user_input=QUESTION, session_id="session", web_policy="auto",
+    ))
+    assert r.status_code == 200
+    assert len(failed_writer.repository.list_by_owner_turn("selected")) == 1
+    assert d.model.calls == 4 and "tools" not in d.model.requests[-1]
+    assert BODY in str(d.model.requests[-1]["messages"])
+
+
+@pytest.mark.parametrize("options", [{"web_policy": "off"}, {"web_policy": "ask"},
+                                     {"web_policy": "auto", "conversation_instruction": "不要联网"}])
+def test_retry_does_not_inherit_research_consent(dispatch, failed_writer, options):
+    d = dispatch
+    d.model.responses.append(_text_only("本次只使用已有知识。"))
+    r = d.client.post("/chat", json=dict(
+        retry_of_turn_id="selected", user_input=QUESTION, session_id="session", **options,
+    ))
+    assert r.status_code == 200
+    assert not r.json()["rag"]["web_tools"]["enabled"]
+    assert d.reads == [URL] and d.model.calls == 4 and "tools" not in d.model.requests[-1]
+    assert BODY not in str(d.model.requests[-1]["messages"])
+
+
 @pytest.mark.parametrize("question,options,offer", [
     ("同步有时卡住，怎么查？", {}, True),
     ("Why does the second batch of smash burgers brown less than the first in the same skillet?", {}, True),
@@ -186,6 +311,38 @@ def test_stream_promotes_before_prose_and_buffers_publication(monkeypatch, dispa
     assert dispatch.reads == [URL] and BODY in str(requests[1]["messages"])
     assert response.text.count("event: token") == 1
     assert response.text.count("event: rag") == 2
+
+
+def test_stream_continues_interrupted_writer_with_original_sources(monkeypatch, dispatch, stored_research):
+    from tests.test_stream_disconnect_cancels_research import _consume
+
+    d = dispatch
+    requests = _stream_client(monkeypatch, [
+        [(None, "request_research", "{}", "tool_calls")],
+        [("unpublished", None, None, "stop")],
+        [(BODY + " " + URL, None, None, "stop")],
+    ])
+    d.model.responses.extend([
+        _tool_call("web_read", json.dumps({"url": URL})), _text_only("核实支持范围。 " + URL),
+    ])
+
+    class DisconnectDuringWriter:
+        async def is_disconnected(self):
+            return len(requests) == 2
+
+    body = asyncio.run(_consume(
+        d.service, stored_research, DisconnectDuringWriter(), "session", "selected", question=QUESTION,
+    ))
+    assert "event: token" not in body
+    turn = d.service.repository.get_chat_turn("selected")
+    assert turn.status == "interrupted" and not turn.assistant_message
+    r = d.client.post("/chat/stream", json=dict(
+        continuation_of_turn_id="selected", user_input=QUESTION, session_id="session", web_policy="auto",
+    ))
+    assert "event: done" in r.text and "unpublished" not in r.text
+    assert len(requests) == 3 and "tools" not in requests[-1] and BODY in str(requests[-1]["messages"])
+    assert d.reads == [URL] and len(stored_research.repository.list_by_owner_turn("selected")) == 1
+    assert d.service.repository.get_chat_turn("selected").route_snapshot["answer_generation_calls"] == 3
 
 
 def test_disconnect_during_model_selected_research_cancels_same_turn(monkeypatch, dispatch):

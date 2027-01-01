@@ -79,7 +79,7 @@ from src.domain.answer_validation import (
     build_answer_validation_audit,
 )
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
-from src.llm_client import RESEARCH_OPTION, ResearchRequested, async_stream_chat, chat, stream_chat
+from src.llm_client import RESEARCH_OPTION, ResearchRequested as ResearchRequested, async_stream_chat, chat, stream_chat
 from src.interactive_restore import (
     RestoreOutcome,
     resolve_command_restore,
@@ -1707,7 +1707,8 @@ class ChatService:
                 if admission is None:
                     prompt_chars = _request_prompt_upper(
                         {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling,
-                         **({"tools": [RESEARCH_OPTION], "tool_choice": "auto"} if prepared.request_research else {})},
+                         **({"tools": [RESEARCH_OPTION], "tool_choice": "auto"}
+                            if getattr(prepared, "request_research", None) else {})},
                         provider_profile="deepseek",
                     )
                 else:
