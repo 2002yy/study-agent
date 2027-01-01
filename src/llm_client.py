@@ -714,8 +714,9 @@ RESEARCH_OPTION = {
         "name": "request_research",
         "description": (
             "Investigate this question with the permitted research tools before answering. "
-            "Choose this when current, disputed or external evidence could change the answer "
-            "for the user's situation. Otherwise answer directly. Never use when the user "
+            "Choose this when current, disputed or external evidence could change the practical "
+            "answer, including when the proposed solution may rest on a mistaken premise. "
+            "Otherwise answer directly. Never use when the user "
             "forbids outside sources. Call alone before writing any answer. No arguments."
         ),
         "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
