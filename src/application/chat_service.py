@@ -742,7 +742,7 @@ class ChatService:
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
         question = web_tools.query or getattr(command, "user_input", "")
-        decision = answer_guidance(question) if web_tools.calls else ""
+        decision = answer_guidance(question, web_tools.admitted_calls()) if web_tools.calls else ""
         calculations = calculation_notes(web_tools.calls)
         stop_instruction = ""
         reason = {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 
@@ -106,12 +107,29 @@ def drive_away(question: str) -> bool:
     return bool(_VEHICLE.search(question) and _DRIVE_AWAY.search(question))
 
 
-def answer_guidance(question: str) -> str:
+def answer_guidance(question: str, evidence: Sequence[dict[str, Any]] = ()) -> str:
     origin = (
         "分别核对设计、生产或代工、零部件供应和总成组装。自研不能排除外部代工，"
         "供应商名单不能确定某台产品的批次。没有同版本原文依据就明确未知，标题和结论也不得排除某家代工方。"
         if _ORIGIN.search(question) else ""
     )
+    if origin:
+        # Use the planner's role markers only to flag a gap. A mention never
+        # confirms a manufacturer, and page text must stay out of instructions.
+        roles: set[str] = set()
+        for call in evidence:
+            if call.get("name") != "web_read" or call.get("cross_task"):
+                continue
+            result = call.get("result") or {}
+            if result.get("cross_task") or result.get("answer_eligible") is False:
+                continue
+            body = str(result.get("content") or "")
+            roles.update(role for role in ("design", "production") if _ROLES[role].search(body))
+        if roles == {"design"}:
+            origin += (
+                "就设计和生产而言，本轮正文索引只定位到设计线索。"
+                "若原文仅说改为自研，生产方仍待核实，不能断言原供应商退出。"
+            )
     if not (drive_away(question) or _DECISION.search(question) or _CHOICE.search(question)):
         return origin
     advice = (
