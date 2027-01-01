@@ -79,7 +79,7 @@ from src.domain.answer_validation import (
     build_answer_validation_audit,
 )
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
-from src.llm_client import async_stream_chat, chat, stream_chat
+from src.llm_client import RESEARCH_OPTION, ResearchRequested, async_stream_chat, chat, stream_chat
 from src.interactive_restore import (
     RestoreOutcome,
     resolve_command_restore,
@@ -342,6 +342,10 @@ class PreparedChatTurn:
     learner_evaluation: PedagogyEvalRun
     answer_validation: dict[str, Any] | None = None
     research_deadline: float | None = None
+    # Ephemeral, server-owned permission to promote this turn before any prose.
+    request_research: Callable[[PreparedChatTurn], PreparedChatTurn] | None = field(
+        default=None, repr=False, compare=False,
+    )
 
 
 def _poll_cancel(repository: RuntimeRepository, turn_id: str, operation_id: str):
@@ -885,6 +889,7 @@ class ChatService:
             web_allowed=policy.get("web_allowed") is not False,
             policy_reason=str(policy.get("reason", "allowed")),
             research_resume=_research_resume_requested(command),
+            model_requested=route.get("research_requested_by_model") is True,
             answer_only=command.answer_only and bool(command.web_context.strip() or saved),
         )
         if saved is not None and web_use.reason != "answer_from_existing_research":
@@ -893,7 +898,7 @@ class ChatService:
             command, existing, thread_id, turn_id, route=route,
             attachment_material=attachment_material, run_tools=web_use.run_tools,
             is_continuation=is_continuation, history_allowed=history_allowed,
-            research_intent=contract.get("task_intent") == "research",
+            research_intent=_research_intent(route),
         )
         rag["web_tools"] = {**tools.to_dict(), "policy_reason": web_use.reason}
         validation = inline_research_validation_plan(
@@ -1477,6 +1482,7 @@ class ChatService:
                     max_tokens=max_tokens,
                     task_name="single_chat",
                     request_max_retries=0,
+                    **({"offer_research": True} if prepared.request_research and self.dependencies.chat is chat else {}),
                     on_reasoning=reasoning_parts.append,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
@@ -1489,6 +1495,18 @@ class ChatService:
                 if reasoning
                 else 0
             )
+        except ResearchRequested:
+            if not prepared.request_research:
+                raise
+            try:
+                promoted = prepared.request_research(prepared)
+            except TurnCancelled:
+                self._settle_generation_cancel(prepared, "web_tools")
+                raise
+            except Exception:
+                self.fail_turn(prepared)
+                raise
+            return self._generate(promoted)
         except TurnCancelled:
             self._settle_generation_cancel(prepared, "generate_pre")
             raise
@@ -1688,7 +1706,8 @@ class ChatService:
                     messages = [*messages, {"role": "system", "content": guidance(ceiling)}]
                 if admission is None:
                     prompt_chars = _request_prompt_upper(
-                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling},
+                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling,
+                         **({"tools": [RESEARCH_OPTION], "tool_choice": "auto"} if prepared.request_research else {})},
                         provider_profile="deepseek",
                     )
                 else:
@@ -1842,11 +1861,14 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
+                    **({"offer_research": True} if prepared.request_research and source is async_stream_chat else {}),
                     **reasoning_option,
                     **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),
                 ):
                     yield token
+        except ResearchRequested:
+            raise
         except Exception as exc:
             prepared.route["generation"] = error_outcome(exc)
             raise
@@ -2940,9 +2962,8 @@ class ChatService:
         from src.web.research.official_resolver import official_plan
 
         server_tools = existing.rag_snapshot.get("web_tools") or {}
-        server_contract = existing.route_snapshot.get("task_contract") or {}
         gated_partial = bool(server_tools.get("enabled") and (
-            official_plan(existing.user_message) or server_contract.get("task_intent") == "research"
+            official_plan(existing.user_message) or _research_intent(existing.route_snapshot)
         ))
         if gated_partial:
             stored_reply = ""
