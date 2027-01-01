@@ -868,3 +868,53 @@ def test_price_conflict_survives_autonomous_loop_compression_for_the_next_decisi
     assert any("cached_passage" in item and "18.88" in item for item in sent)
     assert any("cached_passage" in item and "16.88" in item for item in sent)
     assert any(t["function"]["name"] == "web_search" for t in client.requests[-1]["tools"])
+
+
+@pytest.mark.parametrize("room,expected_calls", [(0.001, 2), (0.027, 3), (0.30, 3)])
+def test_prior_page_cannot_crowd_out_review_of_the_latest_counterexample(monkeypatch, room, expected_calls):
+    import json
+
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    urls = ["https://lab.example.org/old", "https://lab.example.org/revision"]
+    client = _Client([_tool_call("web_read", json.dumps({"url": url})) for url in urls]
+                     + [_text_only("stop")])
+    _install(monkeypatch, client)
+    reserve = .20
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny",
+                        lambda: .60 if client.calls < 2 else reserve + room)
+    pages = ["上版报告" * 1500, "更正：" + "实验条件" * 30 + "原数据不适用于新版。"]
+
+    def execute(name, args):
+        i = urls.index(args["url"])
+        return dict(ok=True, read_id=f"R0{i+1}", url=urls[i], content=pages[i])
+
+    stop = {}
+    evidence = run_tool_loop(
+        [{"role": "user", "content": "比较两个版本的实测条件"}],
+        tools=[{"type": "function", "function": {"name": "web_read", "parameters": {}}}],
+        execute_tool=execute, context_budget=60000, task_name="autonomous_research",
+        spend_reserve_cny=reserve, stop_state=stop, timeout=1.0,
+    )
+    assert [row["result"]["content"] for row in evidence] == pages
+    assert client.calls == expected_calls
+    if expected_calls == 2:
+        assert stop["reason"] == "spend_reserve"
+        return
+
+    req = client.requests[-1]
+    old, new = [json.loads(row["content"]) for row in req["messages"] if row["role"] == "tool"]
+    assert old["read_id"] == "R01" and new["content"] == pages[1]
+    if room < .1:
+        assert old["excerpt"] == pages[0][:240] and "content" not in old
+        assert "R01=0:240" in str(req["messages"])
+    else:
+        assert old["content"] == pages[0]
+    shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
+    size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= room

@@ -1306,19 +1306,26 @@ def run_tool_loop(
                                 if decision_cost(prompt_chars, 2048) <= available:
                                     break
                         if autonomous and evidence and not media_messages and decision_cost(prompt_chars, 2048) > available:
-                            review = compact_review_history(wire_messages, catalog=has_catalog)
-                            review = restore_passages(review, passages)
-                            size = _request_prompt_upper(
-                                {**request_shape, "messages": review}, provider_profile=provider_profile,
-                            )
-                            if size < prompt_chars:
-                                wire_messages, prompt_chars = review, size
-                                request_shape["messages"] = review
+                            # Keep previous pages intact if trimming navigation
+                            # and older recalls already leaves a usable decision.
+                            for compact_pages in (False, True):
+                                review = compact_review_history(
+                                    wire_messages, catalog=has_catalog, compact_pages=compact_pages,
+                                )
+                                review = restore_passages(review, passages)
+                                size = _request_prompt_upper(
+                                    {**request_shape, "messages": review}, provider_profile=provider_profile,
+                                )
+                                if size < prompt_chars:
+                                    wire_messages, prompt_chars = review, size
+                                    request_shape["messages"] = review
+                                if decision_cost(prompt_chars, 512) <= available:
+                                    break
                         if passages and not media_messages and decision_cost(prompt_chars, 512) > available:
                             fallback = without_passages
                             if autonomous:
                                 fallback = compact_review_history(
-                                    shorten_search_previews(fallback, 0), catalog=has_catalog,
+                                    shorten_search_previews(fallback, 0), catalog=has_catalog, compact_pages=True,
                                 )
                             size = _request_prompt_upper(
                                 {**request_shape, "messages": fallback}, provider_profile=provider_profile,
