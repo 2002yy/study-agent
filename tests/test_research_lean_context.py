@@ -147,3 +147,22 @@ def test_last_resort_page_compaction_preserves_identity_pins_and_the_whole_lates
     assert summary["cached_passage"] == page["cached_passage"]
     assert summary["excerpt"] == page["content"][:240]
     assert review[2:] == raw[2:] and json.dumps(raw) == original
+
+
+@pytest.mark.parametrize("snippet_budget", [None, 10000])
+def test_search_metadata_deduplication_leaves_distinct_queries_and_diagnostics(snippet_budget):
+    term = "同名项目 Linux 发布记录"
+    hit = {"title": "更正", "url": "https://docs.example.org/update", "snippet": "不同发行版"}
+    base = dict(status="ok", raw_query=term, canonical_query=term, adopted_query=term,
+                query_variants=[term], attempted_queries=[term], results=[hit], provider_errors=["busy"])
+    changed = dict(base, raw_query=term + "?", canonical_query="linux", query_variants=["linux", term],
+                   attempted_queries=[term, term])
+    failed = dict(base, status="error", results=[])
+    original = pair(1, base, "web_search") + pair(2, changed, "web_search") + pair(3, failed, "web_search")
+    saved = json.dumps(original)
+    reduced = research_messages(original, [], {}, snippet_budget=snippet_budget)
+    first, second, third = (json.loads(m["content"]) for m in reduced if m["role"] == "tool")
+    assert first["adopted_query"] == term and first["provider_errors"] == ["busy"]
+    assert not ({"raw_query", "canonical_query", "query_variants", "attempted_queries"} & first.keys())
+    assert second == changed and third == failed and json.dumps(original) == saved
+    assert serialized_request_chars(reduced) < serialized_request_chars(original)

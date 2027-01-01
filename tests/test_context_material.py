@@ -37,3 +37,26 @@ def test_large_web_block_cannot_take_the_last_file_and_draft_shares(monkeypatch)
     assert room is not None
     assert input_room(following=("f" * room, "d" * room)) == room - 2 * (room // 3)
     assert input_room(following=("", None)) == room
+
+
+def test_research_divides_only_the_balance_left_after_fixed_input(monkeypatch):
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    fixed = ("说明" * 3000, {"tools": ["web_read"]})
+    overhead = serialized_request_chars(fixed) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    reserve = .4
+    for free in (0, 4000, 80000, 300000):
+        balance = reserve + (overhead * 2 + free) / 1_000_000
+        monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda balance=balance: balance)
+        room = input_room(occupied=fixed, reserve_cny=reserve)
+        output = min(16384, free // 16)
+        assert abs(room - (free - output * 8) // 2) <= 1
+        if output:
+            cost = reservation_cny(prompt_chars=overhead + room, max_tokens=output, attempts=1)
+            assert cost + reserve <= balance + 1e-12
+        else:
+            assert room == 0

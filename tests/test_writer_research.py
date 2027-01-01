@@ -342,3 +342,24 @@ def test_catalog_links_cannot_displace_the_last_read_or_the_writer(monkeypatch, 
             assert result["links"] == links
         assert "continue_research" in str(d.model.requests[-1].get("tools"))
         assert URL in data["reply"]
+
+
+@pytest.mark.parametrize("name,args", [
+    ("research_recall", {"read_id": "R01", "offset": 0}),
+    ("research_catalog", {"view": "reads"}),
+])
+def test_tight_research_can_still_use_local_evidence_before_writing(monkeypatch, writer, name, args):
+    d = writer
+    monkeypatch.setenv("WEB_AUTONOMOUS_ANSWER_RESERVE_CNY", "0.40")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .54)
+    d.model.responses.insert(1, _tool_call(name, json.dumps(args)))
+    d.model.responses.append(_text_only(BODY + " " + URL))
+    r = d.client.post("/chat", json=d.request)
+    assert r.status_code == 200, r.text[:160]
+    rows = [json.loads(row["content"]) for row in d.model.requests[2]["messages"] if row["role"] == "tool"]
+    assert rows[-1].get("ok") is True, rows[-1].get("reason")
+    assert (rows[-1]["content"] == BODY if name == "research_recall" else rows[-1]["items"][0]["url"] == URL)
+    assert d.model.calls == 4 and d.reads == [URL]
+    assert "continue_research" in str(d.model.requests[-1].get("tools"))
