@@ -680,7 +680,7 @@ class _AutonomousExecution:
         self.stop.pop("synthesis_ready", None)
         self.stop.pop("synthesis_draft", None)
         self.stop.pop("synthesis_outline", None)
-        all_evidence = [*self.checkpoint_resume, *evidence]
+        all_evidence = self.gate.hydrate_calls([*self.checkpoint_resume, *evidence])
         usage = self.gate.snapshot()
         def exhausted(key: str) -> bool:
             limit = usage[f"max_{key}"]
@@ -729,7 +729,7 @@ class _AutonomousExecution:
             # Check references against the existing admission boundary, never
             # against search snippets or an untrusted model-supplied identity.
             admitted, _ = admit_tool_evidence(
-                self.gate.hydrate_calls(all_evidence),
+                all_evidence,
                 user_urls=self.user_urls, require_discovery=False,
             )
             gaps = self.gate.coverage_gaps(admitted_reference_keys(admitted))

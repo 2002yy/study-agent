@@ -162,7 +162,7 @@ def _tool_read_validation_plan(
 
     from urllib.parse import urlsplit
 
-    from src.web.tool_evidence import evidence_tool_calls
+    from src.web.tool_evidence import evidence_tool_calls, github_thread_text
 
     require_discovery = bool(getattr(trace, "require_discovery", True))
     calls = evidence_tool_calls(
@@ -189,7 +189,10 @@ def _tool_read_validation_plan(
         raw_arguments = call.get("arguments")
         arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
         url = str(result.get("url") or arguments.get("url") or "").strip()
-        body = str(result.get("content") or result.get("readme") or "")
+        if call.get("name") in {"github_issue", "github_pr"}:
+            body = github_thread_text(call)
+        else:
+            body = str(result.get("content") or result.get("readme") or "")
         if not url or not body.strip():
             continue
         rows.append(
