@@ -21,7 +21,7 @@ def thread():
 
 @pytest.mark.parametrize(("tool", "path", "field"), [
     ("github_issue", "issues", "comments"), ("github_pr", "pull", "issue_comments"),
-    ("github_pr", "pull", "reviews"),
+    ("github_pr", "pull", "reviews"), ("github_pr", "pull", "inline_comments"),
 ])
 def test_thread_reply_is_citable_but_not_automatic_support(tool, path, field):
     url = f"{REPO}/{path}/17"
@@ -40,6 +40,7 @@ def test_thread_reply_is_citable_but_not_automatic_support(tool, path, field):
     dict(number=18), dict(repository="other/client"), dict(url=REPO + "/pull/17"),
     dict(url=URL + "/elsewhere"), dict(cross_task=True), dict(archive_preview=True),
     dict(ok=False), dict(answer_eligible=False), dict(read_usable=False),
+    dict(comments=[], inline_comments=[{"body": "wrong tool"}]),
     dict(comments=[], title="Version 3.5", content="not a fetched thread body"),
 ])
 def test_thread_identity_and_body_are_required(change):
@@ -69,3 +70,30 @@ def test_chat_preserves_read_thread_after_archive_preview_without_requiring_anot
     assert "archive_preview" in str(dispatch.model.requests[2]["messages"])
     assert [row["url"] for row in data["rag"]["research_evidence_refs"]] == [URL]
     assert not dispatch.reads
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_chat_shows_actual_files_separately_from_pr_description(dispatch, monkeypatch, available):
+    gateway = dispatch.service.dependencies.resolve_web_tools.__self__.gateway
+    url = REPO + "/pull/17"
+    result = dict(ok=True, repository="example/client", number=17, url=url,
+                  body="Initial proposal. " * 900, changed_files=1, file_count=int(available),
+                  files=[{"patch": "+actual_fix()"}] if available else [],
+                  provider_status="partial", truncated=True,
+                  pagination={"files": {"stop_reason": "provider_exhausted" if available else "provider_error"}})
+    monkeypatch.setattr(gateway, "github_pr", lambda *a, **kw: result, raising=False)
+    reply = f"可核对[原始讨论]({url})。"
+    dispatch.model.responses.extend([
+        _tool_call("github_pr", json.dumps(ARGS)), _text_only(reply), _text_only(reply),
+    ])
+    response = dispatch.client.post("/chat", json=dict(
+        user_input=f"查一下这个修复的讨论 {url}", task_intent="research", web_policy="auto",
+    ))
+    assert response.status_code == 200
+    tools = [m for m in dispatch.model.requests[1]["messages"] if m["role"] == "tool"]
+    text = tools[-1]["content"]
+    assert "archive_preview" in text
+    preview = json.loads(text)
+    assert preview["file_count"] == int(available) and preview["changed_files"] == 1
+    assert preview["files_stop_reason"] == result["pagination"]["files"]["stop_reason"]
+    assert response.json()["reply"] == reply

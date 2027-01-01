@@ -311,7 +311,10 @@ def github_thread_text(call: dict[str, Any]) -> str:
             or str(result.get("url")).lower() != f"{root}/{kind}/{number}"):
         return ""
     bodies = [result.get("body")]
-    for key in ("comments", "issue_comments", "reviews", "review_comments"):
+    comment_fields = ["comments", "issue_comments", "reviews", "review_comments"]
+    if kind == "pull":
+        comment_fields.append("inline_comments")
+    for key in comment_fields:
         rows = result.get(key)
         if isinstance(rows, list):
             bodies.extend(row.get("body") for row in rows if isinstance(row, dict))
