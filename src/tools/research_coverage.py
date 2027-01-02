@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 
 
+MAX_UNDERSTANDING_CHARS = 500
+
 RESEARCH_COVERAGE_TOOL = {
     "type": "function",
     "function": {
@@ -26,6 +28,15 @@ RESEARCH_COVERAGE_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
+                "understanding": {
+                    "type": "string", "maxLength": MAX_UNDERSTANDING_CHARS,
+                    "description": (
+                        "Public plain text for the user with a nonempty items update. "
+                        "State your understanding of the request and flag assumptions. "
+                        "No private details, internal reasoning or source excerpts. "
+                        "Omit if unchanged, or send an empty string to withdraw."
+                    ),
+                },
                 "offset": {
                     "type": "integer", "minimum": 0,
                     "description": "Read-only paging with items=[]; start at this row index.",

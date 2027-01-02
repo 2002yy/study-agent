@@ -626,6 +626,8 @@ def _trace_progress(context: dict[str, Any]) -> dict[str, Any]:
 
 
 def _research_progress(run: Any) -> dict[str, Any]:
+    from src.tools.research_coverage import MAX_UNDERSTANDING_CHARS
+
     deep = {}
     active_metrics = {}
     active_brief = {}
@@ -669,7 +671,18 @@ def _research_progress(run: Any) -> dict[str, Any]:
     )
     trace = _trace_progress(context if isinstance(context, dict) else {})
     stage = run.stage
+    understanding = None
     if run.status in {"pending", "running"}:
+        # Only the public note, never the coverage ledger or private reasoning.
+        state = context.get("continuity") if isinstance(context, dict) else None
+        public = state.get("task_understanding") if isinstance(state, dict) else None
+        steering = deep.get("steering") or []
+        if (
+            isinstance(public, str) and 0 < len(public) <= MAX_UNDERSTANDING_CHARS
+            and isinstance(steering, list)
+            and all(isinstance(row, dict) and row.get("delivered_in_round") for row in steering)
+        ):
+            understanding = public
         if trace["read_ok"] or trace["read_failed"]:
             stage = "reading"
         elif trace["search_count"]:
@@ -696,6 +709,7 @@ def _research_progress(run: Any) -> dict[str, Any]:
         "version": run.version,
         # Research opening ("研究开场"): optional; legacy clients ignore it.
         "approach": approach,
+        "task_understanding": understanding,
         # G18 deep-research journey fields.
         "round": int(deep.get("round_index") or 0) or None,
         "notes_count": max(len(notes), trace["read_ok"]),

@@ -27,7 +27,7 @@ from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
 from src.tools.research_video_timeline import VideoTimeline
 from src.tools.research_local_vision import LocalVisionWorker
-from src.tools.research_coverage import ResearchCoverage, coverage_summary
+from src.tools.research_coverage import MAX_UNDERSTANDING_CHARS, ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
@@ -185,6 +185,7 @@ class AutonomousToolBudget:
         self.cancel_requested: Callable[[], bool] = lambda: False
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
+        self._task_understanding = ""
 
     @staticmethod
     def _query_key(arguments: dict[str, Any]) -> str:
@@ -509,11 +510,18 @@ class AutonomousToolBudget:
         with self._lock:
             return self._coverage.reviewed(known_refs)
 
+    def clear_task_understanding(self) -> None:
+        with self._lock:
+            self._task_understanding = ""
+
     def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             result = self._coverage.update(arguments.get("items"))
             if not result.get("ok"):
                 return result
+            public = arguments.get("understanding")
+            if arguments.get("items") and isinstance(public, str) and len(public) <= MAX_UNDERSTANDING_CHARS:
+                self._task_understanding = public.strip()
             items = self._coverage.snapshot()
         try:
             offset = max(0, int(arguments.get("offset") or 0))
@@ -740,6 +748,7 @@ class AutonomousToolBudget:
                 )
             return {
                 "tasks": [dict(task) for task in self._tasks],
+                **({"task_understanding": self._task_understanding} if self._task_understanding else {}),
                 "coverage": self._coverage.snapshot(),
                 "sources": sources,
                 "source_count": len(index),

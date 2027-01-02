@@ -700,6 +700,7 @@ export type ChatResearchApproach = {
 };
 
 export type ChatResearchProgress = {
+  task_understanding?: string | null;
   run_id: string;
   owner_thread_id?: string | null;
   status: "pending" | "running" | "completed" | "partial" | "failed" | "cancelled";
