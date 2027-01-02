@@ -215,6 +215,10 @@ def test_flash_research_fits_the_ledger_and_preserves_final_answer_reserve(monke
     assert client.calls == 1
     assert 16384 < client.requests[0]["max_tokens"] < 37500
     assert stop["reason"] == "spend_reserve"
+    details = stop["spend_stop"]
+    assert details["answer_reserve_cny"] == .20 and details["remaining_cny"] == .205
+    assert details["next_request_cny"] > details["remaining_cny"] - details["answer_reserve_cny"]
+    assert details["prompt_upper"] > 0 and details["max_tokens"] > 0
 
 
 @pytest.mark.parametrize("remaining", [.50, .26, .22, .205])

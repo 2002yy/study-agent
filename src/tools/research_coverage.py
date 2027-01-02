@@ -92,36 +92,46 @@ class ResearchCoverage:
     def update(self, raw: Any) -> dict[str, Any]:
         if not isinstance(raw, list):
             return {"ok": False, "error": "coverage items must be a list"}
-        updates: dict[str, dict[str, Any]] = {}
-        for item in raw:
-            if not isinstance(item, dict):
-                return {"ok": False, "error": "invalid coverage row"}
-            key = _text(item.get("id"), 80)
-            question = _text(item.get("question"), 500)
-            status = _text(item.get("status"), 30)
-            assessment = _text(item.get("assessment"), 1200)
-            next_route = _text(item.get("next_route"), 800)
-            raw_refs = item.get("evidence_refs", [])
-            if not isinstance(raw_refs, list):
-                return {"ok": False, "error": "evidence_refs must be a list"}
-            refs = list(dict.fromkeys(_text(ref, 1000) for ref in raw_refs if _text(ref, 1000)))
-            if not key or not question or status not in {
-                "open", "supported", "conflicting", "blocked", "not_needed",
-            }:
-                return {"ok": False, "error": "id, question and a valid status are required"}
-            if status != "open" and not assessment:
-                return {"ok": False, "error": f"{key}: {status} requires an assessment"}
-            if status == "supported" and not refs:
-                return {"ok": False, "error": f"{key}: supported requires evidence references"}
-            updates[key] = {
-                "id": key, "question": question, "status": status,
-                "assessment": assessment, "next_route": next_route,
-                "evidence_refs": refs[:32],
-            }
-        if len(self._items.keys() | updates.keys()) > 128:
-            return {"ok": False, "error": "coverage storage full; consolidate related questions"}
-        self._items.update(updates)
-        return {"ok": True, "kind": "research_coverage", "items": self.snapshot()}
+        rejected = []
+        for index, item in enumerate(raw):
+            error = self._update_one(item)
+            if error:
+                rejected.append({"index": index, "error": error})
+        if rejected and len(rejected) == len(raw):
+            return {"ok": False, "error": rejected[0]["error"], "rejected": rejected[:8]}
+        return {"ok": True, "kind": "research_coverage", "items": self.snapshot(),
+                "rejected": rejected[:8]}
+
+    def _update_one(self, item: Any) -> str:
+        # Rows are independent upserts. A malformed sibling must not erase a
+        # useful question or grant support to an unverified claim.
+        if not isinstance(item, dict):
+            return "invalid coverage row"
+        key = _text(item.get("id"), 80)
+        question = _text(item.get("question"), 500)
+        status = _text(item.get("status"), 30)
+        assessment = _text(item.get("assessment"), 1200)
+        next_route = _text(item.get("next_route"), 800)
+        raw_refs = item.get("evidence_refs", [])
+        if not isinstance(raw_refs, list):
+            return "evidence_refs must be a list"
+        refs = list(dict.fromkeys(_text(ref, 1000) for ref in raw_refs if _text(ref, 1000)))
+        if not key or not question or status not in {
+            "open", "supported", "conflicting", "blocked", "not_needed",
+        }:
+            return "id, question and a valid status are required"
+        if status != "open" and not assessment:
+            return f"{key}: {status} requires an assessment"
+        if status == "supported" and not refs:
+            return f"{key}: supported requires evidence references"
+        if key not in self._items and len(self._items) >= 128:
+            return "coverage storage full; consolidate related questions"
+        self._items[key] = {
+            "id": key, "question": question, "status": status,
+            "assessment": assessment, "next_route": next_route,
+            "evidence_refs": refs[:32],
+        }
+        return ""
 
     def snapshot(self) -> list[dict[str, Any]]:
         return [
