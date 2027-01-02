@@ -835,13 +835,15 @@ class AutonomousToolBudget:
             body = str(chosen.get("content") or "")
             needle = anchor or query
             start = offset if offset is not None else 0
+            match_offset = None
             if offset is None and needle and body:
                 # Search original text; casefolding can change character offsets.
                 import re
 
                 match = re.search(re.escape(needle), body, re.IGNORECASE)
                 if match:
-                    start = max(0, match.start() - 200)
+                    match_offset = match.start()
+                    start = max(0, match_offset - 200)
             rid = chosen["read_id"]
             if start >= len(body):
                 return {"ok": False, "status": "end_of_read", "read_id": rid,
@@ -895,6 +897,7 @@ class AutonomousToolBudget:
                    if len(preview) < len(reads) else {}),
                 "content": body[start:end],
                 "offset": start,
+                **({"match_offset": match_offset} if match_offset is not None and start <= match_offset < end else {}),
                 "end_offset": end,
                 "stored_chars": len(body),
                 "next_offset": end if end < len(body) else None,

@@ -6,7 +6,7 @@ Rows preserve read/observation identities and the limits of discrete samples.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Iterator
 
 from src.web.video_frames import build_frame_plan
 
@@ -122,6 +122,13 @@ class VideoTimeline:
                 })
         if rows:
             self._records[(url, ident)] = rows
+
+    def text_rows(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Recheck timed text against the same sanitized rows used for navigation."""
+        for (url, _), rows in self._records.items():
+            for row in rows:
+                if row["kind"] in ("ocr", "transcript"):
+                    yield url, row
 
     def excerpts(self, limit: int = 12) -> list[dict[str, Any]]:
         """Offer a small choice across videos and modalities, without raw tool payloads."""

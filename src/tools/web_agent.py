@@ -1095,7 +1095,9 @@ class WebToolTrace:
             "continuity_gap": self.continuity_gap,
             "research_coverage": [dict(item) for item in self.research_coverage],
             "synthesis_review": self._stored_review(),
-            **({"structured_delivery": list(self.structured_delivery)} if self.structured_delivery else {}),
+            **({"structured_delivery": [
+                {k: v for k, v in row.items() if k != "token"} for row in self.structured_delivery
+            ]} if self.structured_delivery else {}),
             "usage": dict(self.usage),
             "research_seconds": round(float(self.research_seconds or 0.0), 3),
             "recovery": recovery_summary(list(self.calls)),

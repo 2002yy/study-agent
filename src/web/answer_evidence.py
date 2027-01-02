@@ -22,6 +22,7 @@ from typing import Any, Sequence
 
 from src.web.link_discovery import prose_blocks, question_terms
 from src.web.github_thread_excerpts import thread_view
+from src.web.delivered_passages import MAX_WINDOW, PassageWindow, page_passages
 
 DEFAULT_TOTAL_CHARS = 30000
 HEADING = (
@@ -187,6 +188,47 @@ def _water_fill(sizes: Sequence[int], budget: int) -> list[int]:
     return allocations
 
 
+def _page_excerpt(
+    raw: str, windows: list[PassageWindow], lines: list[str], terms: Sequence[str], budget: int,
+) -> str:
+    """Fit selected passages in the existing share. Offsets precede whitespace normalization."""
+    sep = "\n" + MARKER + "\n"
+    text = normalize_evidence_text(raw)
+    full_size = len(text) + sum(len(line) + len(sep) for line in lines)
+    if full_size <= budget:
+        return sep.join([*lines, text])
+    # Keep room for the rest of the source. Don't let one long recall hide later matches.
+    sizes = [len(line) for line in lines] + [min(MAX_WINDOW, w.end - w.start) for w in windows]
+    room = budget // 2
+    sizes = sizes[:max(1, room // 96)]
+    shares = _water_fill(sizes, max(0, room - len(sep) * len(sizes)))
+    parts = [line if n >= len(line) else line[:n-1] + MARKER for line, n in zip(lines, shares) if n]
+    intervals = []
+    for window, size in zip(windows, shares[len(lines):]):
+        if size:
+            start = max(window.start, min(window.anchor - size // 3, window.end - size))
+            intervals.append((start, start + size))
+    # Strip only the selected offsets from the fallback, never a similar quote elsewhere.
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    previous = 0
+    rest = []
+    for start, end in merged:
+        parts.append(normalize_evidence_text(raw[start:end]))
+        rest.append(raw[previous:start])
+        previous = end
+    rest.append(raw[previous:])
+    focus = sep.join(part for part in parts if part)
+    if not focus:
+        return _excerpt(text, terms, budget)
+    tail = _excerpt(normalize_evidence_text(sep.join(rest)), terms, budget - len(focus) - len(sep))
+    return focus + (sep + tail if tail else "")
+
+
 def _source_text(call: dict[str, Any]) -> tuple[str, str, str, str]:
     """(url, title, text, read label) for one admitted call; blanks when absent."""
 
@@ -281,6 +323,13 @@ def assemble_answer_evidence(
         }
         if call.get("name") in {"github_pr", "github_issue"} and not result.get("archive_preview"):
             source["thread"] = result
+        if call.get("name") == "web_read" and not call.get("cross_task"):
+            windows, lines = page_passages(result, structured_delivery)
+            if windows or lines:
+                source["page"] = (result.get("content") or result.get("readme"), windows, lines)
+                if lines:
+                    source["extra_chars"] = sum(len(line) + 3 for line in lines)
+                    source["digest"] = _digest(json.dumps([text, lines], ensure_ascii=False))
         sources.append(source)
     if not sources:
         return ""
@@ -329,7 +378,7 @@ def assemble_answer_evidence(
                 "不重复占用预算。"
             )
             continue
-        unique_sizes.append(source["chars"])
+        unique_sizes.append(source["chars"] + source.get("extra_chars", 0))
         unique_priorities.append(any(
             item["priority"] and item["digest"] == source["digest"] for item in sources
         ))
@@ -387,7 +436,11 @@ def assemble_answer_evidence(
                 snippet = json.dumps(view, ensure_ascii=False)
                 if len(snippet) <= share:
                     focus = snippet + ("\n" if len(snippet) < share else "")
-        body = focus + _excerpt(source["text"], terms, share - len(focus))
+        if "page" in source:
+            raw, windows, lines = source["page"]
+            body = _page_excerpt(raw, windows, lines, terms, share)
+        else:
+            body = focus + _excerpt(source["text"], terms, share - len(focus))
         if body:
             blocks.append(f"{header}{body_label}{body}")
             if projected is not None and source["url"] and source["read_id"]:
