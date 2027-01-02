@@ -384,9 +384,9 @@ def assemble_answer_evidence(
             ]
             view = thread_view(source["thread"], terms, min(3000, share), recalled)
             if view["excerpts"] or "patches_with_text" in view:
-                snippet = json.dumps(view, ensure_ascii=False) + "\n"
+                snippet = json.dumps(view, ensure_ascii=False)
                 if len(snippet) <= share:
-                    focus = snippet
+                    focus = snippet + ("\n" if len(snippet) < share else "")
         body = focus + _excerpt(source["text"], terms, share - len(focus))
         if body:
             blocks.append(f"{header}{body_label}{body}")
