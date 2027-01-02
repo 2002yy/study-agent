@@ -4,6 +4,7 @@ import pytest
 
 from src.web.video_read import _content
 from tests.test_optional_research import dispatch as dispatch, _tool_call, _text_only
+from tests.test_optional_research import stored_research as stored_research
 from tests.test_research_video_timeline import URL as VIDEO
 
 FIRST, LAST = "anchor P201 early evidence", "anchor Q307 later correction"
@@ -27,7 +28,7 @@ def video():
     ("auto", "research_recall"), ("comments", "research_recall"),
     ("comments", "research_find"), ("video", "video_timeline"),
 ])
-def test_chat_keeps_two_passages_for_the_writer(dispatch, monkeypatch, mode, action):
+def test_chat_keeps_two_passages_for_the_writer(dispatch, stored_research, monkeypatch, mode, action):
     gateway = dispatch.service.dependencies.resolve_web_tools.__self__.gateway
     url = {"video": VIDEO, "comments": COMMUNITY, "auto": WEB}[mode]
     def read(url, **kwargs):
@@ -70,6 +71,16 @@ def test_chat_keeps_two_passages_for_the_writer(dispatch, monkeypatch, mode, act
     assert FIRST in writer and LAST in writer
     if mode == "video":
         assert "OCR" in writer and "01:24" in writer and "02:07" in writer
+    from src.application.research_continuity import selected_answer_trace
+
+    data = response.json()
+    run = stored_research.repository.list_by_owner_turn(data["turn_id"])[0]
+    recovered = selected_answer_trace(run, question=f"请查阅并解释前后变化 {url}",
+                                      thread_id=data["session_id"], turn_id=data["turn_id"])
+    assert recovered.structured_delivery
+    block = recovered.context_block()
+    assert FIRST in block and LAST in block
+    assert "token" not in str(data["rag"]["web_tools"]["structured_delivery"])
 
 
 def delivery(payload):

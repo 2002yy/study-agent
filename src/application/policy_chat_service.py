@@ -719,11 +719,14 @@ class ExternalDataPolicyChatService(ChatService):
             return prepared
 
         def investigate(current: PreparedChatTurn, focus: str) -> PreparedChatTurn:
+            from src.web.tool_evidence import github_thread_text
+
             # The writer can see private context that the researcher cannot.
-            # Pass only an anchor from the original question or an admitted page.
+            # Use the same fetched discussion bodies as the citation validator.
             if not focus or (focus not in command.user_input and not any(
-                focus in str((row.get("result") or {}).get("content") or "")
-                for row in tools.admitted_calls() if row.get("name") == "web_read"
+                focus in (str((row.get("result") or {}).get("content") or "")
+                          if row.get("name") == "web_read" else github_thread_text(row))
+                for row in tools.admitted_calls() if not row.get("cross_task")
             )):
                 raise RuntimeError("Research focus is outside the authorized evidence")
             return self._research_from_answer(

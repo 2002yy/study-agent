@@ -283,6 +283,7 @@ def _read_saved_answer(
     return WebToolTrace(
         query=question, run_id=run.id, calls=tuple(calls),
         evidence_calls=tuple(reads), require_discovery=False,
+        structured_delivery=tuple(continuity.get("structured_delivery") or ()),
         stop_reason=str(stop.get("reason") or run.stop_reason or ""),
         model_calls=int(stop.get("model_calls") or 0),
         tool_calls=int((stop.get("usage") or {}).get("tool_calls") or 0),

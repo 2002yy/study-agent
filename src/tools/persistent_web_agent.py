@@ -969,6 +969,10 @@ class _AutonomousExecution:
             question=self.query, gap=str(self.stop.get("completion_gap") or "")
         )
         snapshot["question"] = self.query
+        # Store only the server's acknowledged locations, including page
+        # fingerprints needed to re-check a selection against its original.
+        if self.stop.get("structured_delivery"):
+            snapshot["structured_delivery"] = list(self.stop["structured_delivery"])
         if self.supplement_rounds:
             snapshot["supplement_rounds"] = self.supplement_rounds
         snapshot["research_stop"] = {
@@ -1484,6 +1488,9 @@ class PersistentWebToolAgent(WebToolAgent):
             gate.local_vision = LocalVisionWorker(LocalVisionConfig.from_env())
         gate.planner_calls = lambda: int(stop.get("planner_model_calls", stop.get("model_calls", prior_calls)))
         plan = _resume_plan(resume_trace, prior_state, query)
+        if (not writer and plan.same_question and resumed_run_id
+                and prior_state.get("run_id") == resumed_run_id and prior_state.get("structured_delivery")):
+            stop["structured_delivery"] = list(prior_state["structured_delivery"])
         try:
             if not writer:
                 gate.seed_from_calls([*plan.calls, *plan.recovered_reads])
@@ -1992,6 +1999,7 @@ class PersistentWebToolAgent(WebToolAgent):
             else [],
             "tasks": continuity.get("tasks") or [],
             "coverage": continuity.get("coverage") or [],
+            "structured_delivery": continuity.get("structured_delivery") or [],
             "query": str(
                 continuity.get("question") or getattr(latest, "query", "") or ""
             ),

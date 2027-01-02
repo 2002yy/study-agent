@@ -17,6 +17,28 @@ def _read(url):
     return _tool_call("web_read", json.dumps({"url": url}))
 
 
+@pytest.mark.parametrize(("name", "kind", "field"), [
+    ("github_issue", "issues", "comments"), ("github_pr", "pull", "inline_comments"),
+])
+def test_writer_can_follow_admitted_discussion_quote(writer, monkeypatch, name, kind, field):
+    from tests.test_thread_publication import ARGS, REPO, thread
+
+    result = thread()
+    result[field] = result.pop("comments")
+    result["url"] = url = f"{REPO}/{kind}/17"
+    gateway = writer.service.dependencies.resolve_web_tools.__self__.gateway
+    monkeypatch.setattr(gateway, name, lambda *a, **kw: result, raising=False)
+    writer.request["user_input"] = f"请核对讨论和后续修复 {url}"
+    writer.model.responses[:] = [
+        _tool_call(name, json.dumps(ARGS)), _text_only("查到讨论 " + url),
+        _tool_call("continue_research", json.dumps({"focus": "version 3.5 fixes the crash"})),
+        _read(NEW_URL), _text_only("后续修复 " + NEW_URL), _text_only(NEW_BODY + " " + NEW_URL),
+    ]
+    response = writer.client.post("/chat", json=writer.request)
+    assert response.status_code == 200 and writer.reads == [NEW_URL]
+    assert "version 3.5 fixes the crash" in writer.model.requests[3]["messages"][1]["content"]
+
+
 @pytest.fixture
 def writer(dispatch, stored_research, monkeypatch):
     d = dispatch

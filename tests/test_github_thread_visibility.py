@@ -6,6 +6,7 @@ import pytest
 from src.tools.research_structured import StructuredArchive
 from src.tools.web_agent import WebToolTrace
 from tests.test_optional_research import dispatch as dispatch, _text_only, _tool_call
+from tests.test_optional_research import stored_research as stored_research
 from tests.test_thread_publication import ARGS, REPO
 
 URL = REPO + "/pull/17"
@@ -48,7 +49,7 @@ def test_preview_can_expand_the_actual_paths_and_never_mutates_the_archive():
 
 
 @pytest.mark.parametrize("fail", [True, False])
-def test_chat_records_only_acknowledged_slices_and_reuses_them_in_writer(dispatch, monkeypatch, fail):
+def test_chat_records_only_acknowledged_slices_and_reuses_them_in_writer(dispatch, stored_research, monkeypatch, fail):
     gateway = dispatch.service.dependencies.resolve_web_tools.__self__.gateway
     monkeypatch.setattr(gateway, "github_pr", lambda *a, **kw: pr(), raising=False)
     monkeypatch.setenv("WEB_TOOL_CONTEXT_MAX_CHARS", "5000")
@@ -86,6 +87,14 @@ def test_chat_records_only_acknowledged_slices_and_reuses_them_in_writer(dispatc
         assert "current_hook" in str(dispatch.model.requests[3]["messages"])
         assert [c["name"] for c in web["calls"]] == ["github_pr"]
         assert dispatch.model.calls == 4
+        from src.application.research_continuity import selected_answer_trace
+
+        data = response.json()
+        run = stored_research.repository.list_by_owner_turn(data["turn_id"])[0]
+        restored = selected_answer_trace(run, question=f"查一下 adapter 的讨论 {URL}",
+                                          thread_id=data["session_id"], turn_id=data["turn_id"])
+        assert list(restored.structured_delivery) == delivery
+        assert "specific correction" in restored.context_block()
 
 
 def test_failed_files_keep_failure_visible_in_compressed_writer():
