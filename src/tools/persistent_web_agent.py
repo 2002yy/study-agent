@@ -276,7 +276,8 @@ _AUTONOMOUS_SYSTEM_PROMPT = """You decide the next action. Respect user scope an
   then community and independent sources for experience or comparisons. When official or
   broad results leave actual behavior unclear, find the original issue, discussion or
   measurement on a permitted site_key. For a thread check replies, corrections and
-  maintainer follow-ups against the original report and the affected version.
+  maintainer follow-ups against the original report and the affected version. For proposed
+  fixes, check what actually shipped and whether it applies to the user's starting point.
   For current purchases check issuer listings without guessing a year or price.
 - Separate observations from inference. What evidence would overturn the decisive inference?
   Check plausible counterexamples and competing explanations against the reads. Absence of

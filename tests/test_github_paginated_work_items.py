@@ -3,6 +3,8 @@ from __future__ import annotations
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from src.web.github_history import GitHubHistoryService
 from src.web.github_paginated_work_items import PaginatedGitHubWorkItemService
 from src.web.github_provider_pagination import GitHubProviderRequestBudget
@@ -794,3 +796,49 @@ def test_failed_pr_files_can_be_retrieved_on_model_requested_reread(monkeypatch)
     assert second["file_count"] == 1 and not second["cache_hit"]
     assert service.pull_request(REPO, 7, include_checks=False)["cache_hit"]
     assert len(reads) == 2
+
+
+@pytest.mark.parametrize("collection", ["events", "inline_comments", "check_runs", "workflow_runs"])
+def test_interrupted_collection_recovers_only_on_requested_reread(monkeypatch, collection):
+    from urllib.error import URLError
+
+    monkeypatch.setenv("GITHUB_WORK_ITEM_CACHE_TTL_SECONDS", "300")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    interrupted = {"events": "/issues/7/events", "inline_comments": "/pulls/7/comments",
+                   "check_runs": "/check-runs", "workflow_runs": "/actions/runs"}[collection]
+    attempts = []
+
+    def provider(url, **kwargs):
+        path = urlparse(url).path
+        if path.endswith(interrupted):
+            attempts.append(url)
+            if len(attempts) == 1:
+                raise URLError("SSL EOF")
+        if path.endswith("/issues/7"):
+            return {"number": 7, "title": "issue"}
+        if path.endswith("/pulls/7"):
+            return _pr_payload()
+        if path.endswith("/issues/7/comments"):
+            return [{"id": 2, "body": "still useful"}]
+        if path.endswith("/issues/7/events"):
+            return [{"id": 3, "event": "closed"}]
+        if path.endswith("/pulls/7/comments"):
+            return [{"id": 4, "body": "review"}]
+        if path.endswith("/check-runs"):
+            return {"check_runs": [{"id": 5, "name": "tests"}]}
+        if path.endswith("/actions/runs"):
+            return {"workflow_runs": [{"id": 6, "name": "build"}]}
+        return []
+
+    service = PaginatedGitHubWorkItemService(FakeHistory(), request_json=provider)
+    read = service.issue if collection == "events" else service.pull_request
+    first = read(REPO, 7)
+    nested = collection in {"check_runs", "workflow_runs"}
+    assert first["ok"] and len(attempts) == 1
+    assert "still useful" in str(first)
+    assert not (first["checks"] if nested else first)[collection]
+    second = read(REPO, 7)
+    assert not second["cache_hit"] and len(attempts) == 2
+    assert (second["checks"] if nested else second)[collection]
+    assert read(REPO, 7)["cache_hit"] and len(attempts) == 2
