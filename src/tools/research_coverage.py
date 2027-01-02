@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 
 
+MAX_UNDERSTANDING_CHARS = 500
+
 RESEARCH_COVERAGE_TOOL = {
     "type": "function",
     "function": {
@@ -26,6 +28,15 @@ RESEARCH_COVERAGE_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
+                "understanding": {
+                    "type": "string", "maxLength": MAX_UNDERSTANDING_CHARS,
+                    "description": (
+                        "Public plain text for the user with a nonempty items update. "
+                        "State your understanding of the request and flag assumptions. "
+                        "No private details, internal reasoning or source excerpts. "
+                        "Omit if unchanged, or send an empty string to withdraw."
+                    ),
+                },
                 "offset": {
                     "type": "integer", "minimum": 0,
                     "description": "Read-only paging with items=[]; start at this row index.",
@@ -42,8 +53,14 @@ RESEARCH_COVERAGE_TOOL = {
                                 "enum": ["open", "supported", "conflicting", "blocked", "not_needed"],
                             },
                             "evidence_refs": {"type": "array", "items": {"type": "string"}},
-                            "assessment": {"type": "string"},
-                            "next_route": {"type": "string"},
+                            "assessment": {"type": "string", "description": (
+                                "How this affects the user's goal. Distinguish stated needs, assumptions "
+                                "and unknowns. Revise or retire an assumption if the evidence contradicts it."
+                            )},
+                            "next_route": {"type": "string", "description": (
+                                "Specific evidence to seek next. For open or conflicting rows, "
+                                "these terms also help surface relevant unread pages locally."
+                            )},
                         },
                         "required": ["id", "question", "status", "assessment"],
                         "additionalProperties": False,

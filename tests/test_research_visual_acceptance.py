@@ -163,10 +163,13 @@ def test_visual_answer_guidance_is_scoped_and_preserves_stop_disclosure():
     for reason, label in (
         ("deadline", "已到研究时限"),
         ("model_call_budget", "已到本轮模型调用上限"),
-        ("spend_reserve", "为生成回答预留费用后，剩余额度不足以继续研究"),
+        ("access_blocked", "资料访问受限"),
     ):
         text = instruction({"name": "web_read", "result": {"ok": True}}, reason)
         assert label in text and reason not in text
+    reserved = instruction(row, "spend_reserve")
+    assert "光标" in reserved and "未核实" in reserved and "未查到" in reserved
+    assert "费用" not in reserved and "额度" not in reserved
 
 
 def test_skipped_batch_reappears_once_without_displacing_new_images():

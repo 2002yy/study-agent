@@ -221,10 +221,34 @@ __all__ = ["merge_calls", "prior_web_trace", "resume_kwargs", "resume_trace_for_
 def saved_answer_trace(
     run: WebLookupRun, *, question: str, thread_id: str | None, turn_id: str,
 ) -> WebToolTrace:
+    """The explicit answer-only API remains restricted to deep research."""
+    from src.web.research_contract import DEEP_RESEARCH_PREFIX
+
+    if (run.research_context.get("research_mode") != "deep"
+            or not question.lstrip().startswith(DEEP_RESEARCH_PREFIX)
+            or question.lstrip().removeprefix(DEEP_RESEARCH_PREFIX).strip() != run.query):
+        raise ValueError("该研究资料与中断的问题不匹配")
+    return _read_saved_answer(run, question=question, thread_id=thread_id, turn_id=turn_id)
+
+
+def selected_answer_trace(
+    run: WebLookupRun, *, question: str, thread_id: str, turn_id: str,
+) -> WebToolTrace:
+    """Only called with an original server-selected run, never a client-supplied ID."""
+    from src.web.query_normalizer import normalize_web_query
+
+    if (run.research_context.get("research_mode") != "standard"
+            or normalize_web_query(question.strip()).canonical_query != run.query):
+        raise ValueError("该研究资料与中断的问题不匹配")
+    return _read_saved_answer(run, question=question, thread_id=thread_id, turn_id=turn_id)
+
+
+def _read_saved_answer(
+    run: WebLookupRun, *, question: str, thread_id: str | None, turn_id: str,
+) -> WebToolTrace:
     """Rehydrate only reads admitted by the original server-side research run."""
     from src.tools.web_agent import WebToolTrace
     from src.web.research.research_interaction import steering_answer_call
-    from src.web.research_contract import DEEP_RESEARCH_PREFIX
     from src.web.tool_evidence import admit_tool_evidence
 
     context = run.research_context
@@ -235,9 +259,6 @@ def saved_answer_trace(
         or owner.get("turn_id") != turn_id
         or run.status != "completed" or run.provider_status != "found"
         or context.get("run_kind") != "autonomous_research"
-        or context.get("research_mode") != "deep"
-        or not question.lstrip().startswith(DEEP_RESEARCH_PREFIX)
-        or question.lstrip().removeprefix(DEEP_RESEARCH_PREFIX).strip() != run.query
         or trace.get("evidence_status") != "read_backed"
     ):
         raise ValueError("该研究资料与中断的问题不匹配")
@@ -262,6 +283,7 @@ def saved_answer_trace(
     return WebToolTrace(
         query=question, run_id=run.id, calls=tuple(calls),
         evidence_calls=tuple(reads), require_discovery=False,
+        structured_delivery=tuple(continuity.get("structured_delivery") or ()),
         stop_reason=str(stop.get("reason") or run.stop_reason or ""),
         model_calls=int(stop.get("model_calls") or 0),
         tool_calls=int((stop.get("usage") or {}).get("tool_calls") or 0),

@@ -603,6 +603,8 @@ class WebLookupRepository:
         operation_id: str,
         stage: str,
         stale_after_seconds: int = OPERATION_TIMEOUT_SECONDS,
+        writer_checkpoint: WebLookupRun | None = None,
+        writer_operation_id: str = "",
     ) -> WebLookupRun:
         """Acquire one run operation without allowing stale-owner writeback."""
 
@@ -626,7 +628,28 @@ class WebLookupRepository:
                 run.research_context,
                 stale_after_seconds,
             )
-            if not (
+            if writer_checkpoint is not None:
+                # Only the still-streaming chat writer holding this exact
+                # checkpoint can reopen a successful run. Check both owners
+                # under the same write lock, before clearing operation state.
+                owner = run.research_context.get("owner") or {}
+                allowed = (
+                    run.id == writer_checkpoint.id and run.version == writer_checkpoint.version
+                    and run.status == "completed" and run.provider_status == "found"
+                    and run.research_context.get("run_kind") == "autonomous_research"
+                    and owner.get("thread_id") == run.owner_thread_id
+                    and writer_operation_id
+                    and connection.execute(
+                        """SELECT 1 FROM chat_turns WHERE id = ? AND thread_id = ?
+                           AND operation_id = ? AND status = 'streaming'
+                           AND cancel_requested_at IS NULL AND assistant_message = ''
+                           AND json_extract(rag_snapshot, '$.web_tools.run_id') = ?""",
+                        (owner.get("turn_id"), run.owner_thread_id, writer_operation_id, run_id),
+                    ).fetchone()
+                )
+                if not allowed:
+                    raise ResearchOperationConflict("Answer writer no longer owns this checkpoint")
+            elif not (
                 run.status in {"pending", "failed", "cancelled", "partial"}
                 or resumable_completed
                 or recoverable_running

@@ -138,6 +138,7 @@ _NO_WEB_INSTRUCTION = re.compile(
     r"(?:不要|别|不用|无需|不需要|不必)\s*(?:联网|上网|搜|查网|查网上|用网)"
     r"|(?:只|仅)(?:用|使用)?本地(?:资料|知识|内容|文件)?"
     r"|(?:不|别)(?:要)?(?:联网|上网|搜索|查网上)"
+    r"|(?i:\b(?:do not|don['’]t|never)\s+(?:browse|go online|search (?:the )?(?:web|internet))\b)"
 )
 _WEB_ONLY_SOURCES = {"web_only"}
 
@@ -167,6 +168,7 @@ def decide_web_use(
     policy_reason: str = "allowed",
     research_resume: bool = False,
     answer_only: bool = False,
+    model_requested: bool = False,
 ) -> WebUseDecision:
     """Decide whether the web agent should run for this turn.
 
@@ -184,6 +186,8 @@ def decide_web_use(
         # The caller already holds a finished ResearchRun and asked only for the
         # answer: re-running the research would pay for the same sources twice.
         return WebUseDecision(False, "answer_from_existing_research")
+    if model_requested:
+        return WebUseDecision(True, "model_requested_research")
     snapshot = contract or {}
     intent = str(snapshot.get("task_intent", ""))
     source_policy = str(snapshot.get("source_policy", ""))

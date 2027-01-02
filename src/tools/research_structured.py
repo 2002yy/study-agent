@@ -10,6 +10,9 @@ import json
 import re
 from typing import Any
 
+from src.web.github_thread_excerpts import thread_view
+from src.web.link_discovery import question_terms
+
 
 RESEARCH_RESULT_TOOL = {
     "type": "function",
@@ -99,7 +102,7 @@ class StructuredArchive:
         self.records[key] = {"tool": name, "arguments": dict(arguments), "result": full}
         return full
 
-    def preview(self, result: dict[str, Any], *, max_chars: int = 12000) -> dict[str, Any]:
+    def preview(self, result: dict[str, Any], *, max_chars: int = 12000, question: str = "") -> dict[str, Any]:
         key = str(result.get("archive_id") or "")
         if key not in self.records or len(_json(result)) <= max_chars:
             return result
@@ -109,14 +112,38 @@ class StructuredArchive:
             name: result[name] for name in (
                 "ok", "archive_id", "url", "html_url", "repository", "repo_url",
                 "ref", "sha", "commit_sha", "base_sha", "head_sha", "truncated",
+                "provider_status", "changed_files", "file_count", "read_failure_count",
             ) if name in result and not isinstance(result[name], (dict, list))
         }
-        return {
+        paths = result.get("unread_paths")
+        failures = result.get("read_failures")
+        if isinstance(failures, list) and failures:
+            fields["read_failure_count"] = len(failures)
+            paths = [item.get("path") for item in failures[:8] if isinstance(item, dict)]
+        if isinstance(paths, list) and paths:
+            fields["unread_paths"] = [path[:240] for path in paths[:8] if isinstance(path, str)]
+        pagination = result.get("pagination")
+        files = pagination.get("files") if isinstance(pagination, dict) else None
+        if isinstance(files, dict) and isinstance(files.get("stop_reason"), str):
+            fields["files_stop_reason"] = files["stop_reason"]
+        preview = {
             **fields, "archive_preview": True,
             "fields": {name: _describe(value) for name, value in list(result.items())[:40]},
             "field_count": len(result),
             "recall_hint": f"Full retrieved payload stored as {key}; use research_result.",
         }
+        if self.records[key]["tool"] in {"github_pr", "github_issue"}:
+            # Trade redundant field descriptions for text, without enlarging the preview.
+            limit = min(max_chars, len(_json(preview)))
+            compact = {**preview, "fields": {
+                name: _describe(result[name]) for name in (
+                    "files", "comments", "issue_comments", "inline_comments", "reviews",
+                ) if name in result
+            }, "keys": list(result)[:64], "title": str(result.get("title") or "")[:180]}
+            view = thread_view(result, sorted(question_terms(question)), limit - len(_json(compact)))
+            if view["excerpts"] and len(_json({**compact, **view})) <= limit:
+                return {**compact, **view}
+        return preview
 
     def hydrate(self, result: dict[str, Any]) -> dict[str, Any]:
         record = self.records.get(str(result.get("archive_id") or ""))

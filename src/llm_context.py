@@ -293,6 +293,16 @@ def research_messages(
                 result.pop("ranked_urls")
             if urls:
                 result.pop("merge_traces", None)
+                # A single successful query can occur five times in the gateway
+                # record. Keep the actual query, any rewrites and real retries.
+                adopted = result.get("adopted_query")
+                if result.get("status") == "ok" and isinstance(adopted, str) and adopted:
+                    for field_name in ("raw_query", "canonical_query"):
+                        if result.get(field_name) == adopted:
+                            result.pop(field_name)
+                    for field_name in ("query_variants", "attempted_queries"):
+                        if result.get(field_name) == [adopted]:
+                            result.pop(field_name)
             for item in candidates:
                 if not isinstance(item, dict):
                     continue
@@ -369,7 +379,8 @@ def research_messages(
 
 
 def transcript_chars(transcript: Sequence[dict[str, Any]]) -> int:
-    return sum(len(str(message.get("content") or "")) for message in transcript)
+    # Include private protocol fields in working size without editing them.
+    return sum(len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or "")) for m in transcript)
 
 
 def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False) -> str:
@@ -388,6 +399,14 @@ def _summarize(content: str, excerpt_chars: int, *, catalog_search: bool = False
     summary: dict[str, Any] = {
         key: payload[key] for key in _SUMMARY_KEYS if key in payload
     }
+    # Keep the handle and source identity through both working-context
+    # compression and the final affordability check.
+    if payload.get("archive_id") or payload.get("kind") == "research_result":
+        for key in ("archive_id", "archive_preview", "result_id", "path", "repository",
+                    "commit_sha", "number", "provider_status", "changed_files", "file_count",
+                    "files_stop_reason", "read_failure_count"):
+            if key in payload and not isinstance(payload[key], (dict, list)):
+                summary[key] = payload[key]
     results = payload.get("results")
     if isinstance(results, list):
         # Old search batches already have a searchable local index. Leave a
@@ -448,7 +467,7 @@ def _is_compressed(content: object) -> bool:
 
 
 def compact_review_history(
-    messages: list[dict[str, Any]], *, catalog: bool,
+    messages: list[dict[str, Any]], *, catalog: bool, compact_pages: bool = False, archive: bool = False,
 ) -> list[dict[str, Any]]:
     """Give the latest batch a chance to be assessed without losing its text."""
     tags = _round_tags(messages)
@@ -456,8 +475,6 @@ def compact_review_history(
     start = tags.index(latest) if tags else 0
     older = [dict(row) for row in messages[:start]]
     for row, name in _tool_rows(older):
-        if name not in {"web_search", "research_recall"}:
-            continue
         if name == "web_search" and catalog:
             try:
                 data = json.loads(row["content"])
@@ -469,9 +486,24 @@ def compact_review_history(
             # complete searchable catalog remain available to the model.
             data.pop("results")
             data["content_reference"] = "research_catalog"
-        elif name == "research_recall":
+        elif archive and compact_pages and name and (name.startswith("github_") or name == "research_result"):
+            data = _eligible_read(row)
+            if not data or data.get("error") or data.get("_compressed"):
+                continue
+            key = data.get("result_id" if name == "research_result" else "archive_id")
+            if not re.fullmatch(r"G[0-9a-f]{20}", str(key or "")):
+                continue
+            data = json.loads(_summarize(row["content"], 240))
+            data["content_reference"] = "research_result"
+        elif name == "research_recall" or (compact_pages and name == "web_read"):
             data = _eligible_read(row)
             if not data or not isinstance(data.get("content"), str) or len(data["content"]) <= 240:
+                continue
+            # Only shorten earlier pages backed by a recallable read. The
+            # newest tool batch still needs its first assessment intact.
+            if name == "web_read" and not (
+                data.get("url") and re.fullmatch(r"R[0-9]+", str(data.get("read_id") or ""))
+            ):
                 continue
             summary = json.loads(_summarize(row["content"], 240))
             if data.get("cached_passage"):
@@ -481,6 +513,39 @@ def compact_review_history(
             continue
         row["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return older + messages[start:]
+
+
+def compact_catalog_navigation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Last resort before a budget stop. Only move indexed navigation off the wire."""
+    wire = [dict(row) for row in messages]
+    tags = _round_tags(wire)
+    latest = tags.index(tags[-1]) if tags else 0
+    older = {id(row) for row in wire[:latest]}
+    for row, name in _tool_rows(wire):
+        if name not in {"web_search", "web_read"}:
+            continue
+        try:
+            data = json.loads(row["content"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict) or data.get("cross_task") or data.get("answer_eligible") is False:
+            continue
+        if name == "web_search":
+            # Even a previous, already assessed search can still be uncompressed.
+            # Keep the newest batch, query, diagnostics and one direct lead.
+            results = data.get("results")
+            if (id(row) not in older or data.get("status") != "ok" or data.get("duplicate")
+                    or not isinstance(results, list) or len(results) < 2):
+                continue
+            data.update(results=results[:1], results_total=len(results), content_reference="research_catalog")
+        else:
+            links = data.get("links")
+            if (data.get("ok") is not True or data.get("read_usable") is not True
+                    or not isinstance(links, list) or len(links) < 2):
+                continue
+            data.update(links=links[:1], links_total=len(links), links_reference="research_catalog")
+        row["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return wire
 
 
 def compress_working_context(
@@ -517,7 +582,8 @@ def compress_working_context(
         compressed += 1
     # A run with many long pages can still exceed the budget after one pass.
     # Keep the metadata and drop the excerpt rather than growing the request.
-    if transcript_chars(transcript) > budget:
+    excess = transcript_chars(transcript) - budget
+    if excess > 0:
         for index, message in enumerate(transcript):
             if message.get("role") != "tool" or tags[index] > cutoff:
                 continue
@@ -528,12 +594,17 @@ def compress_working_context(
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
             if isinstance(payload, dict) and payload.pop("excerpt", None) is not None:
-                message["content"] = json.dumps(payload, ensure_ascii=False)
+                shortened = json.dumps(payload, ensure_ascii=False)
+                excess -= len(message["content"]) - len(shortened)
+                message["content"] = shortened
+                if excess <= 0:
+                    break
     after = transcript_chars(transcript)
     return {"before": before, "after": after, "compressed": compressed}
 
 
 __all__ = [
+    "compact_catalog_navigation",
     "compact_review_history",
     "visible_read_hint",
     "recent_recall_passages",

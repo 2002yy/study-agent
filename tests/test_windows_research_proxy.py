@@ -333,3 +333,69 @@ def test_slow_headers_leave_only_remaining_time_for_body(monkeypatch, body_secon
         assert sh._RESOLVER_TUNNEL.read(*args) == _PUBLIC
     assert sock.settimeout.call_args.args == (1.0,)
     assert conn.close.called and not sh._RESOLVER_TUNNEL._lock.locked()
+
+
+@pytest.mark.parametrize("route", ["rest", "raw", "graphql"])
+def test_github_uses_system_proxy_with_live_no_proxy(monkeypatch, route):
+    from src.web import github_history, github_reader
+
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic")
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    seen = []
+
+    def stop_before_network(conn):
+        seen.append((conn.host, conn.port, conn._tunnel_host))
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", stop_before_network)
+    host = "raw.githubusercontent.com" if route == "raw" else "api.github.com"
+    with pytest.raises(RuntimeError, match="offline"):
+        if route == "graphql":
+            github_history._request_graphql("query {}", {})
+        else:
+            github_reader._request_text(f"https://{host}/example")
+    assert seen == [("127.0.0.1", 9002, host)]
+
+
+@pytest.mark.parametrize(("env", "target"), [
+    ({"NO_PROXY": "api.github.com"}, "api.github.com"),
+    ({"HTTPS_PROXY": ""}, "api.github.com"),
+    ({"HTTPS_PROXY": "http://127.0.0.1:9100"}, "127.0.0.1"),
+])
+def test_github_honors_explicit_route_without_fallback(monkeypatch, env, target):
+    from src.web import github_reader
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    seen = []
+
+    def offline(conn):
+        seen.append((conn.host, conn.port))
+        raise OSError("no connectivity")
+
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", offline)
+    with pytest.raises(urllib.error.URLError):
+        github_reader._request_json("https://api.github.com/example")
+    assert seen == [(target, 9100 if target == "127.0.0.1" else 443)]
+
+
+@pytest.mark.parametrize("url", [
+    "http://api.github.com/repos/public/sample",
+    "https://api.github.com:8443/repos/public/sample",
+    "https://api.github.com@example.invalid/",
+])
+def test_github_refuses_other_origins_before_transport(monkeypatch, url):
+    from src.web import github_reader
+
+    monkeypatch.setattr("http.client.HTTPConnection.connect", lambda *_: pytest.fail("unexpected connection"))
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", lambda *_: pytest.fail("unexpected TLS"))
+    with pytest.raises(ValueError, match="unsupported_github_host"):
+        github_reader._request_text(url)
+    redirect = github_reader._GitHubRedirect()
+    original = urllib.request.Request("https://api.github.com/old")
+    with pytest.raises(ValueError, match="unsupported_github_redirect"):
+        redirect.redirect_request(original, None, 301, "moved", {}, url)
+    assert redirect.redirect_request(
+        original, None, 301, "moved", {}, "https://api.github.com/new",
+    ).full_url == "https://api.github.com/new"

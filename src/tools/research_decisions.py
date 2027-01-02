@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 
@@ -106,21 +107,40 @@ def drive_away(question: str) -> bool:
     return bool(_VEHICLE.search(question) and _DRIVE_AWAY.search(question))
 
 
-def answer_guidance(question: str) -> str:
+def answer_guidance(question: str, evidence: Sequence[dict[str, Any]] = ()) -> str:
     origin = (
         "分别核对设计、生产或代工、零部件供应和总成组装。自研不能排除外部代工，"
         "供应商名单不能确定某台产品的批次。没有同版本原文依据就明确未知，标题和结论也不得排除某家代工方。"
         if _ORIGIN.search(question) else ""
     )
+    if origin:
+        # Use the planner's role markers only to flag a gap. A mention never
+        # confirms a manufacturer, and page text must stay out of instructions.
+        roles: set[str] = set()
+        for call in evidence:
+            if call.get("name") != "web_read" or call.get("cross_task"):
+                continue
+            result = call.get("result") or {}
+            if result.get("cross_task") or result.get("answer_eligible") is False:
+                continue
+            body = str(result.get("content") or "")
+            roles.update(role for role in ("design", "production") if _ROLES[role].search(body))
+        if roles == {"design"}:
+            origin += (
+                "就设计和生产而言，本轮正文索引只定位到设计线索。"
+                "若原文仅说改为自研，生产方仍待核实，不能断言原供应商退出。"
+            )
     if not (drive_away(question) or _DECISION.search(question) or _CHOICE.search(question)):
         return origin
     advice = (
-        "先核对什么事实会改变选择。区分用户偏好、近似目标和硬限制。"
-        "同口径比较，明确哪些关键条件已获原文支持。若缺项或冲突会逆转结论，给出分情况建议和核实办法。"
+        "先按用户的实际使用场景给出选择和理由，区分用户偏好、近似目标和硬限制。"
+        "明确哪些关键条件已获原文支持。冲突先核对版本、日期与适用范围，优先采用直接对应的原始资料。"
+        "缺项或冲突仍会逆转结论时，给出分情况建议和核实办法。"
     )
     if drive_away(question):
         advice += (
             "落地预算须分别列明同版本车价、适用税费、保险和上牌等费用及其依据，区分发布价、在售价与附条件优惠。"
+            "标明优惠有效期和适用条件，未核实的优惠只作假设试算。"
             "标出估算假设，缺项未知时给出预算扣完已知项后还能容纳多少，不能按零计。"
             "先用未取整的元金额比较上下界与目标，再四舍五入展示，列出差额到分。"
             "最低值超出也要明确说超出，接近软目标不等于满足硬上限。"

@@ -766,3 +766,31 @@ def test_checks_paginates_jobs_across_pages(monkeypatch):
     assert result["pagination"]["workflow_jobs"][0]["pages_fetched"] == 2
     assert result["pagination"]["workflow_jobs"][0]["truncated"] is True
     assert result["provider_request_budget"]["used_requests"] == 4
+
+
+def test_failed_pr_files_can_be_retrieved_on_model_requested_reread(monkeypatch):
+    from urllib.error import URLError
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_WORK_ITEM_CACHE_TTL_SECONDS", "300")
+    reads = []
+
+    def provider(url, **kwargs):
+        if url.endswith("/pulls/7"):
+            return {**_pr_payload(), "changed_files": 1}
+        if "/pulls/7/files?" in url:
+            reads.append(url)
+            if len(reads) == 1:
+                raise URLError("SSL EOF")
+            return [{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        return []
+
+    service = PaginatedGitHubWorkItemService(FakeHistory(), request_json=provider)
+    first = service.pull_request(REPO, 7, include_checks=False)
+    assert first["ok"] and first["file_count"] == 0 and len(reads) == 1
+    assert first["pagination"]["files"]["stop_reason"] == "provider_error"
+    second = service.pull_request(REPO, 7, include_checks=False)
+    assert second["file_count"] == 1 and not second["cache_hit"]
+    assert service.pull_request(REPO, 7, include_checks=False)["cache_hit"]
+    assert len(reads) == 2

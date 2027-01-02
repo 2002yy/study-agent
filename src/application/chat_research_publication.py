@@ -127,10 +127,12 @@ def _official_plan_for(user_input: str) -> Any | None:
 
 
 def _research_intent(route: dict[str, Any]) -> bool:
-    """True when the routed task contract asked for external research."""
+    """Apply the same publication gates to explicit and model-selected research."""
 
     contract = route.get("task_contract")
-    return isinstance(contract, dict) and contract.get("task_intent") == "research"
+    return route.get("research_requested_by_model") is True or (
+        isinstance(contract, dict) and contract.get("task_intent") == "research"
+    )
 
 
 def _official_publication_required(prepared: PreparedChatTurn) -> bool:
@@ -160,7 +162,7 @@ def _tool_read_validation_plan(
 
     from urllib.parse import urlsplit
 
-    from src.web.tool_evidence import evidence_tool_calls
+    from src.web.tool_evidence import evidence_tool_calls, github_thread_text
 
     require_discovery = bool(getattr(trace, "require_discovery", True))
     calls = evidence_tool_calls(
@@ -187,7 +189,17 @@ def _tool_read_validation_plan(
         raw_arguments = call.get("arguments")
         arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
         url = str(result.get("url") or arguments.get("url") or "").strip()
-        body = str(result.get("content") or result.get("readme") or "")
+        if call.get("name") in {"github_issue", "github_pr"}:
+            body = github_thread_text(call)
+        else:
+            body = str(result.get("content") or result.get("readme") or "")
+            if (call.get("name") == "web_read" and result.get("kind") == "video"
+                    and (getattr(trace, "evidence_calls", None) is None or call in admitted)):
+                from src.web.delivered_passages import page_passages
+
+                _, lines = page_passages(result, getattr(trace, "structured_delivery", ()))
+                if lines:
+                    body = "\n".join([*lines, body])
         if not url or not body.strip():
             continue
         rows.append(

@@ -58,6 +58,13 @@ def test_reversed_priority_is_rejected(isolated_policy: Path) -> None:
     assert any("P0 -> P1" in issue for issue in check_policy(isolated_policy))
 
 
+def test_missing_research_intent_policy_is_rejected(isolated_policy: Path) -> None:
+    policy = isolated_policy / "docs/PRODUCT_ITERATION_POLICY.md"
+    heading = "## 复杂任务主动对齐需求（长期用户决定）"
+    policy.write_text(policy.read_text(encoding="utf-8").replace(heading, ""), encoding="utf-8")
+    assert any(heading in issue for issue in check_policy(isolated_policy))
+
+
 def test_missing_ci_enforcement_is_rejected(isolated_policy: Path) -> None:
     workflow = isolated_policy / ".github/workflows/ci.yml"
     workflow.write_text(

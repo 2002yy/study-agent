@@ -293,6 +293,34 @@ def trusted_tool_calls(
     ]
 
 
+def github_thread_text(call: dict[str, Any]) -> str:
+    """Return fetched discussion text only for the exact requested GitHub thread."""
+    kind = {"github_issue": "issues", "github_pr": "pull"}.get(str(call.get("name")))
+    args, result = call.get("arguments"), call.get("result")
+    if not kind or not isinstance(args, dict) or not isinstance(result, dict):
+        return ""
+    if (call.get("cross_task") or result.get("cross_task") or result.get("error")
+            or result.get("ok") is not True or result.get("archive_preview")
+            or result.get("answer_eligible") is False or result.get("read_usable") is False):
+        return ""
+    repo, number = str(result.get("repository") or ""), result.get("number")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII) or type(number) is not int or number < 1:
+        return ""
+    root = f"https://github.com/{repo}".lower()
+    if (str(args.get("repo_url")).rstrip("/").lower() != root or str(args.get("number")) != str(number)
+            or str(result.get("url")).lower() != f"{root}/{kind}/{number}"):
+        return ""
+    bodies = [result.get("body")]
+    comment_fields = ["comments", "issue_comments", "reviews", "review_comments"]
+    if kind == "pull":
+        comment_fields.append("inline_comments")
+    for key in comment_fields:
+        rows = result.get(key)
+        if isinstance(rows, list):
+            bodies.extend(row.get("body") for row in rows if isinstance(row, dict))
+    return "\n\n".join(body for body in bodies if isinstance(body, str) and body.strip())
+
+
 def evidence_tool_calls(
     calls: list[dict[str, Any]],
     *,

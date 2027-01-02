@@ -258,3 +258,83 @@ def test_github_snapshot_and_reader_use_same_query_tokens():
             "api", "src", "main.py", "c", "中文", "v1.2",
         )
         assert tokenize("  ") == ()
+
+
+def test_ranked_blob_requests_overlap_without_reading_past_character_budget(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "3")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_PARALLEL_READS", "3")
+    started_second = Event()
+    requested = []
+
+    def fetch(url, **kwargs):
+        key = url.rsplit("/", 1)[1]
+        requested.append(key)
+        if key == "a":
+            assert started_second.wait(timeout=2), "serialized blob requests"
+        if key == "b":
+            started_second.set()
+        return {"content": key * 80}
+
+    monkeypatch.setattr(github_snapshot, "_request_json", fetch)
+    target = github_snapshot.parse_github_url("https://github.com/openai/example")
+    candidates = [github_snapshot.SnapshotCandidate(k + ".py", k, 80, 1) for k in "abc"]
+    files, used, failures = GitHubRepositorySnapshotter()._read_candidates(
+        target, candidates, ref=COMMIT_SHA,
+        budget=GitHubSnapshotBudget(max_files=3, max_file_chars=80, max_total_chars=81),
+    )
+    assert not failures and sorted(requested) == ["a", "b"]
+    assert [f["content"] for f in files] == ["a" * 80, "b"]
+    assert files[1]["truncated"] and used == 81
+
+
+def test_blob_failure_only_fills_remaining_file_slot(monkeypatch):
+    requested = []
+
+    def fetch(url, **kwargs):
+        key = url.rsplit("/", 1)[1]
+        requested.append(key)
+        if key == "a":
+            raise TimeoutError("first")
+        return {"content": key}
+
+    monkeypatch.setattr(github_snapshot, "_request_json", fetch)
+    target = github_snapshot.parse_github_url("https://github.com/openai/example")
+    candidates = [github_snapshot.SnapshotCandidate(k + ".py", k, 1, 1) for k in "abcd"]
+    files, used, failures = GitHubRepositorySnapshotter()._read_candidates(
+        target, candidates, ref=COMMIT_SHA, budget=GitHubSnapshotBudget(max_files=2),
+    )
+    assert sorted(requested) == ["a", "b", "c"]
+    assert [f["sha"] for f in files] == ["b", "c"] and used == 2
+    assert failures == [{"path": "a.py", "error": "TimeoutError: first"}]
+
+
+def test_rate_limit_respects_host_cap_and_stops_new_batches(monkeypatch):
+    from urllib.error import HTTPError
+
+    monkeypatch.setenv("WEB_TOOL_MAX_PARALLEL_PER_HOST", "2")
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_PARALLEL_READS", "4")
+    requested = []
+
+    def fetch(url, **kwargs):
+        key = url.rsplit("/", 1)[1]
+        requested.append(key)
+        if key == "a":
+            raise HTTPError(url, 403, "limit", {"X-RateLimit-Remaining": "0"}, None)
+        return {"content": key}
+
+    monkeypatch.setattr(github_snapshot, "_request_json", fetch)
+    target = github_snapshot.parse_github_url("https://github.com/openai/example")
+    candidates = [github_snapshot.SnapshotCandidate(k + ".py", k, 1, 1) for k in "abcd"]
+    files, used, failures = GitHubRepositorySnapshotter()._read_candidates(
+        target, candidates, ref=COMMIT_SHA, budget=GitHubSnapshotBudget(),
+    )
+    assert sorted(requested) == ["a", "b"] and failures[0]["path"] == "a.py"
+    assert [f["sha"] for f in files] == ["b"] and used == 1
+    requested.clear()
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_PARALLEL_READS", "1")
+    GitHubRepositorySnapshotter()._read_candidates(
+        target, candidates, ref=COMMIT_SHA, budget=GitHubSnapshotBudget(),
+    )
+    assert requested == ["a"]

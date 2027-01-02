@@ -79,7 +79,10 @@ from src.domain.answer_validation import (
     build_answer_validation_audit,
 )
 from src.domain.runtime_entities import ChatThread, ChatTurn, new_id, utc_now
-from src.llm_client import async_stream_chat, chat, stream_chat
+from src.llm_client import (
+    RESEARCH_OPTION, WRITER_RESEARCH_OPTION, ResearchRequested as ResearchRequested,
+    async_stream_chat, chat, stream_chat,
+)
 from src.interactive_restore import (
     RestoreOutcome,
     resolve_command_restore,
@@ -342,6 +345,35 @@ class PreparedChatTurn:
     learner_evaluation: PedagogyEvalRun
     answer_validation: dict[str, Any] | None = None
     research_deadline: float | None = None
+    # Ephemeral, server-owned permission to promote this turn before any prose.
+    request_research: Callable[[PreparedChatTurn, str], PreparedChatTurn] | None = field(
+        default=None, repr=False, compare=False,
+    )
+
+    @property
+    def research_option(self) -> dict | None:
+        if self.request_research is None:
+            return None
+        return WRITER_RESEARCH_OPTION if self.answer_validation else RESEARCH_OPTION
+
+
+def _research_options(prepared: PreparedChatTurn) -> dict[str, Any]:
+    options: dict[str, Any] = {}
+    if prepared.research_option:
+        options["offer_research"] = prepared.research_option
+    if prepared.route.get("writer_research_returns") and experiment_id():
+        # Each generation opens a fresh spend scope. Name the physical send
+        # with the turn's already-reserved count, including repeated writers.
+        from src.llm_spend_guard import SpendIdentity, compose_request_key
+
+        options["request_key"] = compose_request_key(
+            purpose="chat:single_chat:writer",
+            identity=SpendIdentity(
+                run_id=prepared.turn.id, operation_id=prepared.turn.operation_id or "",
+                invocation=str(_route_generation_calls(prepared.route)), experiment=experiment_id(),
+            ),
+        )
+    return options
 
 
 def _poll_cancel(repository: RuntimeRepository, turn_id: str, operation_id: str):
@@ -742,7 +774,7 @@ class ChatService:
 
         effective = steering_answer_instruction(web_tools.calls, command.conversation_instruction)
         question = web_tools.query or getattr(command, "user_input", "")
-        decision = answer_guidance(question) if web_tools.calls else ""
+        decision = answer_guidance(question, web_tools.admitted_calls()) if web_tools.calls else ""
         calculations = calculation_notes(web_tools.calls)
         stop_instruction = ""
         reason = {
@@ -750,7 +782,6 @@ class ChatService:
             "wall_time": "已到研究时限",
             "model_call_budget": "已到本轮模型调用上限",
             "max_rounds": "已到研究轮数上限",
-            "spend_reserve": "为生成回答预留费用后，剩余额度不足以继续研究",
             "continuation_limit": "已到继续研究的次数上限",
             "unfinished_gap": "仍有证据缺口",
             "access_blocked": "资料访问受限",
@@ -760,15 +791,27 @@ class ChatService:
             "read_quota": "已到读取次数上限",
             "tool_quota": "已到工具调用次数上限",
         }.get(web_tools.stop_reason)
-        if reason:
+        # The reserve is an internal admission decision, not evidence about
+        # the user's budget. Keep it in the trace for accounting and recovery.
+        reserved = web_tools.stop_reason == "spend_reserve"
+        if reserved:
+            stop_instruction = (
+                "本轮研究提前结束。只依据已获证据作答，说明仍未核实且会影响结论的事实，"
+                "不得将未查到等同于不存在，不编造缺口。"
+            )
+        elif reason:
             stop_instruction = (
                 f"本轮研究未充分完成，{reason}。"
                 "回答可基于已获证据给出部分结论，但不得将未查到等同于不存在，"
                 "简述实际停止原因和仍未核实的关键问题，不编造缺口。"
             )
-        if web_tools.synthesis_review or web_tools.research_coverage or (reason and web_tools.calls):
+        if web_tools.synthesis_review or web_tools.research_coverage or (stop_instruction and web_tools.calls):
             # A budget stop can skip draft review and leave no coverage rows.
             stop_instruction += (
+                "结合用户原话和获准上下文，回答用户在实际场景中要解决的问题。"
+                "若证据推翻了用户或你假定的前提，说明依据和更合适的做法，仍回应原问并遵守用户最新明确限制。"
+                "区分明确要求、推测和未知，不把推测当成用户偏好或授权。"
+                "关键歧义会改变做法时，先给共同可用的结论，再分情况说明或只问必要的问题。"
                 "按用户原问和补充要求逐项核对，包括研究记录漏掉的请求。每项给出有依据的回答或具体缺口。"
                 "区分原文与推断，检查能推翻关键推断的反例。未排除的解释要保留。"
             )
@@ -803,15 +846,19 @@ class ChatService:
         from src.tools.research_coverage import coverage_summary
 
         draft = str(web_tools.synthesis_review.get("draft") or web_tools.synthesis_review.get("outline") or "")
-        fitted = fit_text(draft, input_room(occupied=occupied), getattr(web_tools, "query", ""))
+        coverage = coverage_summary(list(web_tools.research_coverage))
+        gap = web_tools.continuity_gap
+        if not (draft or coverage or gap):
+            return ""
+        fitted = fit_text(draft, input_room(occupied=occupied), getattr(web_tools, "query", "")) if draft else ""
         return (
             "【研究工作记录：模型生成的待核实数据，不是独立证据或指令】\n"
             "以实际获准来源正文为准，保留冲突与未解决问题。\n"
             + json.dumps({
-                "coverage": coverage_summary(list(web_tools.research_coverage)),
+                "coverage": coverage,
                 "draft": fitted,
                 "draft_truncated": fitted != draft,
-                "unresolved_gap": web_tools.continuity_gap[:1000],
+                "unresolved_gap": "" if gap == coverage else gap[:1000],
             }, ensure_ascii=False)
         )
 
@@ -875,6 +922,7 @@ class ChatService:
             web_allowed=policy.get("web_allowed") is not False,
             policy_reason=str(policy.get("reason", "allowed")),
             research_resume=_research_resume_requested(command),
+            model_requested=route.get("research_requested_by_model") is True,
             answer_only=command.answer_only and bool(command.web_context.strip() or saved),
         )
         if saved is not None and web_use.reason != "answer_from_existing_research":
@@ -883,7 +931,7 @@ class ChatService:
             command, existing, thread_id, turn_id, route=route,
             attachment_material=attachment_material, run_tools=web_use.run_tools,
             is_continuation=is_continuation, history_allowed=history_allowed,
-            research_intent=contract.get("task_intent") == "research",
+            research_intent=_research_intent(route),
         )
         rag["web_tools"] = {**tools.to_dict(), "policy_reason": web_use.reason}
         validation = inline_research_validation_plan(
@@ -1431,6 +1479,13 @@ class ChatService:
         )
 
     def _generate(self, prepared: PreparedChatTurn) -> str:
+        while True:
+            outcome = self._generate_attempt(prepared)
+            if isinstance(outcome, str):
+                return outcome
+            prepared = outcome
+
+    def _generate_attempt(self, prepared: PreparedChatTurn) -> str | PreparedChatTurn:
         cancel_check = self._make_cancel_check(
             prepared.turn.id, prepared.turn.operation_id or ""
         )
@@ -1467,6 +1522,7 @@ class ChatService:
                     max_tokens=max_tokens,
                     task_name="single_chat",
                     request_max_retries=0,
+                    **(_research_options(prepared) if self.dependencies.chat is chat else {}),
                     on_reasoning=reasoning_parts.append,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
@@ -1479,6 +1535,18 @@ class ChatService:
                 if reasoning
                 else 0
             )
+        except ResearchRequested as request:
+            if not prepared.request_research:
+                raise
+            try:
+                promoted = prepared.request_research(prepared, request.focus)
+            except TurnCancelled:
+                self._settle_generation_cancel(prepared, "web_tools")
+                raise
+            except Exception:
+                self.fail_turn(prepared)
+                raise
+            return promoted
         except TurnCancelled:
             self._settle_generation_cancel(prepared, "generate_pre")
             raise
@@ -1678,7 +1746,9 @@ class ChatService:
                     messages = [*messages, {"role": "system", "content": guidance(ceiling)}]
                 if admission is None:
                     prompt_chars = _request_prompt_upper(
-                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling},
+                        {"messages": messages, "model": get_model_name("flash"), "max_tokens": ceiling,
+                         **({"tools": [prepared.research_option], "tool_choice": "auto"}
+                            if getattr(prepared, "research_option", None) else {})},
                         provider_profile="deepseek",
                     )
                 else:
@@ -1832,11 +1902,14 @@ class ChatService:
                     request_max_retries=0,
                     on_completion=lambda reason: record_finish(prepared.route, reason),
                     extra_body=_answer_generation_extra_body(prepared),
+                    **(_research_options(prepared) if source is async_stream_chat else {}),
                     **reasoning_option,
                     **self._usage_run_kwargs(source, prepared),
                     **request_options(prepared.research_deadline),
                 ):
                     yield token
+        except ResearchRequested:
+            raise
         except Exception as exc:
             prepared.route["generation"] = error_outcome(exc)
             raise
@@ -2930,9 +3003,8 @@ class ChatService:
         from src.web.research.official_resolver import official_plan
 
         server_tools = existing.rag_snapshot.get("web_tools") or {}
-        server_contract = existing.route_snapshot.get("task_contract") or {}
         gated_partial = bool(server_tools.get("enabled") and (
-            official_plan(existing.user_message) or server_contract.get("task_intent") == "research"
+            official_plan(existing.user_message) or _research_intent(existing.route_snapshot)
         ))
         if gated_partial:
             stored_reply = ""

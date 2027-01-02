@@ -23,6 +23,23 @@ function progress(overrides: Partial<ChatResearchProgress> = {}): ChatResearchPr
 }
 
 describe("AnswerProgress research opening", () => {
+  it("shows only the current public understanding as plain text before the answer", () => {
+    const view = (text?: string | null, hasContent = false, status: ChatResearchProgress["status"] = "running") =>
+      <AnswerProgress hasContent={hasContent} progress={progress({ task_understanding: text, status })} />;
+    const { container, rerender } = render(view());
+    expect(screen.queryByLabelText("我对需求的理解")).toBeNull();
+    rerender(view("你要对比 <b>性能</b>，是否考虑购买还不确定。"));
+    expect(screen.getByLabelText("我对需求的理解")).toHaveTextContent("<b>性能</b>");
+    expect(container.querySelector("b")).toBeNull();
+    rerender(view("只比较兼容性。"));
+    expect(screen.getByLabelText("我对需求的理解")).toHaveTextContent("只比较兼容性。");
+    expect(screen.queryByText(/购买/)).toBeNull();
+    for (const next of [view(null), view("旧理解", true), view("旧理解", false, "cancelled")]) {
+      rerender(next);
+      expect(screen.queryByLabelText("我对需求的理解")).toBeNull();
+    }
+  });
+
   it("shows provisional synthesis while keeping its original quotes available on demand", () => {
     const { container, rerender } = render(<AnswerProgress hasContent={false} progress={progress({
       read_count: 1,

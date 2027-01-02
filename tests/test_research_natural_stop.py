@@ -50,7 +50,7 @@ def test_recall_advice_does_not_block_a_targeted_recheck_or_force_another_turn(m
     autonomous_agent(loop).resolve("Research benchmark latency", research_intent=True)
     state = loop.kwargs[0]["state_provider"]
     recall = dict(name="research_recall", result=dict(ok=True, read_id="R01", offset=0, end_offset=12))
-    assert "No need to reload" in state([recall], 2)
+    assert "No need to reload" not in state([recall], 2)
     assert "No need to reload" not in state([recall, dict(name="web_search", result={})], 3)
     trace, stop = run(
         monkeypatch,
@@ -77,11 +77,24 @@ def test_supported_negative_and_explicit_unknown_are_not_requests_to_search(monk
     assert trace.synthesis_review["draft"] == draft and not trace.continuity_gap
 
 
-def test_natural_stop_with_an_open_question_can_resume_and_finish(monkeypatch):
+@pytest.mark.parametrize("status", ["open", "conflicting", "blocked"])
+def test_unresolved_notes_do_not_veto_a_qualified_answer(monkeypatch, status):
+    note = NOTE + " The cause remains unknown."
+    trace, stop = run(
+        monkeypatch,
+        _coverage_call(_claim("cause", status, next_route="check original reports")),
+        _text_only(note),
+    )
+    assert stop["synthesis_ready"] and trace.model_calls == 3
+    assert trace.synthesis_review["draft"] == note
+    assert trace.research_coverage[0]["status"] == status
+
+
+def test_model_requests_more_evidence_and_finishes(monkeypatch):
     trace, stop = run(
         monkeypatch,
         _coverage_call(_claim("latency", "open", next_route="read benchmark")),
-        _text_only("The product description explains the setup."),
+        _text_only("RESEARCH_NEXT: read the benchmark."),
         _tool_call("web_read", '{"url":"https://example.org/benchmark"}'),
         _coverage_call(_claim("latency", "supported", ["R02"])),
         _text_only("20 ms according to https://example.org/benchmark"),

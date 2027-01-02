@@ -284,7 +284,7 @@ def test_an_empty_reply_keeps_its_finish_reason(monkeypatch):
     assert stop["finish_reason"] == "length"
 
 
-def test_planner_disables_thinking_when_the_provider_supports_it(monkeypatch):
+def test_deepseek_tool_loop_enables_thinking(monkeypatch):
     completions = FakeCompletions([_message()])
 
     _run(
@@ -294,7 +294,7 @@ def test_planner_disables_thinking_when_the_provider_supports_it(monkeypatch):
         provider_profile="deepseek",
     )
 
-    assert completions.requests[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert completions.requests[0]["extra_body"] == {"thinking": {"type": "enabled"}}
 
 
 def test_planner_keeps_the_default_transport_for_other_providers(monkeypatch):
@@ -429,3 +429,30 @@ def test_tool_result_projection_keeps_resolved_entries_and_prior_history():
         item["result"] for item in evidence[1:]
     ]
     assert transcript[1]["tool_calls"][1]["function"]["arguments"] == "[]"
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_incomplete_batch_does_not_dispatch_valid_prefix_or_default_arguments(monkeypatch, finish):
+    incomplete = _tool_call("c2", "web_read")
+    incomplete.function.arguments = ""
+    response = _message([_tool_call(), incomplete])
+    response.choices[0].finish_reason = finish
+    completions = FakeCompletions([response])
+    stop = {}
+    result = _run(monkeypatch, completions, lambda *_: pytest.fail("unexpected send"),
+                  task_name="autonomous_research", stop_state=stop)
+    assert result == [] and len(completions.requests) == 1
+    assert stop["finish_reason"] == finish
+    assert stop["reason"] == ("access_blocked" if finish == "content_filter" else "unfinished_gap")
+
+
+def test_incomplete_batch_does_not_overrun_decision_limit(monkeypatch):
+    response = _message([_tool_call()])
+    response.choices[0].finish_reason = "length"
+    completions = FakeCompletions([response])
+    stop = {}
+    result = _run(monkeypatch, completions, lambda *_: pytest.fail("partial call"),
+                  task_name="autonomous_research", stop_state=stop, max_model_calls=1,
+                  completion_check=lambda *_: "retry")
+    assert not result and len(completions.requests) == 1
+    assert stop["reason"] == "model_call_budget" and "No tool" in stop["completion_gap"]

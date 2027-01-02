@@ -13,7 +13,7 @@ import json
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -27,7 +27,7 @@ from src.tools.research_structured import StructuredArchive
 from src.tools.research_visual import VisualWorkspace
 from src.tools.research_video_timeline import VideoTimeline
 from src.tools.research_local_vision import LocalVisionWorker
-from src.tools.research_coverage import ResearchCoverage, coverage_summary
+from src.tools.research_coverage import MAX_UNDERSTANDING_CHARS, ResearchCoverage, coverage_summary
 from src.tools.web_agent import _env_flag, _env_int
 
 @dataclass(frozen=True)
@@ -176,6 +176,7 @@ class AutonomousToolBudget:
         self._coverage = ResearchCoverage()
         self._catalog = ResearchCatalog(question)
         self._structured = StructuredArchive()
+        self._question = question
         self.visual = VisualWorkspace()
         self._video_timeline = VideoTimeline()
         self.local_vision = LocalVisionWorker(None)
@@ -184,6 +185,7 @@ class AutonomousToolBudget:
         self.cancel_requested: Callable[[], bool] = lambda: False
         self._skipped_reads: list[dict[str, Any]] = []
         self._tasks: list[dict[str, str]] = []
+        self._task_understanding = ""
 
     @staticmethod
     def _query_key(arguments: dict[str, Any]) -> str:
@@ -508,11 +510,18 @@ class AutonomousToolBudget:
         with self._lock:
             return self._coverage.reviewed(known_refs)
 
+    def clear_task_understanding(self) -> None:
+        with self._lock:
+            self._task_understanding = ""
+
     def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             result = self._coverage.update(arguments.get("items"))
             if not result.get("ok"):
                 return result
+            public = arguments.get("understanding")
+            if arguments.get("items") and isinstance(public, str) and len(public) <= MAX_UNDERSTANDING_CHARS:
+                self._task_understanding = public.strip()
             items = self._coverage.snapshot()
         try:
             offset = max(0, int(arguments.get("offset") or 0))
@@ -739,6 +748,7 @@ class AutonomousToolBudget:
                 )
             return {
                 "tasks": [dict(task) for task in self._tasks],
+                **({"task_understanding": self._task_understanding} if self._task_understanding else {}),
                 "coverage": self._coverage.snapshot(),
                 "sources": sources,
                 "source_count": len(index),
@@ -834,13 +844,15 @@ class AutonomousToolBudget:
             body = str(chosen.get("content") or "")
             needle = anchor or query
             start = offset if offset is not None else 0
+            match_offset = None
             if offset is None and needle and body:
                 # Search original text; casefolding can change character offsets.
                 import re
 
                 match = re.search(re.escape(needle), body, re.IGNORECASE)
                 if match:
-                    start = max(0, match.start() - 200)
+                    match_offset = match.start()
+                    start = max(0, match_offset - 200)
             rid = chosen["read_id"]
             if start >= len(body):
                 return {"ok": False, "status": "end_of_read", "read_id": rid,
@@ -852,7 +864,9 @@ class AutonomousToolBudget:
                 if needle:
                     max_chars = min(max_chars, 800)
                 elif rid in self._recalled:
-                    start = self._passages.pins.get(rid, self._recalled[rid])
+                    # A pinned offset can redirect the next read once. Then
+                    # advance the cursor independently of the cached excerpt.
+                    start = self._recalled[rid]
                     max_chars = min(max_chars, 500)
             end = min(len(body), start + max_chars)
             if room is not None:
@@ -876,6 +890,8 @@ class AutonomousToolBudget:
             self._recalled[rid] = end if end < len(body) else self._passages.focus(rid, start)
             if arguments.get("keep") is True and not chosen["cross_task"]:
                 self._passages.pin(rid, start)
+                if explicit_offset is not None:
+                    self._recalled[rid] = start
             return {
                 "ok": True,
                 "kind": "recall",
@@ -890,6 +906,7 @@ class AutonomousToolBudget:
                    if len(preview) < len(reads) else {}),
                 "content": body[start:end],
                 "offset": start,
+                **({"match_offset": match_offset} if match_offset is not None and start <= match_offset < end else {}),
                 "end_offset": end,
                 "stored_chars": len(body),
                 "next_offset": end if end < len(body) else None,
@@ -949,6 +966,13 @@ class AutonomousToolBudget:
     def local_vision_calls(self) -> int:
         with self._lock:
             return self._local_vision_calls
+
+    def limit_model_calls(self, ceiling: int | None) -> None:
+        """A returning writer may have used some of the shared turn limit."""
+        if ceiling is not None and (
+            self._budget.max_model_calls is None or ceiling < self._budget.max_model_calls
+        ):
+            self._budget = replace(self._budget, max_model_calls=ceiling)
 
     def _local_vision_has_room(self) -> bool:
         # Leave one planner call to interpret the worker result. The local
@@ -1190,7 +1214,9 @@ class AutonomousToolBudget:
                     self._catalog.record(name, arguments, result)
                     self._video_timeline.record(name, result)
                     if name.startswith("github_"):
-                        result = self._structured.preview(self._structured.record(name, arguments, result))
+                        result = self._structured.preview(
+                            self._structured.record(name, arguments, result), question=self._question,
+                        )
             return result
         finally:
             with self._lock:

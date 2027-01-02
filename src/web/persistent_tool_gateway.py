@@ -48,8 +48,12 @@ class PersistentGeneralWebGateway(GeneralWebGateway):
             repo_url,
             query,
             top_k=max(1, min(max_results, 20)),
+            # The research loop exposes github_checks for explicit CI reads.
+            include_ci=False,
         )
-        if local.get("ok") is True and int(local.get("result_count") or 0) > 0:
+        if local.get("ok") is True and (
+            int(local.get("result_count") or 0) > 0 or local.get("cache_mode") == "partial"
+        ):
             return local
         remote = super().github_search(repo_url, query, max_results=max_results)
         if remote.get("ok") is True:

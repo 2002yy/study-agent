@@ -203,3 +203,84 @@ def test_tight_last_review_keeps_exact_new_recall_and_answer_reserve(monkeypatch
     shape["model"] = "deepseek-flash"
     size = serialized_request_chars([shape]) + TRANSPORT_REQUEST_OVERHEAD_CHARS
     assert reservation_cny(prompt_chars=size, max_tokens=current["max_tokens"], attempts=1) <= 0.05
+
+
+@pytest.mark.parametrize("archive_available", [False, True])
+def test_tight_review_uses_existing_github_archive_without_borrowing_from_writer(monkeypatch, archive_available):
+    from src import llm_client as lc
+    from src.llm_spend_guard import reservation_cny
+    from src.tools.research_structured import StructuredArchive
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    archive = StructuredArchive()
+    pr = archive.record("github_pr", {}, {
+        "ok": True, "repository": "example/client", "number": 7, "body": "说明" * 4200,
+        "changed_files": 1, "file_count": 0, "provider_status": "partial",
+    })
+    results = [pr, {"ok": True, "content": "latest evidence", "read_id": "R02"}]
+    requests = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        calls = []
+        if len(requests) <= 2:
+            name = ("github_pr", "web_read")[len(requests) - 1]
+            calls = [N(id="t", function=N(name=name, arguments="{}"))]
+        return N(choices=[N(finish_reason="tool_calls" if calls else "stop",
+                            message=N(content="", reasoning_content="kept", tool_calls=calls))])
+
+    monkeypatch.setattr(lc, "get_client", lambda **kw: N(chat=N(completions=N(create=create))))
+    monkeypatch.setattr(lc, "get_model_name", lambda *a, **kw: "deepseek-flash")
+    monkeypatch.setattr(lc, "_build_request_kwargs", lambda **kw: kw)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: 0.25 if len(requests) == 2 else 0.60)
+    monkeypatch.setattr("src.llm_spend_guard._pricing", lambda: (2, 8))
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    names = ["github_pr", "web_read"] + (["research_result"] if archive_available else [])
+    stop = {}
+    rows = lc.run_tool_loop(
+        [{"role": "user", "content": "research"}], task_name="autonomous_research",
+        tools=[{"type": "function", "function": {"name": n}} for n in names],
+        execute_tool=lambda *_: results[len(requests) - 1], max_rounds=3, spend_reserve_cny=.20,
+        stop_state=stop,
+    )
+    assert [row["result"] for row in rows] == results
+    if not archive_available:
+        assert len(requests) == 2 and stop["reason"] == "spend_reserve"
+        return
+    assert len(requests) == 3
+    request = requests[-1]
+    prev, last = [json.loads(m["content"]) for m in request["messages"] if m["role"] == "tool"]
+    assert last == results[1] and prev["archive_id"] == pr["archive_id"]
+    assert prev["file_count"] == 0 and prev["changed_files"] == 1
+    assert archive.hydrate(prev)["body"] == pr["body"]
+    assert [m["reasoning_content"] for m in request["messages"] if m["role"] == "assistant"] == ["kept"] * 2
+    shape = {k: request[k] for k in ("messages", "tools", "extra_body")}
+    shape["model"] = "deepseek-flash"
+    size = serialized_request_chars([shape]) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert reservation_cny(prompt_chars=size, max_tokens=request["max_tokens"], attempts=1) <= 0.05
+
+
+def test_compaction_keeps_github_origin_and_partial_file_status():
+    from src.llm_context import compress_working_context
+
+    meta = dict(ok=True, repository="example/pkg", number=5, provider_status="partial",
+                changed_files=1, file_count=0, files_stop_reason="provider_error", archive_preview=True,
+                archive_id="G" + "a" * 20)
+    old = pair(1, {**meta, "fields": {"body": {"preview": "proposal" * 200}}}, "github_pr")
+    page = pair(2, dict(ok=True, kind="research_result", result_id=meta["archive_id"],
+                        path="/issue_comments/4/body", text="answer" * 200), "research_result")
+    latest = pair(3, {**meta, "fields": {"body": {"preview": "final changes"}}}, "github_pr")
+    wire = old + page + latest
+    compress_working_context(wire, completed_rounds=3, keep_rounds=1, budget=10)
+    assert json.loads(wire[1]["content"]).items() >= meta.items()
+    compressed = json.loads(wire[3]["content"])
+    assert compressed["path"] == "/issue_comments/4/body" and compressed["result_id"] == meta["archive_id"]
+    assert "final changes" in wire[-1]["content"]
+
+
+@pytest.mark.parametrize("extra", [{"archive_id": "bad"}, {"cross_task": True},
+                                   {"answer_eligible": False}, {"error": "failed"}])
+def test_review_never_replaces_unavailable_github_material_with_a_recall_link(extra):
+    first = {"ok": True, "archive_id": "G" + "a" * 20, "body": "text" * 1000, **extra}
+    wire = pair(1, first, "github_issue") + pair(2, {"ok": True}, "web_read")
+    assert compact_review_history(wire, catalog=True, compact_pages=True, archive=True) == wire

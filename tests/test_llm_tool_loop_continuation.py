@@ -507,41 +507,44 @@ def test_route_signatures_ignore_duplicate_and_irrelevant_query_variations():
     assert len(research_route_signatures([first, independent, found])) == 3
 
 
-def test_repeated_effective_requests_stop_without_spending_the_hard_budget(monkeypatch):
+def test_repeated_requests_keep_deduplication_until_the_total_call_limit(monkeypatch):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
+    monkeypatch.setenv("WEB_AUTONOMOUS_MAX_MODEL_CALLS", "9")
+    sent = []
     client = _Client([_tool_call(arguments='{"query":"same route"}') for _ in range(12)])
     _install(monkeypatch, client)
 
     class Gateway:
         def search_detailed(self, query, **kwargs):
+            sent.append(query)
             return {"status": "empty", "results": []}
 
     service = FakeService()
     agent = PersistentWebToolAgent(gateway=Gateway(), research_service=service, run_loop=run_tool_loop)
     trace = agent.resolve("Research benchmark latency", research_intent=True)
 
-    assert trace.stop_reason == "repeated_routes"
-    assert client.calls == 7
-    assert "Repeated effective retrieval routes" in trace.continuity_gap
-    advice = str(client.requests[2]["messages"])
-    assert "status='unread'" in advice and "research_find" in advice
-    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] == 6
+    assert trace.stop_reason == "max_rounds" and client.calls == 9
+    assert sent == ["same route"]
+    assert "Repeated effective retrieval routes" not in str(client.requests[-1]["messages"])
+    assert service.traces[-1][1]["continuity"]["research_stop"]["repeated_rounds"] >= 6
 
 
-def test_repeating_local_lookups_uses_existing_stall_boundary(monkeypatch):
+def test_model_can_change_course_after_repeated_local_lookups(monkeypatch):
     from src.tools.persistent_web_agent import PersistentWebToolAgent
     from tests.support.autonomous import FakeService
 
-    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(12)])
+    client = _Client([_tool_call("research_find", '{"query":"missing phrase"}') for _ in range(8)] + [
+        _text_only("RESEARCH_BLOCKED: routes_exhausted no relevant discussion available"),
+    ])
     _install(monkeypatch, client)
     service = FakeService()
     agent = PersistentWebToolAgent(gateway=object(), research_service=service, run_loop=run_tool_loop)
     trace = agent.resolve("Research a missing phrase", research_intent=True)
 
-    assert trace.stop_reason == "repeated_routes" and client.calls == 7
-    assert "No new matches from local lookup" in str(client.requests[2]["messages"])
+    assert trace.stop_reason == "routes_exhausted" and client.calls == 9
+    assert "No new matches from local lookup" not in str(client.requests[2]["messages"])
     assert not service.traces[-1][1]["continuity"]["research_stop"]["model_declared_sufficient"]
 
 
@@ -563,7 +566,7 @@ def test_new_local_match_pages_and_changed_results_are_progress():
     assert len(research_route_signatures(calls)) == 4
 
 
-def test_long_research_state_retains_latest_read_and_next_action():
+def test_long_research_state_retains_latest_read_without_choosing_next_action():
     from src.tools.web_agent import build_research_state
 
     searches = [
@@ -579,7 +582,7 @@ def test_long_research_state_retains_latest_read_and_next_action():
     state = build_research_state(evidence, next_round=50, max_rounds=96)
     assert "S99 R99" in state
     assert "48 searches" in state
-    assert "next:" in state
+    assert "next:" not in state
 
 
 def _coverage_call(*items):
@@ -868,3 +871,110 @@ def test_price_conflict_survives_autonomous_loop_compression_for_the_next_decisi
     assert any("cached_passage" in item and "18.88" in item for item in sent)
     assert any("cached_passage" in item and "16.88" in item for item in sent)
     assert any(t["function"]["name"] == "web_search" for t in client.requests[-1]["tools"])
+
+
+@pytest.mark.parametrize("room,expected_calls", [(0.001, 2), (0.027, 3), (0.30, 3)])
+def test_prior_page_cannot_crowd_out_review_of_the_latest_counterexample(monkeypatch, room, expected_calls):
+    import json
+
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+    from src.web.semantic_admission import TRANSPORT_REQUEST_OVERHEAD_CHARS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    urls = ["https://lab.example.org/old", "https://lab.example.org/revision"]
+    client = _Client([_tool_call("web_read", json.dumps({"url": url})) for url in urls]
+                     + [_text_only("stop")])
+    _install(monkeypatch, client)
+    reserve = .20
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny",
+                        lambda: .60 if client.calls < 2 else reserve + room)
+    pages = ["上版报告" * 1500, "更正：" + "实验条件" * 30 + "原数据不适用于新版。"]
+
+    def execute(name, args):
+        i = urls.index(args["url"])
+        return dict(ok=True, read_id=f"R0{i+1}", url=urls[i], content=pages[i])
+
+    stop = {}
+    evidence = run_tool_loop(
+        [{"role": "user", "content": "比较两个版本的实测条件"}],
+        tools=[{"type": "function", "function": {"name": "web_read", "parameters": {}}}],
+        execute_tool=execute, context_budget=60000, task_name="autonomous_research",
+        spend_reserve_cny=reserve, stop_state=stop, timeout=1.0,
+    )
+    assert [row["result"]["content"] for row in evidence] == pages
+    assert client.calls == expected_calls
+    if expected_calls == 2:
+        assert stop["reason"] == "spend_reserve"
+        return
+
+    req = client.requests[-1]
+    old, new = [json.loads(row["content"]) for row in req["messages"] if row["role"] == "tool"]
+    assert old["read_id"] == "R01" and new["content"] == pages[1]
+    if room < .1:
+        assert old["excerpt"] == pages[0][:240] and "content" not in old
+        assert "R01=0:240" in str(req["messages"])
+    else:
+        assert old["content"] == pages[0]
+    shape = {key: req.get(key) for key in ("messages", "tools", "model", "extra_body")}
+    size = _request_prompt_upper(shape, provider_profile=None) + TRANSPORT_REQUEST_OVERHEAD_CHARS
+    assert reservation_cny(prompt_chars=size, max_tokens=req["max_tokens"], attempts=1) <= room
+
+
+@pytest.mark.parametrize("room", [0.00005, 0.008, 0.010])
+def test_short_review_prices_complete_text_request_without_eating_reserve(monkeypatch, room):
+    from src.llm_client import _request_prompt_upper
+    from src.llm_spend_guard import reservation_cny
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setenv("LLM_SPEND_INPUT_CNY_PER_MTOK", "2")
+    monkeypatch.setenv("LLM_SPEND_OUTPUT_CNY_PER_MTOK", "8")
+    client = _Client([_tool_call(), _text_only("done")])
+    _install(monkeypatch, client)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny",
+                        lambda: .20 + room if client.calls else .80)
+    stop = {}
+    run_tool_loop(
+        [{"role": "user", "content": "核实 Linux 版本的更正"}], tools=_tools(),
+        execute_tool=lambda *_: {"status": "ok", "results": []},
+        task_name="autonomous_research", spend_reserve_cny=.20, request_max_retries=0,
+        stop_state=stop, timeout=1.0, max_rounds=2,
+    )
+    if room < .001:
+        assert client.calls == 1 and stop["reason"] == "spend_reserve"
+        return
+    assert client.calls == 2
+    sent = client.requests[-1]
+    size = _request_prompt_upper(sent, provider_profile=None)
+    cost = reservation_cny(prompt_chars=size, max_tokens=sent["max_tokens"], attempts=1)
+    assert cost <= room and sent["max_tokens"] >= 512
+    assert 0 <= room - cost < .00015
+
+
+def test_failed_or_unaffordable_repricing_still_protects_the_writer(monkeypatch):
+    from src import llm_client as lc
+    from src.performance_budget import FLASH_MAX_OUTPUT_TOKENS
+
+    monkeypatch.setenv("LLM_PROVIDER_PROFILE", "deepseek")
+    monkeypatch.setattr("src.llm_spend_guard._pricing", lambda: (2, 8))
+    client = _Client([_tool_call()])
+    _install(monkeypatch, client)
+    monkeypatch.setattr("src.llm_spend_guard.remaining_budget_cny", lambda: .208 if client.calls else .8)
+    build = lc._request_payload
+    priced = []
+
+    def simulate_failure(**kwargs):
+        if kwargs["max_tokens"] == FLASH_MAX_OUTPUT_TOKENS:
+            priced.append(True)
+            raise ValueError("cannot assemble preview")
+        return build(**kwargs)
+
+    monkeypatch.setattr(lc, "_request_payload", simulate_failure)
+    stop = {}
+    run_tool_loop(
+        [{"role": "user", "content": "review"}], tools=_tools(), execute_tool=lambda *_: {"ok": True},
+        task_name="autonomous_research", spend_reserve_cny=.2, request_max_retries=0, stop_state=stop, timeout=1.0,
+    )
+    assert priced and client.calls == 1 and stop["reason"] == "spend_reserve"

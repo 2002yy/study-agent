@@ -29,6 +29,7 @@ from src.application import draft_completion
 from src.infrastructure.sqlite.spend_ledger import SpendLedgerConflict
 from src.application.chat_service import (
     ChatService,
+    ResearchRequested,
     TurnCancelled,
     answer_validation_active,
 )
@@ -204,7 +205,6 @@ async def chat_stream_endpoint(
     )
 
     async def events() -> AsyncIterator[str]:
-        prepared = None
         prepare_task = asyncio.create_task(
             asyncio.to_thread(service.start_turn, command)
         )
@@ -359,27 +359,60 @@ async def chat_stream_endpoint(
                 if preview and not buffered_validation:
                     reply_parts.append(preview)
                     yield sse_event("token", {"text": preview})
-            async for kind, payload in _stream_events_until_disconnected(
-                stream,
-                None if finish_on_disconnect else http_request,
-                reasoning_queue=reasoning_queue,
-                cancel_poll=cancel_poll,
-            ):
-                if kind == "reasoning":
-                    # Display-only stream stored beside the turn for reload; it
-                    # never enters the candidate answer, citations or gate.
-                    if reasoning_started_at is None:
-                        reasoning_started_at = time.monotonic()
-                    reasoning_parts.append(payload)
-                    yield sse_event("reasoning", {"text": payload})
-                    continue
-                if reasoning_started_at is not None and reasoning_ms == 0:
-                    reasoning_ms = max(
-                        1, int((time.monotonic() - reasoning_started_at) * 1000)
-                    )
-                reply_parts.append(payload)
-                if not buffered_validation:
-                    yield sse_event("token", {"text": payload})
+            while True:
+                try:
+                    async for kind, payload in _stream_events_until_disconnected(
+                        stream,
+                        None if finish_on_disconnect else http_request,
+                        reasoning_queue=reasoning_queue,
+                        cancel_poll=cancel_poll,
+                    ):
+                        if kind == "reasoning":
+                            # Display-only stream stored beside the turn for reload; it
+                            # never enters the candidate answer, citations or gate.
+                            if reasoning_started_at is None:
+                                reasoning_started_at = time.monotonic()
+                            reasoning_parts.append(payload)
+                            yield sse_event("reasoning", {"text": payload})
+                            continue
+                        if reasoning_started_at is not None and reasoning_ms == 0:
+                            reasoning_ms = max(
+                                1, int((time.monotonic() - reasoning_started_at) * 1000)
+                            )
+                        reply_parts.append(payload)
+                        if not buffered_validation:
+                            yield sse_event("token", {"text": payload})
+
+                    break
+                except ResearchRequested as request:
+                    # A return to research must precede any answer text.
+                    if reply_parts or not prepared.request_research:
+                        raise
+                    switch = asyncio.create_task(asyncio.to_thread(prepared.request_research, prepared, request.focus))
+                    try:
+                        while not switch.done():
+                            if cancel_poll and cancel_poll():
+                                raise _TurnCancelled(cancel_poll.turn_id, cancel_poll.operation_id)
+                            if not finish_on_disconnect and await http_request.is_disconnected():
+                                raise _ClientDisconnected
+                            for frame in await progress(effective_turn_id):
+                                yield frame
+                            await asyncio.wait({switch}, timeout=0.3)
+                        prepared = switch.result()
+                        for frame in await progress(effective_turn_id):
+                            yield frame
+                    except TurnCancelled as exc:
+                        raise _TurnCancelled(exc.turn_id, exc.operation_id) from None
+                    except (_ClientDisconnected, _TurnCancelled, asyncio.CancelledError, GeneratorExit):
+                        _settle_disconnected_preparation(switch, service)
+                        await asyncio.to_thread(
+                            research_service.cancel_owned_by_turn, effective_turn_id, wait_seconds=1.0,
+                        )
+                        raise
+                    buffered_validation = answer_validation_active(prepared)
+                    yield sse_event("route", prepared.route)
+                    yield sse_event("rag", prepared.rag)
+                    stream = service.stream_async(prepared, on_reasoning=reasoning_queue.put_nowait)
 
             # A provider stream may end without yielding when cancellation won
             # the generation-start CAS. Durable cancellation outranks the
@@ -593,6 +626,8 @@ def _trace_progress(context: dict[str, Any]) -> dict[str, Any]:
 
 
 def _research_progress(run: Any) -> dict[str, Any]:
+    from src.tools.research_coverage import MAX_UNDERSTANDING_CHARS
+
     deep = {}
     active_metrics = {}
     active_brief = {}
@@ -636,7 +671,18 @@ def _research_progress(run: Any) -> dict[str, Any]:
     )
     trace = _trace_progress(context if isinstance(context, dict) else {})
     stage = run.stage
+    understanding = None
     if run.status in {"pending", "running"}:
+        # Only the public note, never the coverage ledger or private reasoning.
+        state = context.get("continuity") if isinstance(context, dict) else None
+        public = state.get("task_understanding") if isinstance(state, dict) else None
+        steering = deep.get("steering") or []
+        if (
+            isinstance(public, str) and 0 < len(public) <= MAX_UNDERSTANDING_CHARS
+            and isinstance(steering, list)
+            and all(isinstance(row, dict) and row.get("delivered_in_round") for row in steering)
+        ):
+            understanding = public
         if trace["read_ok"] or trace["read_failed"]:
             stage = "reading"
         elif trace["search_count"]:
@@ -663,6 +709,7 @@ def _research_progress(run: Any) -> dict[str, Any]:
         "version": run.version,
         # Research opening ("研究开场"): optional; legacy clients ignore it.
         "approach": approach,
+        "task_understanding": understanding,
         # G18 deep-research journey fields.
         "round": int(deep.get("round_index") or 0) or None,
         "notes_count": max(len(notes), trace["read_ok"]),

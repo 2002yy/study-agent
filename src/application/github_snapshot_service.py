@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.domain.runtime_entities import RagRun
 from src.env_config import env_int as _env_int
 from src.application.github_source_evidence import (
     match_line_range,
@@ -14,7 +15,7 @@ from src.repositories.github_snapshot_repository import GitHubSnapshotRepository
 from src.web.evidence_pinning import pin_evidence_refs
 from src.web.github_code_index import GitHubCodeIndex
 from src.web.github_paginated_checks import PaginatedGitHubChecksService
-from src.web.github_reader import _query_tokens as _tokens, parse_github_url
+from src.web.github_reader import GitHubTarget, _query_tokens as _tokens, parse_github_url
 from src.web.github_snapshot import GitHubRepositorySnapshotter
 from src.web.github_structure import RepositoryStructureIndex, evidence_for_range
 
@@ -84,6 +85,20 @@ class GitHubSnapshotService:
         self._indexes: dict[str, GitHubCodeIndex] = {}
         self._structure_indexes: dict[str, RepositoryStructureIndex] = {}
 
+    def _recover(self, target: GitHubTarget, run: RagRun) -> RagRun:
+        recover = getattr(self.snapshotter, "recover_files", None)
+        if not run.result.get("read_failures") or not callable(recover):
+            return run
+        updated = recover(target, run.result)
+        if updated is None:
+            return run
+        # Old evidence still points to the original run and must remain stable.
+        new = self.repository.create({**run.request, "force_refresh": False})
+        return self.repository.complete(new.id, {
+            **updated, "snapshot_run_id": new.id, "reused_snapshot_id": run.id,
+            "cache_hit": False, "cache_mode": "recovered",
+        })
+
     def snapshot(
         self,
         repo_url: str,
@@ -115,6 +130,9 @@ class GitHubSnapshotService:
                 max_age_seconds=ttl,
             )
             if exact is not None and _is_pinned(dict(exact.result)):
+                recovered = self._recover(target, exact)
+                if recovered.id != exact.id:
+                    return dict(recovered.result)
                 return {
                     **dict(exact.result),
                     "snapshot_run_id": exact.id,
@@ -132,28 +150,32 @@ class GitHubSnapshotService:
                 and focused_query
                 and _is_pinned(dict(previous.result))
             ):
-                files = _followup_subset(
-                    previous.result,
-                    query=focused_query,
-                    max_files=_env_int(
-                        "GITHUB_SNAPSHOT_FOLLOWUP_MAX_FILES",
-                        12,
-                        minimum=1,
-                        maximum=50,
-                    ),
+                limit = _env_int(
+                    "GITHUB_SNAPSHOT_FOLLOWUP_MAX_FILES", 12, minimum=1, maximum=50,
                 )
-                if files:
+                files = _followup_subset(previous.result, query=focused_query, max_files=limit)
+                failures = previous.result.get("read_failures") or []
+                missing_match = _followup_subset({"files": failures}, query=focused_query, max_files=1)
+                recovered = previous
+                if missing_match:
+                    recovered = self._recover(target, previous)
+                    files = _followup_subset(recovered.result, query=focused_query, max_files=limit)
+                if files or missing_match:
+                    # A failed path is still a match for this revision. Preserve
+                    # its gap instead of resolving the branch a second time.
+                    mode = "followup_subset" if files else "partial"
+                    files = files or recovered.result["files"][:limit]
                     return {
-                        **dict(previous.result),
+                        **dict(recovered.result),
                         "query": focused_query,
                         "files": files,
                         "file_count": len(files),
                         "used_chars": sum(
                             len(str(item.get("content") or "")) for item in files
                         ),
-                        "snapshot_run_id": previous.id,
-                        "cache_hit": True,
-                        "cache_mode": "followup_subset",
+                        "snapshot_run_id": recovered.id,
+                        "cache_hit": recovered.id == previous.id,
+                        "cache_mode": mode,
                         "reused_snapshot_id": previous.id,
                     }
 
@@ -327,6 +349,7 @@ class GitHubSnapshotService:
             enriched_results.append(pin_evidence_refs(result, snapshot))
         searched = {**searched, "results": enriched_results}
         ci = self._commit_ci(repo_url, snapshot, include_ci=include_ci)
+        failures = snapshot.get("read_failures") or []
         return {
             "ok": True,
             "mode": "local_snapshot_hybrid_structured",
@@ -338,6 +361,8 @@ class GitHubSnapshotService:
             "snapshot_run_id": str(snapshot.get("snapshot_run_id") or ""),
             "cache_hit": bool(snapshot.get("cache_hit")),
             "cache_mode": str(snapshot.get("cache_mode") or ""),
+            "read_failure_count": len(failures),
+            "unread_paths": [item["path"] for item in failures[:8]],
             "structure": structure.stats(),
             "ci_association": ci,
             **searched,

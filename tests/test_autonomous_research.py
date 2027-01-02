@@ -240,7 +240,7 @@ def test_access_warning_allows_fresh_routes_and_clears_after_success(monkeypatch
         calls.append({"name": "web_read", "arguments": {"url": f"https://example.org/{i}"},
                       "result": {"ok": False, "error": "unsafe_or_empty_url"}})
         state = callbacks["state_provider"](calls, i + 2)
-        assert callbacks["round_stop_check"]() is None
+        assert not callbacks.get("round_stop_check")
     assert "8 consecutive page reads failed" in state
     calls.append({"name": "web_read", "arguments": {"url": "https://other.org/"},
                   "result": {"ok": True, "content": "Article body" * 30}})

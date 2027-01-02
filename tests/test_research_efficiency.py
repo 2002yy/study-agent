@@ -143,3 +143,15 @@ def test_tight_input_prefers_bodies_and_preserves_candidate_identity_and_diagnos
         assert sent["provider_errors"] == ["timeout"]
         assert json.loads(wire[-1]["content"])["content"] == "body" * 2000
     assert json.loads(transcript[1]["content"]) == original
+
+
+def test_generic_source_suggestions_do_not_displace_an_open_investigation():
+    hits = [{"title": title, "url": f"https://lab.example.org/{i}"}
+            for i, title in enumerate(["官方参数", "投诉编号", "售价", "夜间对焦复测"])]
+    calls = [{"name": "web_search", "arguments": {"query": "两款相机"},
+              "result": {"results": hits}}, read("https://www.reddit.com/r/example", "夜间失焦")]
+    assert state(calls).split("seen_unread: 4\n")[1].startswith("- 官方参数")
+    assert state(calls, focus="镜头维护").split("seen_unread: 4\n")[1].startswith("- 官方参数")
+    focused = state(calls, focus="夜间对焦")
+    assert "Source gaps" in focused
+    assert focused.split("seen_unread: 4\n")[1].startswith("- 夜间对焦复测")
