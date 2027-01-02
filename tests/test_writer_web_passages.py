@@ -206,3 +206,19 @@ def test_rejected_video_never_adds_a_time_location_to_the_grounding_text():
     assert not trace.context_block()
     plan = _tool_read_validation_plan(trace, "question")
     assert LAST not in str(plan)
+
+
+@pytest.mark.parametrize("first_selected", [False, True])
+def test_later_recall_survives_identical_page_reads(first_selected):
+    from src.web.answer_evidence import assemble_answer_evidence
+
+    calls = [dict(name="web_read", arguments=dict(url=WEB), result=dict(page(), read_id=rid))
+             for rid in ("R01", "R02")]
+    events = delivery(recall(BODY.index(FIRST))) if first_selected else []
+    events += delivery(dict(recall(BODY.index(LAST)), read_id="R02"))
+    projected = {}
+    block = assemble_answer_evidence(calls, limit=3000, structured_delivery=events, projected=projected)
+    assert LAST in block and LAST in projected[WEB, "R02"]
+    assert len(block) <= 3000
+    if first_selected:
+        assert FIRST in projected[WEB, "R01"]

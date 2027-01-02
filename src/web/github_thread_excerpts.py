@@ -61,7 +61,7 @@ def thread_view(
         row = pages[path]
         key = path.rsplit("/", 1)[1]
         text = row[key]
-        item = {k: row[k] for k in ("filename", "created_at", key + "_truncated")
+        item = {k: row[k] for k in ("filename", "created_at", "submitted_at", key + "_truncated")
                 if isinstance(row.get(k), (str, bool))}
         item.update(path=path, length=len(text))
         if any(part["path"] == path for part in excerpts):
@@ -73,22 +73,33 @@ def thread_view(
         start = 0
         if span:
             size = min(size, span.end - span.start)
-            start = min(span.anchor, span.end - size)
         elif key == "patch" and len(text) > size:
             # Prefer an actual added line over hunk headers and unchanged context.
             additions = re.finditer(r"^\+.+", text, re.MULTILINE)
-            best = max(additions, key=lambda m: len(question_terms(m.group())), default=None)
+            best = max(additions, key=lambda m: len(question_terms(m.group()).intersection(terms)), default=None)
             if best:
                 start = best.start()
         elif len(text) > size:
             lower = text.lower()
             pos = next((p for term in terms if (p := lower.find(term)) >= 0), 0)
             start = max(0, min(len(text) - size, pos - size // 3))
-        item.update(offset=start, text=text[start:start + size])
-        cost = len(json.dumps(item, ensure_ascii=False)) + 2
+        # JSON escaping can consume the spare room. Re-anchor each smaller
+        # slice so trimming leading context never drops the newest lookup.
+        def fit(length: int) -> int:
+            offset = min(span.anchor, span.end - length) if span else start
+            item.update(offset=offset, text=text[offset:offset + length])
+            return len(json.dumps(item, ensure_ascii=False)) + 2
+
+        cost = fit(size)
         if cost > room:
-            item["text"] = item["text"][:max(0, size - (cost - room))]
-            cost = len(json.dumps(item, ensure_ascii=False)) + 2
+            low, high = 0, size
+            while high - low > 1:
+                mid = (low + high) // 2
+                if fit(mid) <= room:
+                    low = mid
+                else:
+                    high = mid
+            cost = fit(low)
         if cost <= room and item["text"]:
             excerpts.append(item)
             room -= cost
@@ -114,7 +125,7 @@ def thread_view(
             excerpts[:] = expanded
             room = remaining
     if comments:
-        latest = max(comments, key=lambda p: str(pages[p].get("created_at") or ""))
+        latest = max(comments, key=lambda p: str(pages[p].get("submitted_at") or pages[p].get("created_at") or ""))
         for path in dict.fromkeys((latest, max(comments, key=relevance))):
             if path not in selected:
                 append_slice(path)

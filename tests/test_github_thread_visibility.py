@@ -329,3 +329,38 @@ def test_tight_share_keeps_recent_lookup_inside_older_long_read():
     item, = view["excerpts"]
     assert "critical" in item["text"]
     assert body.startswith(item["text"], item["offset"])
+
+
+def test_review_submission_time_wins_over_an_earlier_comment():
+    from src.web.github_thread_excerpts import thread_view
+
+    result = dict(
+        reviews=[dict(body="Outdated", submitted_at="2026-12-01T00:00:00Z"),
+                 dict(body="Correction", submitted_at="2026-12-03T00:00:00Z")],
+        issue_comments=[dict(body="Question", created_at="2026-12-02T00:00:00Z")],
+    )
+    latest = thread_view(result, (), 440)["excerpts"][0]
+    assert latest["text"] == "Correction"
+    assert latest["submitted_at"] == result["reviews"][1]["submitted_at"]
+
+
+def test_patch_additions_rank_by_question_overlap_before_length():
+    from src.web.github_thread_excerpts import thread_view
+
+    patch = "+target_hook()\n" + " context\n" * 130 + "+configure verbose unrelated logging format"
+    result = {"files": [{"filename": "test.py", "patch": patch}]}
+    excerpt = thread_view(result, ("target",), 340)["excerpts"][0]
+    assert "+target_hook()" in excerpt["text"]
+    assert patch.startswith(excerpt["text"], excerpt["offset"])
+
+
+@pytest.mark.parametrize("padding", ["normal line\n", '\n"\\'])
+def test_json_escape_cost_does_not_evict_newest_recall(padding):
+    from src.web.github_thread_excerpts import thread_view
+
+    body = (padding * 630)[:630] + "critical" + "z" * 900
+    view = thread_view({"body": body}, (), 280, [_range("/body", 630, 8), _range("/body", 0, 640)])
+    item, = view["excerpts"]
+    assert "critical" in item["text"]
+    assert body.startswith(item["text"], item["offset"])
+    assert len(json.dumps(view, ensure_ascii=False)) <= 280

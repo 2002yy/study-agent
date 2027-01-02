@@ -20,6 +20,7 @@ REQUIRED_FILES = (
 )
 POLICY_LINK = "docs/PRODUCT_ITERATION_POLICY.md"
 POLICY_SECTIONS = (
+    "## 复杂任务主动对齐需求（长期用户决定）",
     "## Priority order (binding)",
     "## Static Loop (deterministic, no model/API spending)",
     "## Dynamic Loop (real user task, authorized and budgeted)",

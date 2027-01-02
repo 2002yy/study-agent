@@ -329,7 +329,9 @@ def assemble_answer_evidence(
                 source["page"] = (result.get("content") or result.get("readme"), windows, lines)
                 if lines:
                     source["extra_chars"] = sum(len(line) + 3 for line in lines)
-                    source["digest"] = _digest(json.dumps([text, lines], ensure_ascii=False))
+                # Equal page bodies can carry different verified selections.
+                # Keep each distinct view attached to its own read identity.
+                source["digest"] = _digest(json.dumps([source["page"][0], windows, lines], ensure_ascii=False))
         sources.append(source)
     if not sources:
         return ""
