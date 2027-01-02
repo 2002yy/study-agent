@@ -1158,6 +1158,7 @@ def run_tool_loop(
     stop_state: dict[str, Any] | None = None,
     on_round: Callable[[list[dict[str, Any]]], None] | None = None,
     on_tool_progress: Callable[[list[dict[str, Any]]], None] | None = None,
+    on_public_update: Callable[[str, list[dict[str, Any]]], None] | None = None,
     round_stop_check: Callable[[], str | None] | None = None,
     request_context_provider: Callable[[list[dict[str, Any]]], str | ResearchDraft] | None = None,
     request_media_provider: Callable[[], list[dict[str, Any]]] | None = None,
@@ -1527,6 +1528,16 @@ def run_tool_loop(
                         attempts=1,
                     )
                     if worst_next > remaining - spend_reserve_cny:
+                        # Record the rejected estimate, not the request or a
+                        # hypothetical bill. Never feed this back to the model.
+                        if stop_state is not None:
+                            stop_state["spend_stop"] = {
+                                "remaining_cny": remaining,
+                                "answer_reserve_cny": spend_reserve_cny,
+                                "next_request_cny": worst_next,
+                                "prompt_upper": prompt_chars,
+                                "max_tokens": output_tokens,
+                            }
                         mark_stop("spend_reserve")
                         return evidence
             except Exception:  # noqa: BLE001 - headroom is advisory
@@ -1630,13 +1641,30 @@ def run_tool_loop(
         if media_messages and on_media_delivered is not None:
             on_media_delivered()
         raw_calls = getattr(message, "tool_calls", None) or []
+        # Only an explicitly public first line can leave the research loop.
+        # Never project reasoning, tool arguments or an unmarked draft.
+        raw_content = getattr(message, "content", None)
+        content = raw_content if isinstance(raw_content, str) else ""
+        final_text = content
+        if autonomous and on_public_update and not truncated:
+            first, _, rest = content.lstrip().partition("\n")
+            if first.startswith("USER_UPDATE:"):
+                final_text = rest
+                note = first.removeprefix("USER_UPDATE:").strip()
+                if note and not (should_cancel and should_cancel()):
+                    try:
+                        on_public_update(note, list(evidence))
+                    except Exception as exc:
+                        if stop_state is not None:
+                            stop_state["checkpoint_error"] = type(exc).__name__
         if not raw_calls or truncated:
             # A text-only reply is a *candidate* completion, not proof the
             # task is done. Keep the text and the provider's finish reason,
             # then let the caller's completion check decide whether a concrete
             # gap remains. The check is bounded and reserves one model call for
             # the final answer, so it cannot loop or eat the answer budget.
-            final_text = "" if raw_calls else str(getattr(message, "content", "") or "")
+            if raw_calls:
+                final_text = ""
             if stop_state is not None:
                 stop_state["final_text"] = final_text[:2000]
                 stop_state["finish_reason"] = finish_reason
@@ -1646,6 +1674,8 @@ def run_tool_loop(
                     continuation = completion_check(
                         list(evidence), final_text, finish_reason
                     )
+                    if continuation and not final_text.strip() and content != final_text and not truncated:
+                        continuation = "Continue the task after your public update. Use tools or finish as appropriate."
                 except Exception as exc:
                     # A failed completion check is not proof of sufficiency.
                     # Keep every obtained read, but fail closed as partial.
@@ -1671,7 +1701,7 @@ def run_tool_loop(
                 and (deadline is None or deadline - clock() > 5.0)
             )
             if can_continue:
-                transcript.append(_loop_reply(message, final_text, thinking))
+                transcript.append(_loop_reply(message, "" if raw_calls else content, thinking))
                 transcript.append({"role": "user", "content": str(continuation)})
                 continuations += 1
                 if stop_state is not None:

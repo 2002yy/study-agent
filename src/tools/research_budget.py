@@ -479,6 +479,9 @@ class AutonomousToolBudget:
                 "error": "tasks must be a list of {content, status}",
             }
         tasks = self._normalize_tasks(raw)
+        if len(tasks) != len(raw):
+            return {"ok": False, "kind": "tasks",
+                    "error": "Plan unchanged. Send at most 12 tasks with nonempty content and a valid status."}
         with self._lock:
             self._tasks = tasks
         done = sum(task["status"] == "completed" for task in tasks)
@@ -511,8 +514,14 @@ class AutonomousToolBudget:
             return self._coverage.reviewed(known_refs)
 
     def clear_task_understanding(self) -> None:
+        self.set_task_understanding("")
+
+    def set_task_understanding(self, note: str) -> bool:
         with self._lock:
-            self._task_understanding = ""
+            if len(note) > MAX_UNDERSTANDING_CHARS or note.strip() == self._task_understanding:
+                return False
+            self._task_understanding = note.strip()
+            return True
 
     def _update_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -535,6 +544,7 @@ class AutonomousToolBudget:
             "kind": "research_coverage",
             "count": len(items),
             "summary": coverage_summary(items, max_chars=2000),
+            **({"rejected": result["rejected"]} if result.get("rejected") else {}),
             "items": page,
             "next_offset": offset + len(page) if offset + len(page) < len(items) else None,
         }

@@ -296,16 +296,17 @@ _AUTONOMOUS_SYSTEM_PROMPT = """You decide the next action. Respect user scope an
   queries, candidates, snippets and reads. Follow relevant links, never cite links alone.
   Use research_result for G-prefixed GitHub entries, fields, patches and logs. Respect
   pinned commits and upstream truncation. Local tools cannot restore unfetched content.
-- For complex research, development or design, tell the user early how you understand
-  the task. Include research_coverage.understanding with the first coverage rows
-  alongside independent lookups. In the user's language, explain the stated request,
+- For complex research, development or design, tell the user how you understand
+  the task alongside the first independent tools. Start assistant content with
+  USER_UPDATE: followed by one public line (up to 500 characters). No private details,
+  internal reasoning or source excerpts. No ledger or separate turn is needed.
+  In the user's language, explain the stated request,
   expected result and key constraints. Mark inferred purpose and unstated needs as
   tentative and point out what you may have misunderstood. Let this guide investigation.
   Revise the message and direction when corrections or evidence change that understanding.
   Respect explicit formats. Skip routine restatements. Continue authorized work without
-  waiting for confirmation. Record the practical question, tentative goal and decisive
-  gap. Update the same row with what changed and the next
-  route. Use real read IDs or admitted URLs. Skip formal ledgers for simple answers.
+  waiting for confirmation. If using a ledger, research_coverage.understanding can
+  carry the same message instead. Track decisive gaps and use only real references.
 - Before finishing, could the user act on the findings in their situation? Check the
   original request against coverage, including any omitted asks.
   Give each material part a supported result or explicit gap. Unread links alone need
@@ -977,6 +978,7 @@ class _AutonomousExecution:
             snapshot["supplement_rounds"] = self.supplement_rounds
         snapshot["research_stop"] = {
             "reason": str(self.stop.get("reason") or ""),
+            **({"spend_stop": self.stop["spend_stop"]} if self.stop.get("spend_stop") else {}),
             "quota_refusals": list(self.stop.get("quota_refusals") or []),
             "gap": str(self.stop.get("completion_gap") or "")[:1000],
             "usage": self.gate.snapshot(),
@@ -994,6 +996,10 @@ class _AutonomousExecution:
 
             snapshot["usage"] = usage_snapshot(self.run.id)
         return snapshot
+
+    def publish_understanding(self, note: str, rows: list[dict[str, Any]]) -> None:
+        if self.gate.set_task_understanding(note):
+            self.persist_round(rows)
 
     def persist_round(self, rows: list[dict[str, Any]]) -> None:
         """Checkpoint resolved calls, including partial progress within a round."""
@@ -1713,6 +1719,7 @@ class PersistentWebToolAgent(WebToolAgent):
                     return_partial_on_cancel=True,
                     stop_state=stop,
                     on_round=finish_round,
+                    on_public_update=execution.publish_understanding,
                     on_tool_progress=(execution.persist_round if _env_flag(
                         "WEB_AUTONOMOUS_PROGRESS_CHECKPOINTS", True,
                     ) else None),
