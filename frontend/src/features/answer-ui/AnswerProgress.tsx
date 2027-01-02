@@ -20,6 +20,7 @@ const stages: Record<string, string> = {
  */
 export function AnswerProgress({ hasContent, progress }: { hasContent: boolean; progress?: ChatResearchProgress | null }) {
   const researching = isResearchActive(progress);
+  const understanding = progress?.task_understanding;
   const cancelled = progress?.status === "cancelled";
   const failed = progress?.status === "failed";
   const summary = approachSummary(progress);
@@ -61,6 +62,8 @@ export function AnswerProgress({ hasContent, progress }: { hasContent: boolean; 
       <span className="answer-progress-status">{statusText}</span>
       {researching ? <span className="answer-progress-counts">查询 {progress!.query_attempt_count} · 已读 {read}</span> : null}
     </div> : null}
+    {researching && !hasContent && typeof understanding === "string" && understanding.trim() ?
+      <p className="answer-progress-approach" aria-label="我对需求的理解">{understanding}</p> : null}
     {insufficient ? <span className="answer-progress-note">暂未取得可用正文，正在尝试其他来源。</span> : null}
     {analysis ? <section className="research-interim-analysis" aria-label="阶段性分析">
       {analysis.text.split(/\n\s*\n|\n/).filter(paragraph => paragraph.trim()).map((paragraph, index) =>
