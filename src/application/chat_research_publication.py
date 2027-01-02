@@ -193,6 +193,13 @@ def _tool_read_validation_plan(
             body = github_thread_text(call)
         else:
             body = str(result.get("content") or result.get("readme") or "")
+            if (call.get("name") == "web_read" and result.get("kind") == "video"
+                    and (getattr(trace, "evidence_calls", None) is None or call in admitted)):
+                from src.web.delivered_passages import page_passages
+
+                _, lines = page_passages(result, getattr(trace, "structured_delivery", ()))
+                if lines:
+                    body = "\n".join([*lines, body])
         if not url or not body.strip():
             continue
         rows.append(

@@ -114,7 +114,7 @@ def test_issue_preview_preserves_dates_and_does_not_assume_list_order():
 
 
 def test_delivery_does_not_copy_search_text_or_claim_a_compressed_page_was_open():
-    from src.web.github_thread_excerpts import delivered_views
+    from src.web.delivered_passages import delivered_views
 
     ar = StructuredArchive()
     full = ar.record("github_pr", ARGS, pr())
@@ -202,7 +202,8 @@ def test_reopening_one_line_does_not_shrink_an_available_patch():
 
 
 def test_distant_matches_same_comment_and_overlaps_remain_verbatim():
-    from src.web.github_thread_excerpts import delivered_views, thread_view
+    from src.web.delivered_passages import delivered_views
+    from src.web.github_thread_excerpts import thread_view
 
     text = "before fix " + " filler" * 200 + "after fix" + " later" * 150
     archive = StructuredArchive()
