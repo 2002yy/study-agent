@@ -3,13 +3,54 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 from src.web.link_discovery import question_terms
 
 
 # Only structural pointers, never user-supplied keys or literal search terms.
 _THREAD_PATH = re.compile(r"/(?:body|files/[0-9]+/patch|(?:comments|issue_comments|reviews|inline_comments)/[0-9]+/body)")
+_WINDOW = 640
+
+
+class _Window(NamedTuple):
+    start: int
+    end: int
+    anchor: int
+
+
+def _windows(
+    pages: dict[str, dict[str, Any]], recalled: Sequence[dict[str, Any]],
+) -> list[tuple[str, _Window]]:
+    """Merge touching slices of the same field, keeping the newest request first."""
+    spans = []
+    for rank, item in enumerate(recalled):
+        path, start, count = item["path"], item["offset"], item["chars"]
+        if path in pages:
+            end = min(start + min(count, _WINDOW), len(pages[path][path.rsplit("/", 1)[1]]))
+            if 0 <= start < end:
+                spans.append((path, start, end, rank))
+    merged: list[tuple[str, int, int, int, int]] = []
+    for path, start, end, rank in sorted(spans):
+        anchor = start
+        if merged and merged[-1][0] == path and start <= merged[-1][2]:
+            _, left, right, prior, previous = merged.pop()
+            start, end = left, max(right, end)
+            if prior < rank:
+                rank, anchor = prior, previous
+        merged.append((path, start, end, rank, anchor))
+
+    # Split only after merging. Otherwise an older overlap can split the
+    # newest passage in two before we know where its window should start.
+    windows = []
+    for path, left, right, _, anchor in sorted(merged, key=lambda x: x[3]):
+        first = max(left, min(anchor, right - _WINDOW))
+        for start in range(first, right, _WINDOW):
+            windows.append((path, _Window(start, min(start + _WINDOW, right), max(start, anchor))))
+        for end in range(first, left, -_WINDOW):
+            start = max(left, end - _WINDOW)
+            windows.append((path, _Window(start, end, start)))
+    return windows
 
 
 def thread_view(
@@ -53,40 +94,30 @@ def thread_view(
     if budget < 640:
         for field in ("base_sha", "head_sha", "merged_at", "updated_at", "state", "provider_status"):
             view.pop(field, None)
-    choices: dict[str, tuple[int, int] | None] = {}
-    seen: dict[str, tuple[int, int]] = {}
-    for item in recalled:
-        path = item["path"]
-        if path in pages:
-            seen.setdefault(path, (item["offset"], item["chars"]))
-    if seen:
-        first = next(iter(seen))
-        choices[first] = seen[first]
-    if patches:
-        choices.setdefault(max(patches, key=relevance), None)
-    choices.update(seen)
-    if comments:
-        choices.setdefault(max(comments, key=lambda p: str(pages[p].get("created_at") or "")), None)
-        choices.setdefault(max(comments, key=relevance), None)
-    if "/body" in pages:
-        choices.setdefault("/body", None)
     excerpts: list[dict[str, Any]] = []
     view["excerpts"] = excerpts
     room = budget - len(json.dumps(view, ensure_ascii=False))
-    for path, span in choices.items():
+
+    def append_slice(path: str, span: _Window | None = None) -> None:
+        nonlocal room
+        if room < 40:
+            return
         row = pages[path]
         key = path.rsplit("/", 1)[1]
         text = row[key]
         item = {k: row[k] for k in ("filename", "created_at", key + "_truncated")
                 if isinstance(row.get(k), (str, bool))}
         item.update(path=path, length=len(text))
-        size = min(640 if key == "patch" or span else 360, room - 40 - len(json.dumps(item, ensure_ascii=False)))
+        if any(part["path"] == path for part in excerpts):
+            item = {"path": path}
+        overhead = 32 if span else 40
+        size = min(_WINDOW if key == "patch" or span else 360, room - overhead - len(json.dumps(item, ensure_ascii=False)))
         if size <= 0:
-            continue
+            return
         start = 0
         if span:
-            start, count = span
-            size = min(size, count)
+            size = min(size, span.end - span.start)
+            start = min(span.anchor, span.end - size)
         elif key == "patch" and len(text) > size:
             # Prefer an actual added line over hunk headers and unchanged context.
             additions = re.finditer(r"^\+.+", text, re.MULTILINE)
@@ -105,6 +136,33 @@ def thread_view(
         if cost <= room and item["text"]:
             excerpts.append(item)
             room -= cost
+    # Fit explicit lookups before spending spare room on surrounding text.
+    for path, bounds in _windows(pages, recalled):
+        append_slice(path, bounds)
+    selected = dict.fromkeys(part["path"] for part in excerpts)
+    patch = max(patches, key=relevance) if patches else None
+    if patch and patch not in selected:
+        append_slice(patch)
+    for path in selected:
+        if not path.endswith("/patch"):
+            continue
+        text = pages[path]["patch"]
+        if len(text) > _WINDOW:
+            continue
+        first = next(part for part in excerpts if part["path"] == path)
+        expanded = [part for part in excerpts if part is first or part["path"] != path]
+        expanded[expanded.index(first)] = {**first, "offset": 0, "text": text}
+        remaining = budget - len(json.dumps({**view, "excerpts": expanded}, ensure_ascii=False))
+        if remaining >= 0:
+            excerpts[:] = expanded
+            room = remaining
+    if comments:
+        latest = max(comments, key=lambda p: str(pages[p].get("created_at") or ""))
+        for path in dict.fromkeys((latest, max(comments, key=relevance))):
+            if path not in selected:
+                append_slice(path)
+    if "/body" in pages and "/body" not in selected:
+        append_slice("/body")
     return view
 
 
