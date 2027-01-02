@@ -54,6 +54,7 @@ RESEARCH_COVERAGE_TOOL = {
                             },
                             "evidence_refs": {"type": "array", "items": {"type": "string"}},
                             "assessment": {"type": "string", "description": (
+                                "Optional for open questions, required for all other statuses. "
                                 "How this affects the user's goal. Distinguish stated needs, assumptions "
                                 "and unknowns. Revise or retire an assumption if the evidence contradicts it."
                             )},
@@ -62,7 +63,7 @@ RESEARCH_COVERAGE_TOOL = {
                                 "these terms also help surface relevant unread pages locally."
                             )},
                         },
-                        "required": ["id", "question", "status", "assessment"],
+                        "required": ["id", "question", "status"],
                         "additionalProperties": False,
                     },
                 },
@@ -104,10 +105,12 @@ class ResearchCoverage:
             if not isinstance(raw_refs, list):
                 return {"ok": False, "error": "evidence_refs must be a list"}
             refs = list(dict.fromkeys(_text(ref, 1000) for ref in raw_refs if _text(ref, 1000)))
-            if not key or not question or not assessment or status not in {
+            if not key or not question or status not in {
                 "open", "supported", "conflicting", "blocked", "not_needed",
             }:
-                return {"ok": False, "error": "id, question, status and assessment are required"}
+                return {"ok": False, "error": "id, question and a valid status are required"}
+            if status != "open" and not assessment:
+                return {"ok": False, "error": f"{key}: {status} requires an assessment"}
             if status == "supported" and not refs:
                 return {"ok": False, "error": f"{key}: supported requires evidence references"}
             updates[key] = {

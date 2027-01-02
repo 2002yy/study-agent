@@ -2,6 +2,8 @@
 import json
 from threading import Event
 
+import pytest
+
 from src.api import app
 from src.api.routes import chat_routes
 from tests.test_optional_research import (
@@ -14,10 +16,16 @@ ROW = dict(id="fit", question="哪些平台可用？", status="open", assessment
 PUBLIC = "你要比较平台支持情况。我推测是为了部署，会核对版本限制，暂不假定要迁移。"
 
 
-def test_early_understanding_from_researcher_before_writer(monkeypatch, dispatch, stored_research):
+@pytest.mark.parametrize("rows", [
+    [ROW],
+    # Real failure shape: the model outlined open questions before it had an assessment.
+    [dict(id="cause", question="服务端还是客户端？", status="open", next_route="核对原帖"),
+     dict(id="release", question="何时修复？", status="open", next_route="核对发布记录")],
+])
+def test_early_understanding_from_researcher_before_writer(monkeypatch, dispatch, stored_research, rows):
     monkeypatch.setitem(app.dependency_overrides, chat_routes.get_web_lookup_service, lambda: stored_research)
     writer = _stream_client(monkeypatch, [[(BODY + " " + URL, None, None, "stop")]])
-    first = _tool_call("research_coverage", json.dumps({"items": [ROW], "understanding": PUBLIC}))
+    first = _tool_call("research_coverage", json.dumps({"items": rows, "understanding": PUBLIC}))
     read = _tool_call("web_read", json.dumps({"url": URL})).choices[0].message.tool_calls[0]
     read.id = "read"
     first.choices[0].message.tool_calls.append(read)
@@ -56,7 +64,21 @@ def test_early_understanding_from_researcher_before_writer(monkeypatch, dispatch
     tool = next(t["function"] for t in request["tools"] if t["function"]["name"] == "research_coverage")
     assert "understanding" in tool["parameters"]["properties"]
     assert "understanding" not in tool["parameters"]["required"]
+    assert "assessment" not in tool["parameters"]["properties"]["items"]["items"]["required"]
     assert "隐含需求" in str(writer[0]["messages"])
+
+
+@pytest.mark.parametrize("status", ["supported", "blocked", "conflicting", "not_needed"])
+def test_unassessed_question_cannot_become_a_judgment(status):
+    g = gate()
+    row = dict(id="cause", question="根因是什么？", next_route="查发布记录", status="open")
+    assert g("research_coverage", {"items": [row], "understanding": PUBLIC})["ok"]
+    assert not g("research_coverage", {
+        "items": [dict(row, status=status, evidence_refs=["R01"])], "understanding": "已确定",
+    })["ok"]
+    state = g.continuity_state()
+    assert state["task_understanding"] == PUBLIC
+    assert state["coverage"][0]["status"] == "open" and state["coverage"][0]["assessment"] == ""
 
 
 def test_only_valid_public_updates_replace_understanding():
