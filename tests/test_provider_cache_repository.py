@@ -160,6 +160,26 @@ def test_checks_cache_reuses_immutable_evidence_after_service_restart(tmp_path):
     assert restored["cache_schema_version"] == PROVIDER_CACHE_SCHEMA_VERSION
 
 
+def test_interrupted_checks_do_not_survive_restart_but_budget_limited_checks_do(tmp_path):
+    repository = _repository(tmp_path)
+    service = PaginatedGitHubWorkItemService(cache_repository=repository)
+    key = f"checks-v2:{REPOSITORY}:{COMMIT_SHA}:10:20:30:1:12:3"
+    stable_key, _, _ = service._persistent_cache_identity(key)
+    payload = {"ok": True, "commit_sha": COMMIT_SHA, "provider_status": "partial",
+               "provider_errors": [{"operation": "check_runs", "error": "URLError: SSL EOF"}]}
+    # A previously persisted partial entry must not suppress a fresh read.
+    repository.put(cache_key=stable_key, kind="checks", repository=REPOSITORY,
+                   payload=payload, immutable_refs={"commit_sha": COMMIT_SHA},
+                   provider_status="partial", budget={}, reuse_class="partial", ttl_seconds=300)
+    assert repository.get(stable_key) is not None
+    assert service._cache_get(key) is None
+    service._cache_put(key, payload)
+    assert service._cache_get(key) is None
+    payload["provider_errors"] = [{"error": "provider_request_budget_exhausted"}]
+    service._cache_put(key, payload)
+    assert PaginatedGitHubWorkItemService(cache_repository=repository)._cache_get(key)["cache_hit"]
+
+
 def test_moving_work_item_key_remains_memory_only(tmp_path):
     database = RuntimeDatabase(tmp_path / "runtime.db")
     raw_key = f"pr-v2:{REPOSITORY}:42:20:10000:20:20:1:12:3"

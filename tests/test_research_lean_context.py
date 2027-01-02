@@ -87,12 +87,15 @@ def test_planner_and_budget_stopped_writer_check_inference_and_omissions(monkeyp
     system = loop.messages[0][0]["content"]
     assert "overturn the decisive inference" in system and "including any omitted asks" in system
     assert "Snippets are never evidence" in system and "Never rank on a disputed premise" in system
+    assert "what actually shipped" in system and "user's starting point" in system
     command = SimpleNamespace(user_input=question, conversation_instruction="")
     for rows in ((), ({"id": "X", "status": "supported", "question": "UNTRUSTED"},)):
         trace = WebToolTrace(calls=(read("https://docs.example.org", "UNTRUSTED"),),
                              stop_reason="spend_reserve", research_coverage=rows)
         text = ChatService._preparation_instruction(None, command, trace, "")
         assert "研究记录漏掉" in text and "反例" in text and "未核实" in text
+        assert "用户当前状态" in text and "提案与已发布行为" in text and "验证方法" in text
+        assert "尊重明确的版本限制" in text and "仅凭当前版本" in text
         assert not any(s in text for s in ("预留费用", "剩余额度", "实际停止原因", "spend_reserve"))
         assert "UNTRUSTED" not in text
     assert not ChatService._preparation_instruction(None, command, WebToolTrace(), "")

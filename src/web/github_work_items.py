@@ -67,6 +67,22 @@ def _provider_error(operation: str, error: str) -> dict[str, str]:
     return {"operation": operation, "error": error}
 
 
+def _interrupted_read(value: dict[str, Any]) -> bool:
+    # _safe_json records the exception type on transport failures, including
+    # in older persistent entries. HTTP responses and budget stops are distinct.
+    # A PR can contain partial checks even when checks.ok is true.
+    for result in (value, value.get("checks")):
+        if not isinstance(result, dict):
+            continue
+        for error in result.get("provider_errors") or ():
+            if isinstance(error, dict) and str(error.get("error")).startswith((
+                "URLError:", "TimeoutError:", "ConnectionResetError:", "RemoteDisconnected:",
+                "SSLEOFError:", "IncompleteRead:",
+            )):
+                return True
+    return False
+
+
 @dataclass(frozen=True)
 class GitHubWorkItemBudget:
     max_files: int = 50
@@ -169,7 +185,7 @@ class GitHubWorkItemPrimitives:
         if kind != "checks":
             return None
         entry = self.cache_repository.get(stable_key)
-        if entry is None:
+        if entry is None or _interrupted_read(entry.payload):
             return None
         return {
             **entry.payload,
@@ -179,6 +195,10 @@ class GitHubWorkItemPrimitives:
         }
 
     def _cache_put(self, key: str, value: dict[str, Any]) -> dict[str, Any]:
+        # Return the useful partial evidence now. Only an explicit new read
+        # may spend another request budget recovering the interrupted pages.
+        if _interrupted_read(value):
+            return {**value, "cache_hit": False}
         ttl = _env_int(
             "GITHUB_WORK_ITEM_CACHE_TTL_SECONDS", 300, minimum=0, maximum=86_400
         )
